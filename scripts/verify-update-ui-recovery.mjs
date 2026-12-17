@@ -8,12 +8,15 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true });
 let n = 0;
 const pass = name => console.log(`PASS ${++n}: ${name}`);
 try {
+  for (const platform of ['Windows', 'macOS', 'MacIntel']) {
   const page = await browser.newPage({ viewport: { width: 430, height: 850 } });
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await page.route('**/*', route => route.abort());
   await page.setContent(read('popup.html').replace(/<script[^>]*src="(?:popup|buy-strategies).js"[^>]*><\/script>/g, ''));
   await page.addStyleTag({ content: read('popup.css') });
   await page.addScriptTag({ content: `
+    Object.defineProperty(navigator,'platform',{configurable:true,value:${JSON.stringify(platform)}});
+    Object.defineProperty(navigator,'userAgentData',{configurable:true,value:navigator.platform === 'MacIntel' ? undefined : {platform:navigator.platform}});
     window.mode='hang'; window.cacheMode='ok'; window.pending=[]; window.calls=[]; window.opened=0; window.reloads=0; window.writes=0;
     window.latest={status:'latest',currentVersion:'0.46.126',latestVersion:'0.46.126',updateAvailable:false,updaterInstalled:true,protocolVersion:2};
     const nativeTimeout=window.setTimeout.bind(window);
@@ -29,7 +32,7 @@ try {
       if(mode==='channel-error'){chrome.runtime.lastError={message:'A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received'};cb();delete chrome.runtime.lastError;return;}
       if(mode==='invalid'){cb(null);return;}
       cb(mode==='missing'?{...latest,status:'updater_missing',updaterInstalled:false}:latest);
-    }},storage:{local:{get:(defaults,cb)=>cb(typeof defaults==='object'?defaults:{}),set:(_s,cb)=>{writes++;cb?.();}},onChanged:{addListener:()=>{}}},tabs:{create:()=>opened++}};
+    }},storage:{local:{get:(defaults,cb)=>cb(typeof defaults==='object'?defaults:{}),set:(_s,cb)=>{writes++;cb?.();}},onChanged:{addListener:()=>{}}},tabs:{create:({url})=>{window.lastOpened=url;opened++;}}};
   ` });
   await page.addScriptTag({ content: read('buy-strategies.js') });
   await page.addScriptTag({ content: read('popup.js') });
@@ -63,7 +66,15 @@ try {
   assert.match(await page.locator('#update-status').innerText(), /未返回有效/);
   await page.evaluate(() => { mode = 'missing'; }); await page.locator('#check-update').click();
   assert.match(await page.locator('#update-status').innerText(), /未安装/);
-  assert.equal(await page.locator('#check-update').innerText(), '打开 GitHub');
+  if (platform === 'Windows') {
+    assert.equal(await page.locator('#check-update').innerText(), '打开 GitHub');
+  } else {
+    assert.equal(await page.locator('#check-update').innerText(), 'Mac 安装说明');
+    assert.equal(await page.evaluate(() => opened), 0);
+    await page.locator('#check-update').click();
+    assert.equal(await page.evaluate(() => lastOpened), 'https://www.985monitor.xyz/bgm#mac');
+    pass(platform + ' 仅在手动点击后打开 Mac 安装说明');
+  }
   pass('无效响应不是成功，明确缺少更新器才显示安装入口');
 
   await page.evaluate(() => { mode = 'ok'; renderUpdateState(latest); mode = 'hang'; });
@@ -75,5 +86,7 @@ try {
   assert.equal(await page.evaluate(() => writes + reloads), 0);
   if (process.env.GDH_TEST_SCREENSHOT) await page.locator('.update-card').screenshot({ path: process.env.GDH_TEST_SCREENSHOT });
   pass('历史列表超时可重新展开，无页面异常或配置写入');
+  await page.close();
+  }
 } finally { await browser.close(); }
 console.log(`1..${n}`);

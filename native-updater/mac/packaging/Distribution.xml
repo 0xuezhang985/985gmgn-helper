@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>Better GMGN</title>
+  <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+  <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+  <conclusion file="conclusion.html" mime-type="text/html"/>
+  <choices-outline>
+    <line choice="install"/>
+  </choices-outline>
+  <choice id="install" title="Better GMGN" visible="false">
+    <pkg-ref id="com.xuezhang985.gmgn-helper.installer"/>
+  </choice>
+  <pkg-ref id="com.xuezhang985.gmgn-helper.installer">BetterGMGN.pkg</pkg-ref>
+</installer-gui-script>

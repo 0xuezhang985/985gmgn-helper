@@ -19,6 +19,12 @@
 3. 运行 `python scripts/sync-bgm-download.py X.Y.Z`，仍只取 GitHub 原始 Release 资产，不上传本地临时构建。脚本备份到 `/opt/bettergmgn/backups/`，逐文件校验后发布，保留历史安装包。
 4. 验证公网上的主页、`version.json`、安装包 SHA256，以及 985 的 `/bgm` 页面和 `/bgm/dl/` 文件直接返回 200、无 Location、哈希一致。介绍页改动不需要向插件用户推送版本提示。
 
+### Mac 安装器
+
+- 普通同步不展示 Mac 安装包。仅在完成 [Mac 发布流程](../native-updater/mac/README.md)、确认签名和 Apple 公证通过、正式 Release 已有同版本 .pkg 及 .pkg.sha256 后，使用 `python scripts/sync-bgm-download.py X.Y.Z --mac`。
+- 脚本在连接服务器前下载 GitHub 原件并核对摘要，随后向 version.json 写入 mac 文件名。页面只接受对应版本的固定名称，直接链接官方 GitHub Release；不修改 985 的下载路由、Nginx 或推送服务。普通同步会移除该版本的 Mac 入口。
+- 验证 `/bgm#mac` 和 `/#mac`，分别检查有包、无包、版本不符三种显示情况。验收失败时去掉 --mac 重新同步即可撤下 Mac 链接。
+
 ## 首次迁移 / 回退
 
 2026-09-20 已迁移官网，公开下载仍为 v0.46.99；本地插件 v0.46.101 尚未发布。

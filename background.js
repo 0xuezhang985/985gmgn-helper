@@ -828,6 +828,7 @@ async function installUpdate(version, rollback = false) {
   if (versionInstallBusy) throw new Error('另一项版本安装正在进行');
   if (!updateVersionValid(version)) throw new Error('请选择有效的目标版本');
   versionInstallBusy = true;
+  let shouldReload = false;
   try {
     const currentVersion = chrome.runtime.getManifest().version;
     const response = await sendNativeMessage({
@@ -838,18 +839,30 @@ async function installUpdate(version, rollback = false) {
     if (!response?.ok) {
       throw new Error(response?.error || '升级失败');
     }
-    if (rollback) {
-      await chrome.storage.local.set({ updateSkippedVersion: currentVersion });
-      await chrome.action.setBadgeText({ text: '' });
-    }
+    if (!updateVersionValid(response.updatedVersion)) throw new Error('更新器未返回有效的已安装版本');
     // 扩展可能从源码 / 手动解压目录加载，而更新器只更新固定安装目录。
     const activePackage = await (await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' })).json();
     if (activePackage.version !== response.updatedVersion) {
       return { ok: false, needsPathReload: true, installedVersion: response.updatedVersion,
         error: `安装器目录已更新到 v${response.updatedVersion}，但浏览器加载的是另一目录。请到扩展管理页加载 ${response.extensionPath || '%LOCALAPPDATA%\\985gmgn-helper\\Extension'}；当前页面尚未切换版本。` };
     }
-    return response;
-  } finally { versionInstallBusy = false; }
+    shouldReload = response.updatedVersion !== currentVersion;
+    if (rollback && shouldReload) {
+      // 本地更新器已完成回退并记录跳过版本；辅助缓存或徽标失败不能阻止重载。
+      await Promise.allSettled([
+        chrome.storage.local.set({ updateSkippedVersion: currentVersion }),
+        chrome.action.setBadgeText({ text: '' }),
+      ]);
+    }
+    return { ...response, shouldReload };
+  } finally {
+    // 弹窗可能已关闭。由后台给响应留出时间，重载前保持安装锁，避免重复安装。
+    if (shouldReload) {
+      setTimeout(() => {
+        try { chrome.runtime.reload(); } finally { versionInstallBusy = false; }
+      }, 350);
+    } else versionInstallBusy = false;
+  }
 }
 
 async function skipUpdateVersion(version) {
@@ -3699,7 +3712,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'install-update') {
     if (sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('popup.html')) return false;
     installUpdate(message.version)
-      .then((response) => sendResponse({ ...response, shouldReload: response.ok === true }))
+      .then(sendResponse)
       .catch((error) => sendResponse({ ok: false, error: error.message || '升级失败' }));
     return true;
   }

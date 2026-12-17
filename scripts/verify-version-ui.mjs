@@ -49,8 +49,13 @@ try {
   assert.equal(await page.evaluate(()=>reloads),0);console.log(`PASS ${++checks}: 历史简介纯文本显示，失败不重载或谎报成功`);
   if(process.env.GDH_TEST_SCREENSHOT) await page.locator('.update-card').screenshot({path:process.env.GDH_TEST_SCREENSHOT});
   await page.evaluate(()=>{failInstall=false;});await page.locator('#rollback-update').click();
-  await page.waitForFunction(()=>reloads===1);assert.equal(await page.evaluate(()=>msgs.filter(x=>x.type==='rollback-update').at(-1).version),'0.46.67');
-  console.log(`PASS ${++checks}: 一键回退使用所选版本，成功后才重载`);
+  assert.equal(await page.evaluate(()=>msgs.filter(x=>x.type==='rollback-update').at(-1).version),'0.46.67');
+  assert.match(await page.locator('#update-status').innerText(),/已回退到 v0\.46\.67/);
+  await page.locator('#check-update').click();
+  assert.match(await page.locator('#update-status').innerText(),/已升级到 v0\.46\.70/);
+  assert.doesNotMatch(read('popup.js'),/chrome\.runtime\.reload\s*\(/);
+  assert.equal(await page.evaluate(()=>reloads),0);
+  console.log(`PASS ${++checks}: 回退和升级只展示结果，不由弹窗重复重载`);
   await page.evaluate(()=>{historyVersions=[];renderUpdateState({...state,protocolVersion:1});document.querySelector('#update-history').open=false;});
   await page.locator('#update-history summary').click();
   await page.waitForFunction(()=>!document.querySelector('#updater-setup').hidden);

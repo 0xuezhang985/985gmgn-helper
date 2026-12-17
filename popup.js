@@ -201,6 +201,11 @@ const rollbackVersion = document.querySelector('#rollback-version');
 const rollbackButton = document.querySelector('#rollback-update');
 const rollbackSummary = document.querySelector('#rollback-summary');
 const updaterSetup = document.querySelector('#updater-setup');
+const macUpdater = /^mac/i.test(globalThis.navigator?.userAgentData?.platform || globalThis.navigator?.platform || '');
+if (macUpdater) {
+  updaterSetup.href = 'https://www.985monitor.xyz/bgm#mac';
+  updaterSetup.textContent = 'macOS 安装与修复说明';
+}
 let historyVersions = [];
 let historyLoading = false;
 let updateBusy = false;
@@ -518,8 +523,10 @@ function renderUpdateState(state) {
   }
 
   if (state.status === 'updater_missing') {
-    updateStatus.textContent = '本地更新器未安装，可前往 GitHub';
-    label('打开 GitHub');
+    updateStatus.textContent = macUpdater
+      ? 'Mac 本地更新器未安装。首次运行 .pkg 后，请加载固定目录中的扩展。'
+      : '本地更新器未安装，可前往 GitHub';
+    label(macUpdater ? 'Mac 安装说明' : '打开 GitHub');
     return;
   }
 
@@ -554,7 +561,9 @@ updateHistory.addEventListener('toggle', async () => {
     return;
   }
   if (Number(currentUpdateState?.protocolVersion) < 2) {
-    historyStatus.textContent = '历史回退需要新版本地更新器。首次运行新版安装器“安装 / 修复”后即可使用，设置不会清空。';
+    historyStatus.textContent = macUpdater
+      ? '历史回退需要 Mac 本地更新器，请查看首次安装说明。'
+      : '历史回退需要新版本地更新器。首次运行新版安装器“安装 / 修复”后即可使用，设置不会清空。';
     updaterSetup.hidden = false;
     return;
   }
@@ -581,8 +590,7 @@ rollbackButton.addEventListener('click', async () => {
     updateStatus.textContent = `正在校验并回退到 v${rollbackVersion.value}，保留个人设置…`;
     const result = await sendRuntimeMessage({ type: 'rollback-update', version: rollbackVersion.value });
     if (!result?.ok) throw new Error(result?.error || '回退失败');
-    updateStatus.textContent = `已回退到 v${result.updatedVersion}，正在重载扩展…`;
-    setTimeout(() => chrome.runtime.reload(), 350);
+    updateStatus.textContent = result.shouldReload === false ? '当前已是所选版本' : `已回退到 v${result.updatedVersion}，正在重载扩展…`;
   } catch (error) { updateStatus.textContent = `回退未完成：${error.message}`; }
   finally { setUpdateBusy(false); }
 });
@@ -629,13 +637,16 @@ checkUpdateButton.addEventListener('click', async () => {
   if (updateBusy) return;
   setUpdateBusy(true);
   try {
-    if (currentUpdateState?.status === 'updater_missing') { openReleasePage(); return; }
+    if (currentUpdateState?.status === 'updater_missing') {
+      if (macUpdater) chrome.tabs.create({ url: updaterSetup.href });
+      else openReleasePage();
+      return;
+    }
     if (currentUpdateState?.updateAvailable) {
       updateStatus.textContent = '正在下载并安装新版…';
       const result = await sendRuntimeMessage({ type: 'install-update', version: currentUpdateState.latestVersion });
       if (!result?.ok) throw new Error(result?.error || '升级失败');
-      updateStatus.textContent = `已升级到 v${result.updatedVersion}，正在重载扩展并刷新 GMGN 页面…`;
-      setTimeout(() => chrome.runtime.reload(), 350);
+      updateStatus.textContent = result.shouldReload === false ? '当前已是所选版本' : `已升级到 v${result.updatedVersion}，正在重载扩展并刷新 GMGN 页面…`;
       return;
     }
     await refreshUpdateState();

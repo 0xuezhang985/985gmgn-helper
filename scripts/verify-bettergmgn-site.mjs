@@ -36,7 +36,9 @@ console.log('PASS homepage, installer, publication path and unchanged API bounda
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const browser = await chromium.launch({ headless: true });
 try {
-  for (const valid of [true, false]) {
+  for (const scenario of ['ready', 'missing', 'old-mac', 'invalid']) {
+    const valid = scenario !== 'invalid';
+    const ready = scenario === 'ready';
     const page = await browser.newPage();
     const requests = [];
     await page.route('**/*', route => {
@@ -46,6 +48,9 @@ try {
       if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: site });
       if (url.pathname === '/version.json') return route.fulfill({ json: {
         version: '0.46.99',
+        mac: ready ? '985gmgn-helper-setup-v0.46.99.pkg'
+          : scenario === 'old-mac' ? '985gmgn-helper-setup-v0.46.98.pkg'
+          : scenario === 'missing' ? undefined : 'https://untrusted.invalid/bad.pkg',
         exe: valid ? 'dl/985gmgn-helper-setup-v0.46.99.exe' : 'https://untrusted.invalid/bad.exe',
         zip: valid ? 'dl/985gmgn-helper-v0.46.99.zip' : '../bad.zip',
       } });
@@ -56,11 +61,16 @@ try {
     const expected = valid ? '0.46.99' : fallbackVersion;
     assert.equal(await page.locator('#dl-exe').evaluate(el => el.href), `https://bettergmgn.com/dl/985gmgn-helper-setup-v${expected}.exe`);
     assert.equal(await page.locator('#dl-zip').evaluate(el => el.href), `https://bettergmgn.com/dl/985gmgn-helper-v${expected}.zip`);
+    assert.equal(await page.locator('#mac-ready').evaluate(el=>el.hidden), !ready);
+    assert.equal(await page.locator('#mac-pending').evaluate(el=>el.hidden), ready);
+    assert.equal(await page.locator('#mac-source').evaluate(el=>el.hidden), ready);
+    assert.ok((await page.locator('#mac-source').getAttribute('href')).endsWith('/blob/v'+manifest.version+'/native-updater/mac/README.md'));
+    assert.equal(await page.locator('#mac-package').getAttribute('href'),ready ? 'https://github.com/0xuezhang985/985gmgn-helper/releases/download/v0.46.99/985gmgn-helper-setup-v0.46.99.pkg' : null);
     assert.ok(requests.some(url => url.startsWith('https://bettergmgn.com/version.json?')));
     assert.ok(!requests.some(url => url.includes('untrusted.invalid')));
     assert.ok((await page.locator('#ver').innerText()).includes(`v${expected}`));
     await page.close();
-    console.log(`PASS root-domain downloads, ${valid ? 'valid' : 'rejected external'} version metadata`);
+    console.log(`PASS root-domain downloads, ${scenario} version metadata`);
   }
 } finally {
   await browser.close();

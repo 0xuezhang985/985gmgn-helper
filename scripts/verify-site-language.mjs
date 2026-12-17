@@ -48,7 +48,7 @@ async function fixture(options = {}) {
 }
 const value = (page, selector) => page.locator(selector).textContent();
 const language = page => page.locator('html').getAttribute('lang');
-const downloads = page => page.locator('.dl a').evaluateAll(elements => elements.map(el => el.href));
+const downloads = page => page.locator('.dl a[download]').evaluateAll(elements => elements.map(el => el.href));
 function pass(name) { passed++; console.log(`PASS ${name}`); }
 try {
   const { context, page, requests, errors } = await fixture();
@@ -112,7 +112,12 @@ try {
   assert.match(await value(delayed.page, '#ver'), /最新版本.*v9\.8\.7/);
   await delayed.page.locator('[data-language="en"]').click();
   assert.match(await value(delayed.page, '#ver'), /Latest release.*v9\.8\.7/);
-  assert.ok((await downloads(delayed.page)).every(url => url.includes('v9.8.7')));
+  const files = await downloads(delayed.page);
+  assert.equal(files.length, 2);
+  assert.ok(files.every(url => url.includes('v9.8.7')));
+  assert.equal(await delayed.page.locator('#dl-mac').evaluate(el => el.href), 'https://bettergmgn.com/#mac');
+  assert.equal(await delayed.page.locator('#mac-ready').isVisible(), false);
+  assert.equal(await delayed.page.locator('#mac-package').getAttribute('href'), null);
   assert.deepEqual(delayed.errors, []);
   await delayed.context.close();
   pass('late version response preserves chosen language and updated download version');

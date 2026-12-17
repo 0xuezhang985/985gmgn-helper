@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """把 GitHub Release 原始安装器/zip 同步到 bettergmgn.com 的 /dl/，并更新 version.json。
-发新版后跑一次，bettergmgn.com 页面的下载就指向最新版（用户下载全程走 bettergmgn.com）。
-用法: python scripts/sync-bgm-download.py <version>   # 例 0.42.3
+Mac 公证包发布后才附加 --mac，校验 GitHub 文件后直链官方 Release。
+用法: python scripts/sync-bgm-download.py <version> [--mac]
 """
 import sys, os, re, io, json, time, hashlib, shlex, tempfile, urllib.request, paramiko
 
-if len(sys.argv) < 2:
-    print('用法: python scripts/sync-bgm-download.py <version>'); sys.exit(1)
+if len(sys.argv) < 2 or sys.argv[2:] not in ([], ['--mac']):
+    print('用法: python scripts/sync-bgm-download.py <version> [--mac]'); sys.exit(1)
 V = sys.argv[1].lstrip('v')
 if not re.fullmatch(r'\d+\.\d+\.\d+', V):
     print('版本格式无效，必须是 X.Y.Z'); sys.exit(1)
@@ -15,13 +15,16 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = f'985gmgn-helper-setup-v{V}.exe'
 ZIP = f'985gmgn-helper-v{V}.zip'
 RELEASE_FILES = (EXE, f'{EXE}.sha256', ZIP, f'{ZIP}.sha256')
+MAC = f'985gmgn-helper-setup-v{V}.pkg'
+with_mac = sys.argv[2:] == ['--mac']
+packages = (EXE, ZIP, MAC) if with_mac else (EXE, ZIP)
 SITE = os.path.join(HERE, 'site', 'index.html')
 
 # 官网下载必须与公开 Release 同字节，不能上传本机另一时刻重打包的 dist。
 release_tmp = tempfile.TemporaryDirectory(prefix=f'985gmgn-v{V}-')
 ASSET_DIR = release_tmp.name
 release_base = f'https://github.com/0xuezhang985/985gmgn-helper/releases/download/v{V}'
-for fn in RELEASE_FILES:
+for fn in RELEASE_FILES + ((MAC, MAC + ".sha256") if with_mac else ()):
     request = urllib.request.Request(f'{release_base}/{fn}', headers={'User-Agent': '985gmgn-bgm-sync'})
     try:
         with urllib.request.urlopen(request, timeout=60) as response, open(os.path.join(ASSET_DIR, fn), 'wb') as output:
@@ -30,7 +33,7 @@ for fn in RELEASE_FILES:
         print('下载 Release 资产失败:', fn, type(exc).__name__); sys.exit(1)
 
 asset_hashes = {}
-for fn in (EXE, ZIP):
+for fn in packages:
     expected = open(os.path.join(ASSET_DIR, f'{fn}.sha256'), encoding='utf-8').read().split()[0].lower()
     actual = hashlib.sha256(open(os.path.join(ASSET_DIR, fn), 'rb').read()).hexdigest()
     if expected != actual:
@@ -79,6 +82,8 @@ site_tmp = f'/opt/bettergmgn/web/.index.html.{stamp}.tmp'
 sftp.put(SITE, site_tmp)
 print('传 site/index.html')
 vj = {"version": V, "exe": f"dl/{EXE}", "zip": f"dl/{ZIP}"}
+if with_mac:
+    vj['mac'] = MAC
 version_tmp = f'/opt/bettergmgn/web/.version.json.{stamp}.tmp'
 with sftp.open(version_tmp, 'w') as f:
     f.write(json.dumps(vj, ensure_ascii=False))

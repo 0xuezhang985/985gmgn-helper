@@ -69,3 +69,38 @@ jobs:
           $version = (Get-Content manifest.json -Raw | ConvertFrom-Json).version
           ./scripts/build-release-notes.ps1 -Tag "v$version" -OutputPath dist/release-notes.md
           ./scripts/build-release.ps1
+
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Build the unpacked extension only
+        shell: pwsh
+        run: ./scripts/build-release.ps1 -ZipOnly
+      - name: Check native protocol, atomic replacement and package contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import json; print(json.load(open("manifest.json"))["version"])')
+          export BGM_RELEASE_ZIP="$PWD/dist/985gmgn-helper-v$version.zip"
+          (cd native-updater/mac && go mod verify && go vet ./... && go test -count=1 -v ./...)
+          bash scripts/build-mac-pkg.sh "$BGM_RELEASE_ZIP"
+      - name: Check source installation with an isolated HOME
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GOPATH="$(go env GOPATH)"
+          export GOCACHE="$(go env GOCACHE)"
+          export HOME="$(mktemp -d)"
+          bash scripts/install-mac.sh
+          test -x "$HOME/Library/Application Support/Better GMGN/better-gmgn-updater"
+          cmp manifest.json "$HOME/Library/Application Support/Better GMGN/Extension/manifest.json"

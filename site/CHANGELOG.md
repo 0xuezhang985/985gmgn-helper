@@ -1,5 +1,9 @@
 # Website changelog
 
+## 2026-12-18 — v0.46.132
+
+- Added bilingual Mac setup instructions. A matching, explicitly enabled Mac package links to the official GitHub Release. Otherwise the page explains the manual ZIP fallback without offering an unavailable installer.
+
 ## 2026-12-18 — v0.46.131
 
 - Restored the direct 985monitor /bgm entry and updated both languages, the installer and ZIP links. This release shows 985 trade icons and retires public FOMO earnings leaderboard collection in the extension.
