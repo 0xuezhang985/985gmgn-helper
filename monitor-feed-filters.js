@@ -87,7 +87,7 @@
   }
 
   const cardFields = ['source', 'chain', 'addr', 'type', 'symbol', 'usd', 'mc', 'avatar', 'img',
-    'name', 'handle', 'pumpWallet', 'profileUrl', 'comment', 'fomoRank', 'fomoRankBoard', 'ts'];
+    'name', 'handle', 'pumpWallet', 'profileUrl', 'comment', 'ts'];
   function cardChanged(card, event) {
     const prev = card.gdhRenderedEvent;
     return prev !== event && (!prev || cardFields.some(key => prev[key] !== event[key]));

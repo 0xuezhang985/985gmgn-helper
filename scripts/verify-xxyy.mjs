@@ -77,6 +77,9 @@ try{
     const p=await ctx.newPage();observe(p);
     await p.route('**/*',r=>r.request().isNavigationRequest() && r.request().url().startsWith('https://gmgn.ai/')
       ? r.fulfill({contentType:'text/html; charset=utf-8',body:foreign?html.replace('<html class="dark"', '<html data-xxyy-mode="xxyy" data-xxyy-chart="xxyy" class="dark"').replace('<footer>','<footer><div data-xxyy-switch>Standalone</div>'):html}):r.abort());
+    await p.route('https://www.985monitor.xyz/api/trade-icon?*', r => r.fulfill({
+      contentType:'image/png', body:fs.readFileSync(path.join(root,'icons/icon32.png')),
+    }));
     await p.goto('https://gmgn.ai/bsc/token/fixture');
     await p.locator('.gdh-sp-manage-button').waitFor();
     return p;
@@ -100,6 +103,54 @@ try{
   const feed=page.locator('[data-gdh-xxw-slot=feed] [data-gdh-xxw-view]');
   for (const row of [view,feed]) assert(Math.abs((await row.boundingBox()).height-102)<.2);
   assert.equal(await feed.locator('.star').isVisible(),false);
+  const checkTokenImage=async row=>{
+    const canvas=row.locator('.pic canvas');
+    await canvas.waitFor({state:'visible'});
+    assert(await canvas.evaluate(el=>{
+      const b=el.getBoundingClientRect(),icon=el.parentElement.getBoundingClientRect(),line=el.closest('.row').getBoundingClientRect();
+      return b.width>=16&&b.height>=16&&b.right<=icon.right+1&&b.bottom<=icon.bottom+1&&b.right<=line.right+1;
+    }));
+  };
+  await checkTokenImage(feed);
+  assert.equal(await feed.locator('.origin,.gdh-fomofeed__rank').count(),0);
+  const originBadge=feed.locator('[data-gdh-xxw-origin]');
+  const sourceIcon=async name=>{
+    await feed.getByRole('img',{name,exact:true}).waitFor();
+    const icon=await originBadge.evaluate(el=>{
+      const box=el.getBoundingClientRect(),row=el.closest('[data-gdh-xxw-view]').getBoundingClientRect();
+      return {text:el.textContent,bg:getComputedStyle(el).backgroundImage,w:box.width,right:row.right-box.right,bottom:row.bottom-box.bottom};
+    });
+    assert.equal(icon.text,'');assert.match(icon.bg,/svg/);
+    assert(icon.w>=16 && icon.right>=0 && icon.right<=9 && icon.bottom>=0 && icon.bottom<=12);
+    return icon.bg;
+  };
+  const pumpIcon=await sourceIcon('Pump');
+  assert.equal(await view.locator('[data-gdh-xxw-origin]').count(),0);
+  assert.equal(await feed.locator('.flex-wrap').evaluate(el=>getComputedStyle(el,'::after').content),'none');
+  output('XXYY paints the 985 token image and shows the source icon on feed rows only');
+  // GMGN replaces an image src in place and may leave a broken img in the row.
+  const nativeLogo=await page.evaluate(()=>{
+    const img=document.createElement('img'),canvas=document.createElement('canvas');
+    canvas.width=canvas.height=32;
+    const paint=color=>{const ctx=canvas.getContext('2d');ctx.fillStyle=color;ctx.fillRect(0,0,32,32);return canvas.toDataURL();};
+    const sym=document.querySelector('[data-testid=follow-tracking-row-symbol]');
+    sym.prepend(img);
+    return [paint('#ff0000'),paint('#00ff00')];
+  });
+  const nativeImg=page.locator('[data-testid=follow-tracking-row-symbol] img');
+  const pixel=channel=>page.waitForFunction(i=>{
+    const canvas=document.querySelector('[data-gdh-xxw-slot=native] .pic canvas');
+    return canvas&&!canvas.hidden&&canvas.getContext('2d').getImageData(8,8,1,1).data[i]===255;
+  },channel);
+  await nativeImg.evaluate((img,url)=>{img.src=url;},nativeLogo[0]);await pixel(0);
+  await checkTokenImage(view);
+  await nativeImg.evaluate(img=>{img.src='data:image/png;base64,AA==';});
+  await view.locator('.pic canvas').waitFor({state:'hidden'});
+  await nativeImg.evaluate((img,url)=>{
+    img.onerror=()=>{img.onerror=null;img.src=url;};img.src='data:image/png;base64,AQ==';
+  },nativeLogo[1]);await pixel(1);
+  await nativeImg.evaluate((img,url)=>{img.src=url;},nativeLogo[0]);await pixel(0);
+  output('GMGN token: delayed image, error clears stale pixels, fallback and in-place replacement');
   assert.equal(await page.locator('.gdh-sp-manage-button').isVisible(),true);
   const star=view.locator('.star');
   await page.waitForFunction(()=>document.querySelector('[data-gdh-xxw-view] .star')?.textContent==='☆');
@@ -131,6 +182,86 @@ try{
   await page.evaluate(()=>{document.querySelector('.gdh-fomofeed').dataset.gdhFomoKey='new';document.querySelector('.gdh-fomofeed__name').textContent='Next buyer';});
   await page.waitForFunction(()=>document.querySelector('[data-gdh-xxw-slot=feed] .btn-wallet b')?.textContent==='Next buyer');
   assert.equal(await page.locator('[data-gdh-xxw-open]').count(),0);
+  // Legacy cards carried their source as text. The overlay must render a
+  // single image, even if a sibling is inserted between the card and overlay.
+  await page.evaluate(()=>{
+    const row=document.querySelector('.gdh-fomofeed');
+    row.parentElement.after(document.createElement('span'));
+    row.classList.remove('is-pump');delete row.dataset.gdhFeedSource;
+    row.querySelector('.gdh-fomofeed__src').textContent='Pump';
+    row.querySelector('.gdh-fomofeed__name').textContent='Legacy buyer';
+  });
+  await feed.getByText('Legacy buyer',{exact:true}).waitFor();
+  assert.equal(await sourceIcon('Pump'),pumpIcon);
+  assert.doesNotMatch(await feed.innerText(),/Pump/);
+  await page.evaluate(()=>{
+    const row=document.querySelector('.gdh-fomofeed');
+    row.dataset.gdhFeedSource='fomo';row.dataset.gdhFomoKey='next-fomo';
+    row.querySelector('.gdh-fomofeed__logo img').remove();
+  });
+  assert.notEqual(await sourceIcon('FOMO'),pumpIcon);
+  await feed.locator('.pic canvas').waitFor({state:'hidden'});
+  await page.evaluate(url=>{
+    const img=document.createElement('img');
+    document.querySelector('.gdh-fomofeed__logo').append(img);
+    img.onerror=()=>{img.onerror=null;img.src=url;};img.src='data:image/png;base64,AQ==';
+  },nativeLogo[1]);
+  await checkTokenImage(feed);
+  output('Feed reuse: legacy text, Pump/FOMO icons and delayed fallback token image');
+  // Keep the real content-script renderer and star/save handlers. Only stub
+  // the network boundary in this isolated extension service worker.
+  const pumpWallet='0x'+'b'.repeat(40);
+  await worker.evaluate(wallet=>{
+    const trade={key:'user',chain:'bsc',type:'buy',addr:'0x'+'1'.repeat(40),symbol:'ABC',ts:Date.now(),usd:524};
+    globalThis.fetchPumpFeed=async()=>({ok:true,events:[{...trade,source:'pump',name:'P Buyer',pumpWallet:wallet}]});
+    globalThis.fetchFomoFeed=async()=>({ok:true,events:[{...trade,source:'fomo',name:'F Buyer',handle:'fomobuyer'}]});
+  },pumpWallet);
+  const changeSlot=source=>page.evaluate(value=>{
+    const holder=document.querySelector('[data-gdh-native-feed-key]');
+    holder.dataset.gdhNativeFeedKey=value+':bsc:user';
+    // Avoid the real React bridge removing a mock marker on a non-Fiber port.
+    holder.parentElement.parentElement.dataset.gdhNativeRecycler='1';
+    if(value==='pump'){
+      window.feedNav=0;
+      document.addEventListener('gdh-navigate',()=>window.feedNav++);
+    }
+  },source);
+  await changeSlot('pump');
+  await set({enableFomoFeed:true,monitorFomoConfig:{connected:true,wallet:'local',watch:['fomobuyer']},
+    monitorPumpConfig:{connected:true,wallet:'local',watch:[pumpWallet]}});
+  const checkFeedStar=async(name,source)=>{
+    await feed.getByText(name,{exact:true}).waitFor();
+    await sourceIcon(source);await checkTokenImage(feed);
+    const button=feed.locator('.star');
+    const pageCount=ctx.pages().length;
+    await button.waitFor();
+    assert(await button.evaluate(el=>{
+      const b=el.getBoundingClientRect(),p=el.previousElementSibling.getBoundingClientRect();
+      return el.previousElementSibling.matches('.btn-wallet')&&b.left>=p.right-1&&b.left-p.right<8&&
+        document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)===el;
+    }));
+    await button.click();
+    await feed.locator('.star[aria-pressed=true]').waitFor();
+    assert.equal(await button.textContent(),'★');
+    if(source==='Pump')assert.equal((await get('specialWallets'))[0].address,pumpWallet);
+    else{
+      assert.deepEqual((await get('specialFomoAccounts')).map(x=>x.handle),['fomobuyer']);
+      assert.deepEqual(await get('specialWallets'),[]);
+    }
+    await button.click();
+    await feed.locator('.star[aria-pressed=false]').waitFor();
+    assert.equal(await button.textContent(),'☆');
+    assert.deepEqual(await get('specialWallets'),[]);
+    if(source==='FOMO')assert.deepEqual(await get('specialFomoAccounts'),[]);
+    assert.equal(await page.evaluate(()=>window.feedNav),0);assert.equal(page.url(),url);
+    assert.equal(ctx.pages().length,pageCount);
+  };
+  await checkFeedStar('P Buyer','Pump');
+  output('Pump star saves the expected wallet without token/profile navigation');
+  await changeSlot('fomo');
+  await checkFeedStar('F Buyer','FOMO');
+  await set({enableFomoFeed:false,monitorFomoConfig:null,monitorPumpConfig:null});
+  output('Pump/FOMO source, token icons, actual star saves and click hit tests without token/profile navigation');
   await page.locator('[data-gdh-xx-tab=monitors]').click();
   assert.equal(await page.locator('[data-gdh-xx-part=local-head] > *').count(),6);
   assert.equal(await page.locator('[data-gdh-xx-part=follow-source]').count(),0);

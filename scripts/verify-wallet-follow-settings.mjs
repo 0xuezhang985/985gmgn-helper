@@ -10,6 +10,8 @@ let checks=0;const pass=n=>console.log(`PASS ${++checks}: ${n}`);
 const browser=await chromium.launch({headless:true});
 try {
  const p=await browser.newPage({viewport:{width:1000,height:820}}),errors=[];p.on('pageerror',e=>errors.push(e.message));
+ await p.route('https://gmgn.ai/**',route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
+ await p.goto('https://gmgn.ai/sol/token/'+T);
  await p.setContent('<body style="background:#121419;color:#eee"><div id="holder-detail" style="margin:100px 20px;display:flex;align-items:center;gap:5px">Holder <span id="detail" data-sentry-component="UserFollow"><svg data-icon="IconGmgnfollowwallet16px"></svg></span></div><div id="holder-list"><span id="list" data-sentry-component="UserFollow"></span></div><div id="sol-wrap"><span id="sol" data-sentry-component="UserFollow"></span></div><div id="fallback-wrap"><button><svg id="fallback" data-icon="IconGmgnfollowwallet16px"></svg></button></div><div><span id="x"><svg data-icon="IconFollow16pxRegular"></svg></span></div><div><span id="invalid" data-sentry-component="UserFollow"></span></div></body>');
  await p.addStyleTag({content:read('styles.css')});
  await p.evaluate(({A,B,T,Sol})=>{
@@ -52,6 +54,60 @@ try {
  await p.evaluate(()=>{scanWalletFollowControls();scanWalletFollowSettings();});
  const mutations=await p.evaluate(async()=>{let n=0;const o=new MutationObserver(a=>n+=a.length);o.observe(document.body,{subtree:true,attributes:true,childList:true});for(let i=0;i<10;i++){scanWalletFollowControls();scanWalletFollowSettings();}await Promise.resolve();o.disconnect();return n;});assert.equal(mutations,0);
  await p.evaluate(()=>{document.getElementById('list').remove();scanWalletFollowSettings();});assert.equal(await p.locator('#holder-list .gdh-wallet-follow-settings').count(),0);
+ // Current holder drawer: wallet in the left group, follow control is a span, not UserFollow.
+ await p.evaluate(Sol=>{
+  const drawer=document.createElement('div');
+  drawer.dataset.sentryComponent='DrawerMakerHeader';
+  drawer.id='drawer';
+  drawer.style.cssText='display:flex;align-items:center;width:448px;gap:4px;height:32px';
+  drawer.innerHTML='<div style="flex:1;display:flex;min-width:0"><a style="overflow:hidden;white-space:nowrap" data-sentry-component="OpenWalletLinkView" href="/sol/address/'+Sol+'?source=holders">Test holder</a></div><div id="native" style="flex:none;width:58px"><div><span data-icon="heart">追踪</span></div></div>';
+  drawer.addEventListener('click',()=>nativeClicks++);
+  document.body.append(drawer);
+  scanWalletFollowControls();scanWalletFollowSettings();
+ },Sol);
+ const star=p.locator('#drawer .gdh-wallet-follow-settings');
+ assert.equal(await star.count(),1);
+ assert.equal(await star.getAttribute('data-address'),Sol);
+ await star.click();
+ assert.equal(await p.locator('.gdh-wallet-settings-address').innerText(),Sol);
+ assert.equal(await p.locator('[data-special=label]').inputValue(),'Test holder');
+ await p.keyboard.press('Escape');
+ await p.evaluate(A=>{
+  document.querySelector('#drawer a').href='https://gmgn.ai/bsc/address/'+A+'#trades';
+  document.querySelector('#native span').textContent='Following';
+ },A);
+ await star.click();
+ assert.equal(await p.locator('.gdh-wallet-settings-address').innerText(),A);
+ assert.equal(await p.locator('[data-special=enabled]').isChecked(),true);
+ assert.equal(await p.evaluate(()=>nativeClicks),0);
+ await p.keyboard.press('Escape');
+ await p.evaluate(()=>{scanWalletFollowSettings();document.getElementById('drawer').style.width='295px';document.querySelector('#drawer a').textContent='A'.repeat(48);});
+ assert.equal(await star.innerText(),'★');
+ const bounds=await star.boundingBox(),native=await p.locator('#native').boundingBox(),drawer=await p.locator('#drawer').boundingBox();
+ assert.ok(bounds.width>=18&&bounds.x>=drawer.x&&bounds.x+bounds.width<=native.x&&native.x+native.width<=drawer.x+drawer.width);
+ assert.equal(await p.evaluate(async()=>{
+  const d=document.getElementById('drawer'),el=document.getElementById('native');
+  el.dataset.sentryComponent='UserFollow';el.__reactFiber$fixture=document.getElementById('sol').__reactFiber$fixture;
+  scanWalletFollowControls();scanWalletFollowSettings();
+  const o=new MutationObserver(()=>{});o.observe(d,{subtree:true,attributes:true,childList:true});
+  for(let i=0;i<10;i++){scanWalletFollowControls();scanWalletFollowSettings();}
+  const n=o.takeRecords().length;o.disconnect();return n;
+ }),0);
+ assert.equal(await star.count(),1);assert.equal(await star.getAttribute('data-address'),A);
+ pass('持仓详情白色追踪按钮旁显示星标，窄栏不遮挡，点击复核最新钱包，兼容旧心形且无重复');
+ await p.evaluate(B=>{
+  delete document.getElementById('native').dataset.sentryComponent;
+  const a=document.querySelector('#drawer a'),other=a.cloneNode(true);other.href='/eth/address/'+B;a.after(other);
+  scanWalletFollowControls();scanWalletFollowSettings();other.remove();
+ },B);
+ assert.equal(await star.count(),0);
+ for(const href of ['https://example.org/sol/address/'+Sol,'/sol/token/'+Sol+'?path=/address/'+Sol,'/sol/address/abc...']){
+  await p.evaluate(h=>{document.querySelector('#drawer a').href=h;scanWalletFollowControls();scanWalletFollowSettings();},href);
+  assert.equal(await star.count(),0);
+ }
+ await p.evaluate(Sol=>{document.querySelector('#drawer a').href='/sol/address/'+Sol;scanWalletFollowControls();scanWalletFollowSettings();},Sol);
+ assert.equal(await star.count(),1);
+ pass('地址歧义、外站、代币链接或缩写均不挂星标，恢复有效地址后重现');
  await p.evaluate(()=>{settings.enableSpecialWallet=false;scanWalletFollowSettings();});assert.equal(await p.locator('.gdh-wallet-follow-settings').count(),0);
  assert.deepEqual(errors,[]);pass('回收节点点击绑定最新钱包、Escape 关闭、稳定重扫零 DOM 改写、卸载/总开关关闭清理入口');
  console.log(`1..${checks}`);

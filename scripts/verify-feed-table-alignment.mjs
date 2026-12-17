@@ -34,7 +34,7 @@ try {
   // 声音入口和方向着色都挂在同一行上，必须用真实实现参与测量：
   // 多一个 🔔 会不会把五列挤歪，正是这个测试该回答的问题。
   await page.addScriptTag({ content: fs.readFileSync(new URL('../monitor-feed-filters.js', import.meta.url), 'utf8') });
-  const names = ['trackingFeedProfileMeta', 'fomoFeedRelTime', 'fomoUsd', 'buildFomoFeedTableRow', 'fomoFeedCardFor',
+  const names = ['trackingFeedProfileMeta', 'fomoFeedRelTime', 'fomoUsd', 'appendTrackingFeedIcons', 'buildFomoFeedTableRow', 'fomoFeedCardFor',
     'resetFomoFeedTableLayout', 'syncFomoFeedTableLayout', 'applyFomoFeedTableLayout',
     'chipText', 'trackerRowSide', 'applyTrackerSideColor',
     'outermostSameText', 'keepColorNodes', 'markKeepColorNodes', 'clearKeepColorNodes',
@@ -47,7 +47,6 @@ try {
     const DEFAULTS={feedSound:{on:false,kind:'beep',volume:70}};
     const settings={feedSound:{on:false,kind:'beep',volume:70},feedSoundPeople:{},enableTrackerSideColor:true};
     const FEED_SOUND_PATTERNS={beep:1};const openFeedSoundSettings=()=>{};
-    const attachFomoFeedRank=who=>{who.classList.add('has-rank');const r=document.createElement('span');r.className='gdh-fomofeed__rank';r.textContent='总榜10';who.append(r);};
     window.scheduled=0;let pending=false;
     function scheduleScan(){scheduled++;if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;runLayout();});}
     ${names.filter(n => source.includes('function '+n+'(')).map(n => take(source, n)).join('\n')}
@@ -89,7 +88,7 @@ try {
   const overflow = await page.locator('.gdh-fomofeed__twho').first().evaluate(e=>{
     const r=e.getBoundingClientRect();return [...e.children].some(c=>c.getBoundingClientRect().right>r.right+0.6);
   });
-  assert.equal(overflow,false); pass('长人名、总榜排名和来源徽章不越过名称列');
+  assert.equal(overflow,false); pass('长人名和声音按钮不越过名称列');
   assert.equal(await page.locator('.gdh-fomofeed__symtext').first().evaluate(e=>e.scrollWidth>e.clientWidth),true);
   pass('长币名按剩余宽度省略，买卖标签保留');
   await page.locator('#header').evaluate(e=>e.hidden=true); await page.evaluate(()=>runLayout()); await aligned();

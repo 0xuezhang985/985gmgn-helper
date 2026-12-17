@@ -12,26 +12,58 @@
     if(s&&n.firstChild?.nodeType===3)n.firstChild.data=s;else n.textContent=s;
   }
   function icon(canvas,img,fallback){
-    const src=img?.complete&&img.naturalWidth?img.currentSrc:'';
-    if(frames.get(canvas)!==src){const ctx=canvas.getContext('2d');ctx.clearRect(0,0,32,32);
-      if(src)try{ctx.drawImage(img,0,0,32,32);}catch{}frames.set(canvas,src);}
-    const next=canvas.nextElementSibling;setText(next,src?'':Array.from(fallback||'·')[0]);if(canvas.hidden!==!src)canvas.hidden=!src;
+    // Use the existing image (and its own fallback URL); no second remote request.
+    let src=img?.complete&&img.naturalWidth?img.currentSrc||img.src:'';
+    if(frames.get(canvas)!==src){
+      const ctx=canvas.getContext('2d');
+      ctx?.clearRect(0,0,32,32);
+      if(src&&ctx)try{ctx.drawImage(img,0,0,32,32);}catch{src='';}
+      if(!ctx)src='';
+      frames.set(canvas,src);
+    }
+    setText(canvas.nextElementSibling,src?'':Array.from(fallback||'·')[0]);
+    if(canvas.hidden!==!src)canvas.hidden=!src;
   }
   const template=document.createElement('template');template.innerHTML=`
     <div class="monitor-item">
       <div class="time"><time></time><span class="ago"></span></div>
-      <div class="wallet-pnl-wrap"><span class="wallet-avatar"><canvas width="32" height="32"></canvas><i></i></span><button type="button" class="btn-text btn-wallet">[ <b></b> ]</button><button type="button" class="star" hidden></button><span class="origin"></span><span class="pnl"></span></div>
+      <div class="wallet-pnl-wrap"><span class="wallet-avatar"><canvas width="32" height="32"></canvas><i></i></span><button type="button" class="btn-text btn-wallet">[ <b></b> ]</button><button type="button" class="star" hidden></button><span class="pnl"></span></div>
       <dl class="row"><dt><i class="dot"></i><span class="status-text"></span></dt><dd><em class="amount"></em><span class="btn-token"><span class="pic"><canvas width="32" height="32"></canvas><i></i></span><em></em></span></dd></dl>
       <div class="flex-wrap"><dl><dt class="cap-label"></dt><dd class="cap"></dd></dl><span class="relation"></span></div>
     </div><button type="button" class="xxw-details" aria-expanded="false">···</button>`;
   function closeDetail(slot,v){slot.removeAttribute('data-gdh-xxw-open');set(v.querySelector('.xxw-details'),'aria-expanded','false');}
-  function mount(slot,src){
+  function rowKey(slot,src,isFeed){
+    return slot.dataset.recyclerKey+'|'+(isFeed?src.dataset.gdhFomoKey:src.dataset.gdhTrackTx||src.getAttribute('href'));
+  }
+  function paintOrigin(badge,src){
+    const hint=src.dataset.gdhFeedSource?.toLowerCase();
+    const legacy=hint!=='pump'&&hint!=='fomo'?src.querySelector('.gdh-fomofeed__src'):null;
+    const pump=hint==='pump'||(hint!=='fomo'&&(src.classList.contains('is-pump')||/^pump$/i.test(txt(legacy)||legacy?.getAttribute('aria-label')||legacy?.title||'')));
+    set(badge,'data-gdh-xxw-origin',pump?'pump':'fomo');
+    set(badge,'aria-label',pump?'Pump':'FOMO');
+  }
+  function mount(slot,src,isFeed){
     const v=document.createElement('div');v.setAttribute('data-gdh-xxw-view','');v.append(template.content.cloneNode(true));slot.append(v);
-    const refs={};for(const sel of ['time','.ago','.btn-wallet b','.origin','.star','.pnl','.status-text','.amount','.btn-token em','.cap-label','.cap','.relation','.wallet-avatar canvas','.pic canvas','.xxw-details'])refs[sel]=v.querySelector(sel);
-    // Delegate to the current card so a recycled row never saves a stale wallet.
+    const refs={};for(const sel of ['time','.ago','.btn-wallet b','.star','.pnl','.status-text','.amount','.btn-token em','.cap-label','.cap','.relation','.wallet-avatar canvas','.pic canvas','.xxw-details'])refs[sel]=v.querySelector(sel);
+    if(isFeed){
+      const badge=document.createElement('span');
+      badge.className='gdh-fomofeed__src';badge.setAttribute('role','img');
+      v.querySelector('.flex-wrap').append(badge);refs.origin=badge;
+    }
+    // The panel watches successful loads. A failed src swap may not mutate the
+    // row at all, and must not leave the previous trade's pixels behind.
+    const onError=e=>{
+      if(e.target===s.logo)icon(refs['.pic canvas'],null,txt(refs['.btn-token em']));
+      if(e.target===s.avatar)icon(refs['.wallet-avatar canvas'],null,txt(refs['.btn-wallet b']));
+    };
+    slot.addEventListener('error',onError,true);
+    // Do not act on a different wallet between a recycler update and the next paint.
+    refs['.star'].addEventListener('pointerdown',e=>e.stopPropagation());
     refs['.star'].addEventListener('click',e=>{
       e.preventDefault();e.stopPropagation();
-      if(e.isTrusted&&slot.contains(src))src.querySelector('.gdh-star-button')?.click();
+      if(!e.isTrusted||!slot.contains(src)||s.key!==rowKey(slot,src,isFeed))return;
+      const favorite=src.querySelector('.gdh-star-button');
+      if(favorite&&favorite.dataset.gdhStarAddr===s.starAddr)favorite.click();
     });
     const b=refs['.xxw-details'];b.addEventListener('click',e=>{e.stopPropagation();e.preventDefault();const was=slot.hasAttribute('data-gdh-xxw-open');
       if(was)closeDetail(slot,v);else{slot.setAttribute('data-gdh-xxw-open','');set(b,'aria-expanded','true');}});
@@ -42,16 +74,18 @@
       if(a&&new URL(a.href,location.href).origin===location.origin){a.click();return;}
       if(src.matches('.gdh-fomofeed'))src.querySelector('.gdh-fomofeed__name')?.click();
     });
-    const s={v,refs,src,key:''};cards.set(slot,s);return s;
+    const s={v,refs,src,onError,key:''};cards.set(slot,s);return s;
   }
   function reset(slot){
+    const state=cards.get(slot);
+    if(state)slot.removeEventListener('error',state.onError,true);
     slot.querySelector(':scope > [data-gdh-xxw-view]')?.remove();
     for(const n of slot.querySelectorAll('[data-gdh-xxw-source]'))n.removeAttribute('data-gdh-xxw-source');
     slot.removeAttribute('data-gdh-xxw-slot');slot.removeAttribute('data-gdh-xxw-open');cards.delete(slot);
   }
   function fill(slot,src,isFeed,zh){
-    let state=cards.get(slot);if(!state||state.src!==src||!state.v.isConnected){reset(slot);state=mount(slot,src);}
-    const {v,refs:r}=state, key=slot.dataset.recyclerKey+'|'+(isFeed?src.dataset.gdhFomoKey:src.dataset.gdhTrackTx||src.getAttribute('href'));
+    let state=cards.get(slot);if(!state||state.src!==src||!state.v.isConnected){reset(slot);state=mount(slot,src,isFeed);}
+    const {v,refs:r}=state, key=rowKey(slot,src,isFeed);
     if(state.key!==key){closeDetail(slot,v);state.key=key;}
     set(slot,'data-gdh-xxw-slot',isFeed?'feed':'native');set(src,'data-gdh-xxw-source','');
     const maker=isFeed?src.querySelector('.gdh-fomofeed__name'):src.querySelector(tid('maker'));
@@ -67,23 +101,27 @@
     const timeText=txt(time);const rel=/^(?:\d+[smhdw]|\d+\s*(?:秒|分|小时|天|分钟)(?:前)?|刚刚|now)(?:\s*(?:前|ago))?$/i.test(timeText)?timeText:'';
     const m=isFeed?src.querySelector('.gdh-fomofeed__mc'):src.querySelector(':scope > div:has('+tid('symbol')+') > :last-child');
     const cap=txt(m).match(/(?:\bMC|市值|Market cap)\s*[:：]?\s*([\$¥€]?[\d.,]+\s*[KMBT万亿]?)/i)?.[1]||'—';
-    const role=txt(src.querySelector('.gdh-token-relation')),origin=isFeed?txt(src.querySelector('.gdh-fomofeed__src')):'';
-    const favorite=src.querySelector('.gdh-star-button'),perf=txt(src.querySelector(tid('pnl'))),rank=txt(src.querySelector('.gdh-fomofeed__rank'));
+    const role=txt(src.querySelector('.gdh-token-relation'));
+    if(isFeed)paintOrigin(r.origin,src);
+    const favorite=src.querySelector('.gdh-star-button'),perf=txt(src.querySelector(tid('pnl')));
     const who=v.querySelector('.btn-wallet'),disabled=!(isFeed||maker?.querySelector('a[href*="/address/"]'));
     if(who.disabled!==disabled)who.disabled=disabled;
     const star=r['.star'],starred=!!favorite?.classList.contains('is-starred');
+    state.starAddr=favorite?.dataset.gdhStarAddr;
     if(star.hidden!==!favorite)star.hidden=!favorite;
     set(star,'aria-pressed',String(starred));
     set(star,'aria-label',favorite?.getAttribute('aria-label')||favorite?.title||'');
     set(star,'title',favorite?.title||'');
     star.classList.toggle('gdh-rainbow-text',!!favorite?.classList.contains('gdh-rainbow-text'));
     const color=favorite?.style.color||'';if(r['.star'].style.color!==color)r['.star'].style.color=color;
-    const fields={'.star':favorite?(starred?'★':'☆'):'','.pnl':/^[+−-]?[\d.,]+%$/.test(perf)?perf:'','time':date(isFeed?src.dataset.gdhStrategyTs:src.dataset.gdhTrackTs),'.ago':rel||(!isFeed&&timeText.length<12?timeText:''),'.btn-wallet b':name||'—','.origin':[origin,rank].filter(Boolean).join(' · '),'.status-text':tradeside||'—','.amount':amount||'—','.btn-token em':symbol||'—','.cap-label':zh?'市值:':'MC:','.cap':cap,'.relation':role};
+    const fields={'.star':favorite?(starred?'★':'☆'):'','.pnl':/^[+−-]?[\d.,]+%$/.test(perf)?perf:'','time':date(isFeed?src.dataset.gdhStrategyTs:src.dataset.gdhTrackTs),'.ago':rel||(!isFeed&&timeText.length<12?timeText:''),'.btn-wallet b':name||'—','.status-text':tradeside||'—','.amount':amount||'—','.btn-token em':symbol||'—','.cap-label':zh?'市值:':'MC:','.cap':cap,'.relation':role};
     for(const [i,s] of Object.entries(fields))setText(r[i],s);
     set(v,'data-side',dir);set(r['.xxw-details'],'aria-label',zh?'切换原卡详情与助手操作':'Toggle original card and helper actions');
     set(r['.xxw-details'],'title',zh?'原卡详情 · 助手操作':'Original card · Helper actions');set(r['.btn-wallet b'],'title',name);
-    icon(r['.wallet-avatar canvas'],isFeed?src.querySelector('.gdh-fomofeed__av img'):maker?.querySelector('img'),name);
-    icon(r['.pic canvas'],isFeed?src.querySelector('img.gdh-fomofeed__logo,.gdh-fomofeed__logo img'):symBox?.querySelector('img'),symbol);
+    state.avatar=isFeed?src.querySelector('.gdh-fomofeed__av img'):maker?.querySelector('img');
+    state.logo=isFeed?src.querySelector('img.gdh-fomofeed__logo,.gdh-fomofeed__logo img'):symBox?.querySelector('img');
+    icon(r['.wallet-avatar canvas'],state.avatar,name);
+    icon(r['.pic canvas'],state.logo,symbol);
   }
   function header(p,on,zh){
     if(!on){

@@ -9,6 +9,7 @@ const content = read('content.js'), bridge = read('page-bridge.js'), background 
 const take = name => { const start = content.indexOf(`function ${name}(`); assert.ok(start >= 0); return content.slice(start, content.indexOf('\n  }', start) + 4); };
 const navBridge = bridge.slice(bridge.indexOf("  document.addEventListener('gdh-navigate',"), bridge.lastIndexOf('})();'));
 const normalizeFeed = [
+  background.slice(background.indexOf('function monitorFeedImageUrl('), background.indexOf('function pumpFeedChainSlug(')),
   background.match(/const FOMO_CHAIN_SLUG = [^;]+;/)[0],
   background.match(/const FOMO_FEED_TYPE = [\s\S]*?\n};/)[0],
   background.slice(background.indexOf('function slimFomoEvent('), background.indexOf('\nasync function fetchFomoFeed(')),

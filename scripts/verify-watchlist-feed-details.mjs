@@ -27,13 +27,13 @@ try {
     </style><div id="favorites" data-sentry-component="WatchList"></div><div id="feeds"></div>`);
   await page.addStyleTag({ content: css });
   const funcs = ['markedHoldingSummary', 'holdingShareText', 'ensureMarkedBadge', 'watchlistMarkedBadgeHost', 'scanMarkedBadges',
-    'buildFomoFeedCard', 'buildFomoFeedTableRow', 'attachFomoFeedCardBehavior', 'paintTranslation',
+    'buildFomoFeedCard', 'appendTrackingFeedIcons', 'buildFomoFeedTableRow', 'attachFomoFeedCardBehavior', 'paintTranslation',
     'prepareNativeTrackerFeedComment', 'showNativeTrackerFeedDetails', 'mountNativeTrackerFeeds'];
   await page.addScriptTag({ content: `
     const settings={enableMarkedHolders:true},markedMap=new Map(),loadMarkedHoldings=()=>{},trackerCards=()=>[],tokenHeaderBlock=()=>null;
     const TRACKER_ITEM_SELECTOR='.native-tracker',TRACKER_SYMBOL_CELL='.symbol-cell',TRACKER_MAKER_CELL='.maker-cell';
     const fomoUsd=v=>'$'+v, fomoFeedRelTime=()=> '1m', fomoFeedChainColor=()=> '#0c9';
-    const trackingFeedProfileMeta=()=>({title:'Fixture profile',source:'FOMO',url:''}),attachFeedSoundButton=()=>{},attachFomoFeedRank=()=>{};
+    const trackingFeedProfileMeta=()=>({title:'Fixture profile',source:'FOMO',url:''}),attachFeedSoundButton=()=>{};
     const FOMO_FEED_TAGS={thesis:{label:'观点',cls:'is-thesis'},refund:{label:'失败',cls:'is-refund'},buy:{label:'买入',cls:'is-buy'}};
     const fomoFeedSeen=new Set(),FOMO_FEED_SEEN_MAX=100,rememberBoundedSet=(set,key)=>set.add(key),announceFeedEvent=()=>{};
     window.navigated='';const gdhSpaNavigate=url=>{window.navigated=url};

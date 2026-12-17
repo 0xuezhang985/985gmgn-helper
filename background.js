@@ -897,13 +897,28 @@ async function migrateFomoDefaultsPaused() {
     fomoPanelOpen: false,
     debotFomoPanelOpen: false,
     enableFomoShareBadge: true,
-    enableFomoRankContribution: false,
-    fomoRankCollectorConsentV1: null,
     [FOMO_DEFAULTS_PAUSED_KEY]: true,
   });
   return true;
 }
 migrateFomoDefaultsPaused().catch(() => {});
+
+// 清除旧版公开收益榜的授权、快照和任务记录；不读取它们的内容，不影响交易、热门或会话。
+async function clearRetiredBoardState() {
+  const marker = 'retiredBoardsClearedV1';
+  if ((await chrome.storage.local.get(marker))[marker]) return;
+  await chrome.storage.local.remove([
+    'enableFomoRankContribution', 'fomoRankCollectorConsentV1', 'fomoRankSnapshotV1',
+    'fomoRankCollectorLastLeaseV1', 'fomoRankCollectorStatusV1',
+  ]);
+  // 仅清理旧版榜单专用闹钟，不触碰会话保活、过期续期和 985 同步。
+  const alarms = await chrome.alarms.getAll();
+  await Promise.all(alarms
+    .filter(({ name }) => /^(?:985gmgn[-_])?fomo[-_]?(?:rank|leaderboard)(?:[-_]|collector|contribut|$)/i.test(name))
+    .map(({ name }) => chrome.alarms.clear(name)));
+  await chrome.storage.local.set({ [marker]: true });
+}
+clearRetiredBoardState().catch(() => {});
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create(UPDATE_ALARM, { periodInMinutes: CHECK_INTERVAL_MINUTES });
@@ -2476,26 +2491,6 @@ const FOMO_CHAIN_SLUG = {
   // FOMO 实际推送使用 chain5042；必须在卡片和聚合缓存消费之前转成站内链名。
   arc: 'arc', chain5042: 'arc', 'chain 5042': 'arc',
 };
-const FOMO_RANK_SNAPSHOT_KEY = 'fomoRankSnapshotV1';
-const FOMO_RANK_BOARD_KEYS = new Set(['all', '30d', '7d', '24h']);
-let fomoRankSnapshot = { updatedAt: 0, ranks: new Map() };
-let fomoRankSnapshotLoaded = false;
-let fomoRankSnapshotInflight = null;
-
-function normalizeFomoRankSnapshot(raw) {
-  const ranks = new Map();
-  for (const row of (Array.isArray(raw?.ranks) ? raw.ranks : []).slice(0, 500)) {
-    if (!Array.isArray(row)) continue;
-    const handle = String(row[0] || '').trim().replace(/^@+/, '').toLowerCase();
-    const board = String(row[1] || '');
-    const rank = Math.trunc(Number(row[2]) || 0);
-    if (/^[a-z0-9_.-]{1,40}$/.test(handle) && FOMO_RANK_BOARD_KEYS.has(board) && rank > 0) {
-      ranks.set(handle, { board, rank });
-    }
-  }
-  return { updatedAt: Math.max(0, Math.trunc(Number(raw?.updatedAt) || 0)), ranks };
-}
-
 const FOMO_TRENDING_CACHE_MS = 60 * 1000;
 let fomoTrendingCache = null;
 let fomoTrendingPending = null;
@@ -2590,35 +2585,6 @@ async function fomoFetchTrending() {
   return fomoTrendingPending;
 }
 
-function fomoRankSnapshotForStorage(snapshot = fomoRankSnapshot) {
-  return {
-    updatedAt: snapshot.updatedAt,
-    ranks: [...snapshot.ranks].map(([handle, mark]) => [handle, mark.board, mark.rank]),
-  };
-}
-
-async function ensureFomoRankSnapshot() {
-  if (fomoRankSnapshotLoaded) return fomoRankSnapshot;
-  if (fomoRankSnapshotInflight) return fomoRankSnapshotInflight;
-  fomoRankSnapshotInflight = chrome.storage.local.get({ [FOMO_RANK_SNAPSHOT_KEY]: null })
-    .then((stored) => {
-      fomoRankSnapshot = normalizeFomoRankSnapshot(stored[FOMO_RANK_SNAPSHOT_KEY]);
-      fomoRankSnapshotLoaded = true;
-      return fomoRankSnapshot;
-    })
-    .finally(() => { fomoRankSnapshotInflight = null; });
-  return fomoRankSnapshotInflight;
-}
-
-function applyFomoRankSnapshotToEvent(event, snapshot = fomoRankSnapshot) {
-  if (!event || typeof event !== 'object') return event;
-  const handle = String(event.handle || '').trim().replace(/^@+/, '').toLowerCase();
-  const mark = snapshot?.ranks?.get(handle);
-  const { fomoRankBoard, fomoRank, fomoRankUpdatedAt, ...clean } = event;
-  if (!mark) return clean;
-  return { ...clean, fomoRankBoard: mark.board, fomoRank: mark.rank, fomoRankUpdatedAt: snapshot.updatedAt };
-}
-
 function slimFomoEvent(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const type = FOMO_FEED_TYPE[String(raw.eventType || '')];
@@ -2633,7 +2599,7 @@ function slimFomoEvent(raw) {
     type,
     handle: String(raw.handle || '').toLowerCase().slice(0, 64),
     name: String(raw.userName || raw.handle || '').slice(0, 48),
-    avatar: String(raw.avatar || '').slice(0, 300),
+    avatar: monitorFeedImageUrl(raw.avatar, true),
     usd: Number(raw.usd) || 0,
     comment: String(raw.comment || content.comment || content.text
       || (type === 'refund' ? `链上交易失败 · ${String(raw.failReason || '已退款')}` : '')).slice(0, 1500),
@@ -2641,7 +2607,7 @@ function slimFomoEvent(raw) {
     chain: FOMO_CHAIN_SLUG[chainName.toLowerCase()] || chainName.toLowerCase(),
     chainName,
     symbol: String(raw.symbol || '').slice(0, 24),
-    img: String(raw.tokenImage || '').slice(0, 300),
+    img: monitorFeedImageUrl(raw.tokenImage),
     mc: Number(raw.marketCap) || 0,
     ts,
     tx: String(raw.txHash || raw.transactionHash || raw.transaction_hash
@@ -2652,7 +2618,6 @@ function slimFomoEvent(raw) {
 async function fetchFomoFeed() {
   const session = await monitor985Session();
   if (!session) return { ok: false, reason: 'not-connected', events: [] };
-  await ensureFomoRankSnapshot();
   await refreshMonitor985Config(false);
   if (!await monitor985SessionIsCurrent(session)) return { ok: false, reason: 'session-changed', events: [] };
   if (fomoFeedInflight) {
@@ -2687,7 +2652,6 @@ async function fetchFomoFeed() {
       const snapshot = (Array.isArray(body?.events) ? body.events : [])
         .map(slimFomoEvent)
         .filter(Boolean)
-        .map((event) => applyFomoRankSnapshotToEvent(event))
         .sort((a, b) => b.ts - a.ts);
       const events = dedupeTrackingFeedEvents([...pending, ...snapshot])
         .sort((a, b) => b.ts - a.ts)
@@ -2725,12 +2689,15 @@ let pumpFeedBackoffUntil = 0;
 let pumpFeedInflight = null;
 let pumpDefaultWatchCache = { wallets: [], fetchedAt: 0 };
 
-function pumpFeedHttpsUrl(raw, allowLocalAvatar = false) {
+// 985 的币图和 Pump 人物头像都可能是站内路径，不能交给 GMGN 域名解析。
+function monitorFeedImageUrl(raw, avatar = false) {
   const value = String(raw || '').trim();
-  if (allowLocalAvatar && value.startsWith('/pump-avatars/')) {
+  if (/^\/media-cache\/[\w-][\w.-]*$/.test(value) || (avatar
+    ? /^\/pump-avatars\/[\w-][\w.-]*$/.test(value)
+    : value.startsWith('/api/trade-icon?'))) {
     return `https://www.985monitor.xyz${value}`.slice(0, 400);
   }
-  return /^https:\/\//i.test(value) ? value.slice(0, 400) : '';
+  return /^https:\/\//i.test(value) ? value.slice(0, 1024) : '';
 }
 
 function pumpFeedChainSlug(trade) {
@@ -2765,14 +2732,14 @@ function slimPumpEvent(raw) {
     type,
     handle: String(trade.username || trade.watchName || trade.walletName || '').trim().toLowerCase().slice(0, 64),
     name: String(trade.watchName || trade.walletName || trade.username || wallet).slice(0, 48),
-    avatar: pumpFeedHttpsUrl(trade.avatar, true),
+    avatar: monitorFeedImageUrl(trade.avatar, true) || monitorFeedImageUrl(raw.avatar, true),
     usd: Number(trade.amountUsd) || 0,
     comment: '',
     addr: addr.slice(0, 80),
     chain,
     chainName: String(trade.chainName || '').slice(0, 32),
     symbol: String(trade.symbol || '').slice(0, 24),
-    img: pumpFeedHttpsUrl(trade.image),
+    img: monitorFeedImageUrl(trade.image) || monitorFeedImageUrl(raw.tokenImage),
     mc: Number(trade.marketCapUsd) || 0,
     ts,
     tx: String(trade.tx || '').trim().slice(0, 180),
@@ -2944,42 +2911,8 @@ function fomoSseNotifyTabs() {
   }
 }
 
-function fomoRankSseNotifyTabs(snapshot) {
-  const ranks = fomoRankSnapshotForStorage(snapshot).ranks;
-  try {
-    chrome.tabs.query({ url: ['https://gmgn.ai/*'] }, (tabs) => {
-      if (chrome.runtime.lastError || !Array.isArray(tabs)) return;
-      for (const tab of tabs) {
-        chrome.tabs.sendMessage(tab.id, { type: 'gdh-fomo-ranks', ranks }, () => void chrome.runtime.lastError);
-      }
-    });
-  } catch {
-    // tabs 不可用
-  }
-}
-
-function fomoSseIngestRanks(raw) {
-  const next = normalizeFomoRankSnapshot(raw);
-  if (!next.updatedAt || !next.ranks.size) return;
-  if (next.updatedAt < fomoRankSnapshot.updatedAt) return;
-  if (next.updatedAt === fomoRankSnapshot.updatedAt && next.ranks.size === fomoRankSnapshot.ranks.size) return;
-  fomoRankSnapshot = next;
-  fomoRankSnapshotLoaded = true;
-  fomoFeedCache = {
-    ...fomoFeedCache,
-    events: fomoFeedCache.events.map(event => {
-      const ranked = applyFomoRankSnapshotToEvent(event, next);
-      const pending = trackingFeedPending.fomo;
-      if (pending?.delete(event)) pending.add(ranked);
-      return ranked;
-    }),
-  };
-  void chrome.storage.local.set({ [FOMO_RANK_SNAPSHOT_KEY]: fomoRankSnapshotForStorage(next) });
-  fomoRankSseNotifyTabs(next);
-}
-
 function fomoSseIngest(raw) {
-  const ev = applyFomoRankSnapshotToEvent(slimFomoEvent(raw));
+  const ev = slimFomoEvent(raw);
   if (!ev) return;
   const pending = trackingFeedPending.fomo;
   const rest = fomoFeedCache.events.filter(item => {
@@ -3033,112 +2966,6 @@ function pumpSseIngest(raw) {
   if (!duplicate) pumpSseNotifyTabs();
 }
 
-// 参与授权来自明确的更新说明确认；旧版已经主动开启的用户保留原授权。
-function fomoRankContributionAllowed(stored) {
-  return stored?.fomoRankCollectorConsentV1?.version === 1 && stored.fomoRankCollectorConsentV1.acceptedAt > 0
-    || stored?.enableFomoRankContribution === true;
-}
-async function acceptFomoRankUpdateNotice() {
-  await chrome.storage.local.set({ fomoRankCollectorConsentV1: { version: 1, acceptedAt: Date.now() } });
-  scheduleFomoRankCollectorReadiness();
-}
-// Opt-in public leaderboard contribution. No FOMO credential leaves FOMO's origin.
-const FOMO_COLLECT_BOARDS = [
-  ['all', '/v2/leaderboard?limit=100', 'totalPnL'],
-  ['30d', '/v2/leaderboard/30d?limit=100', 'pnl30d'],
-  ['7d', '/v2/leaderboard/7d?limit=100', 'pnl7d'],
-  ['24h', '/v2/leaderboard/24h?limit=100', 'pnl24h'],
-];
-let fomoRankCollectorAdvertised = false;
-let fomoRankCollectorActive = null;
-let fomoRankCollectorReadyTimer = null;
-function scheduleFomoRankCollectorReadiness() {
-  clearTimeout(fomoRankCollectorReadyTimer);
-  fomoRankCollectorReadyTimer = setTimeout(() => {
-    fomoRankCollectorEligible().then((ready) => { if (ready !== fomoRankCollectorAdvertised) restartFomoSse(); }).catch(() => {});
-  }, 300);
-}
-const isFomoRankCollectorPage = (url) => /^https:\/\/(gmgn\.ai|debot\.ai)\//.test(url || '');
-chrome.tabs.onCreated.addListener((tab) => { if (isFomoRankCollectorPage(tab.url || tab.pendingUrl)) scheduleFomoRankCollectorReadiness(); });
-chrome.tabs.onRemoved.addListener(() => { if (fomoRankCollectorAdvertised) scheduleFomoRankCollectorReadiness(); });
-chrome.tabs.onUpdated.addListener((_id, change) => {
-  if (change.url && (fomoRankCollectorAdvertised || isFomoRankCollectorPage(change.url))) scheduleFomoRankCollectorReadiness();
-});
-async function fomoRankCollectorEligible() {
-  const stored = await chrome.storage.local.get({ enabled: true, enableFomoRankContribution: false, fomoRankCollectorConsentV1: null, fomoToken: null });
-  if (stored.enabled === false || !fomoRankContributionAllowed(stored) || !stored.fomoToken?.token
-    || !(Number(stored.fomoToken.exp) > Date.now() + 30000)) return false;
-  const tabs = await chrome.tabs.query({ url: ['https://gmgn.ai/*', 'https://debot.ai/*'] });
-  return tabs.length > 0;
-}
-function fomoCollectRows(payload, pnlKey) {
-  const raw = payload?.responseObject;
-  const rows = Array.isArray(raw) ? raw : raw?.leaderboard;
-  if (payload?.success === false || !Array.isArray(rows) || rows.length < 30 || rows.length > 100) throw Object.assign(new Error('invalid-board'), { status: 502 });
-  const str = (v, n) => String(v || '').slice(0, n);
-  if (rows.some(r => r[pnlKey] == null || !Number.isFinite(Number(r[pnlKey])))) throw Object.assign(new Error('invalid-pnl'), { status: 502 });
-  return rows.map((r, i) => ({ rank: i + 1, uid: str(r.id, 100), handle: str(r.userHandle, 40),
-    name: str(r.displayName, 120), twitter: str(r.twitter, 120), avatar: str(r.profilePictureLink, 1000),
-    followers: Number(r.followers) || 0, numTrades: Number(r.numTrades) || 0,
-    volume: Math.round(Number(r.totalVolume) || 0), pnl: Math.round(Number(r[pnlKey])) }));
-}
-async function collectFomoRankTask(task) {
-  const at = Date.now();
-  if (task?.version !== 1 || !/^[a-f0-9-]{36}$/.test(String(task.id || ''))
-    || !(task.expiresAt > at && task.expiresAt <= at + 180000) || fomoRankCollectorActive) return;
-  const prior = await chrome.storage.local.get('fomoRankCollectorLastLeaseV1');
-  if (prior.fomoRankCollectorLastLeaseV1 === task.id) return;
-  const session = await monitor985Session();
-  if (!session || fomoRankCollectorActive) return;
-  const controller = new AbortController();
-  fomoRankCollectorActive = controller;
-  const timer = setTimeout(() => controller.abort(), task.expiresAt - Date.now());
-  let report = { id: task.id, ok: false, status: 0, retryAfterMs: 0 };
-  let status = 'failed';
-  try {
-    await chrome.storage.local.set({ fomoRankCollectorLastLeaseV1: task.id });
-    if (!await fomoRankCollectorEligible()) throw new Error('not-ready');
-    await chrome.storage.local.set({ fomoRankCollectorStatusV1: { status: 'collecting', at } });
-    const boards = {};
-    for (const [key, apiPath, pnlKey] of FOMO_COLLECT_BOARDS) {
-      if (controller.signal.aborted || !await fomoRankCollectorEligible()) throw new Error('cancelled');
-      const response = await fomoQueuedFetch(async () => {
-        if (controller.signal.aborted || !await fomoRankCollectorEligible()) throw new Error('cancelled');
-        const { fomoToken } = await chrome.storage.local.get('fomoToken');
-        return fetch(`${FOMO_API}${apiPath}`, { method: 'GET', cache: 'no-store', credentials: 'include', signal: controller.signal,
-          headers: { Accept: 'application/json', 'X-Supported-Chains': FOMO_CHAINS, Authorization: `Bearer ${fomoToken.token}` } });
-      });
-      if (!response.ok) {
-        const raw = response.headers.get('Retry-After') || '';
-        const retryAfterMs = /^\d+$/.test(raw) ? Number(raw) * 1000 : Math.max(0, Date.parse(raw) - Date.now()) || 0;
-        throw Object.assign(new Error('upstream-error'), { status: response.status, retryAfterMs });
-      }
-      const payload = await response.json();
-      if (payload?.success === false || (payload?.statusCode && Number(payload.statusCode) !== 200)) {
-        throw Object.assign(new Error('upstream-error'), { status: Number(payload.statusCode) || 502 });
-      }
-      boards[key] = fomoCollectRows(payload, pnlKey);
-    }
-    if (controller.signal.aborted || !await fomoRankCollectorEligible()) throw new Error('cancelled');
-    report = { id: task.id, ok: true, boards };
-  } catch (error) {
-    report.status = Number(error?.status) || (['not-ready', 'cancelled'].includes(error?.message) || controller.signal.aborted ? 0 : 503);
-    report.retryAfterMs = Number(error?.retryAfterMs) || 0;
-  }
-  try {
-    // Only normalized public rows or an error code; no raw response, cookies, or FOMO token.
-    const response = await fetch(`${MONITOR985_ORIGIN}/api/extension/fomo-rank-result`, { method: 'POST',
-      headers: monitor985AuthHeaders(session, { 'Content-Type': 'application/json' }),
-      body: JSON.stringify(report), signal: AbortSignal.timeout(15000), cache: 'no-store' });
-    const result = await response.json();
-    if (response.ok && result.ok && result.accepted) status = 'uploaded';
-  } catch { /* Keep the server's durable hourly reservation; do not retry elsewhere. */ }
-  finally {
-    clearTimeout(timer); fomoRankCollectorActive = null;
-    await chrome.storage.local.set({ fomoRankCollectorStatusV1: { status, at: Date.now(), upstreamStatus: report.status || 0 } }).catch(() => {});
-  }
-}
-
 function scheduleFomoSseReconnect() {
   if (fomoSseReconnectTimer) return;
   fomoSseReconnectTimer = setTimeout(() => {
@@ -3160,18 +2987,13 @@ async function connectFomoSse() {
   if (generation !== fomoSseGeneration || fomoSseAbort || fomoSseReconnectTimer) return;
   if (Date.now() < fomoSseRetryAt) { scheduleFomoSseReconnect(); return; }
   await refreshMonitor985Config(false);
-  await ensureFomoRankSnapshot();
   if (fomoSseAbort || !await monitor985SessionIsCurrent(session)) return;
   if (generation !== fomoSseGeneration || fomoSseAbort || fomoSseReconnectTimer) return;
   const controller = new AbortController();
   let retryDelay = fomoSseBackoff;
   fomoSseAbort = controller;
   try {
-    const sseUrl = new URL(FOMO_SSE_URL);
-    fomoRankCollectorAdvertised = await fomoRankCollectorEligible();
-    if (fomoRankCollectorAdvertised) sseUrl.searchParams.set('fomoRankCollector', '1');
-    if (fomoRankSnapshot.updatedAt) sseUrl.searchParams.set('fomoRankUpdatedAt', String(fomoRankSnapshot.updatedAt));
-    const response = await fetch(sseUrl.href, {
+    const response = await fetch(FOMO_SSE_URL, {
       headers: monitor985AuthHeaders(session, {
         Accept: 'text/event-stream',
         ...(monitor985LastEventId ? { 'Last-Event-ID': monitor985LastEventId } : {}),
@@ -3209,13 +3031,11 @@ async function connectFomoSse() {
         const line = buffer.slice(0, idx).replace(/\r$/, '');
         buffer = buffer.slice(idx + 1);
         if (line === '') {
-          if ((eventType === 'fomo' || eventType === 'pump-trade' || eventType === 'fomo-ranks' || eventType === 'fomo-rank-collect') && dataLines.length) {
+          if ((eventType === 'fomo' || eventType === 'pump-trade') && dataLines.length) {
             try {
               const payload = JSON.parse(dataLines.join('\n'));
-              if (eventType === 'fomo-rank-collect') void collectFomoRankTask(payload).catch(() => {});
               if (payload?.event && eventType === 'fomo') fomoSseIngest(payload.event);
               if (payload?.event && eventType === 'pump-trade') pumpSseIngest(payload.event);
-              if (payload?.event && eventType === 'fomo-ranks') fomoSseIngestRanks(payload.event);
             } catch {
               // 单帧坏数据不断流
             }
@@ -3228,7 +3048,10 @@ async function connectFomoSse() {
         }
         if (line.startsWith('id:')) eventId = line.slice(3).trim();
         else if (line.startsWith('event:')) eventType = line.slice(6).trim();
-        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+        // 服务端的共享流可能仍夹带其它帧；不收集或解析这些帧的内容。
+        else if (line.startsWith('data:') && (!eventType || eventType === 'fomo' || eventType === 'pump-trade')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
       }
     }
   } catch {
@@ -3249,14 +3072,7 @@ async function connectFomoSse() {
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
   if (changes.fomoToken) fomoScheduleExpiry().catch(() => {});
-  if (changes.enabled || changes.enableFomoRankContribution || changes.fomoRankCollectorConsentV1 || changes.fomoToken) {
-    if (changes.enabled?.newValue === false || changes.enableFomoRankContribution?.newValue === false
-      || (changes.fomoRankCollectorConsentV1 && !changes.fomoRankCollectorConsentV1.newValue)
-      || (changes.fomoToken && !changes.fomoToken.newValue?.token)) fomoRankCollectorActive?.abort();
-    scheduleFomoRankCollectorReadiness();
-  }
   if (!changes.monitor985SessionV1) return;
-  fomoRankCollectorActive?.abort();
   resetMonitor985EventCaches();
   monitor985LastEventId = '';
   fomoSseBackoff = 5000;
@@ -3877,12 +3693,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message?.type === 'check-update') {
     checkForUpdate().then(sendResponse).catch((error) => sendResponse(updateCheckFailure(error)));
-    return true;
-  }
-
-  if (message?.type === 'accept-fomo-update-notice') {
-    if (sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('popup.html')) return false;
-    acceptFomoRankUpdateNotice().then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
     return true;
   }
 

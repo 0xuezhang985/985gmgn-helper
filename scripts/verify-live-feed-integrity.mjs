@@ -68,8 +68,8 @@ for (const source of ['fomo', 'pump']) {
     FOMO_FEED_TYPE: { FOMO_BUY: 'buy' }, FOMO_CHAIN_SLUG: { bsc: 'bsc' }, TRACKING_FEED_BURST_MS: 20000,
     FOMO_FEED_MIN_INTERVAL_MS: 0, PUMP_FEED_MIN_INTERVAL_MS: 0, fomoFeedEtag: '',
     monitor985Session: async () => ({}), monitor985SessionIsCurrent: async () => current,
-    refreshMonitor985Config: async () => {}, ensureFomoRankSnapshot: async () => {},
-    applyFomoRankSnapshotToEvent: e => e, monitor985AuthHeaders: () => ({}),
+    refreshMonitor985Config: async () => {},
+    monitor985AuthHeaders: () => ({}),
     fomoSseNotifyTabs: () => {}, pumpSseNotifyTabs: () => {},
     fetch: async () => ({ status: 200, ok: true, headers: { get: () => '' },
       json: () => new Promise(r => { release = r; begin(); }) }),
@@ -77,7 +77,7 @@ for (const source of ['fomo', 'pump']) {
     [source+'FeedBackoffUntil']: 0, [source+'FeedFailCount']: 0, trackingFeedPending: { fomo: null, pump: null },
   });
   for (const name of ['trackingFeedComparableId', 'trackingFeedNormalizedAddress', 'trackingFeedBurstDuplicate',
-    'trackingFeedDuplicate', 'dedupeTrackingFeedEvents', 'pumpFeedChainSlug', 'pumpFeedHttpsUrl',
+    'trackingFeedDuplicate', 'dedupeTrackingFeedEvents', 'pumpFeedChainSlug', 'monitorFeedImageUrl',
     'slim'+cap+'Event', 'fetch'+cap+'Feed', source+'SseIngest']) vm.runInContext(take(background, name), context);
   const push = context[source+'SseIngest'], poll = context['fetch'+cap+'Feed'];
   push(make('old-filtered', now - 1000, 60));
@@ -85,15 +85,7 @@ for (const source of ['fomo', 'pump']) {
   await started;
   push(make('live', now + 1000, 170));
   for (let i = 0; i < 160; i++) push(make('revision', now, 999));
-  if (source === 'fomo') {
-    Object.assign(context, {
-      fomoRankSnapshot: {}, normalizeFomoRankSnapshot: s => s, fomoRankSnapshotForStorage: () => ({}),
-      chrome: { storage: { local: { set() {} } } }, FOMO_RANK_SNAPSHOT_KEY: 'test', fomoRankSseNotifyTabs() {},
-    });
-    for (const name of ['applyFomoRankSnapshotToEvent', 'fomoSseIngestRanks']) vm.runInContext(take(background, name), context);
-    context.fomoSseIngestRanks({ updatedAt: now, ranks: new Map([['alice', { board: 'daily', rank: 5 }]]) });
-    push(make('revision', now, 1000));
-  }
+  if (source === 'fomo') push(make('revision', now, 1000));
   result[source+'BodyTimed'] = timerArmed;
   const readWhileBusy = poll();
   result[source+'Immediate'] = await Promise.race([
@@ -104,7 +96,7 @@ for (const source of ['fomo', 'pump']) {
   assert.equal(response.ok, true, response.message);
   assert.equal(timerArmed, false);
   result[source] = response.events.map(e => [e.key, e.usd]);
-  if (source === 'fomo') result.ranks = response.events.map(e => e.fomoRank);
+  if (source === 'fomo') assert.ok(response.events.every(e => !('fomoRank' in e)));
   // A subsequent authoritative empty snapshot is not a permanent union of stale events.
   const next = poll();
   await new Promise(r => setImmediate(r));
@@ -169,7 +161,7 @@ console.log('List + clear: JSON value bytes read',bytes);
 console.log(JSON.stringify(result));
 const expected = [['live',170],['revision',999],['snapshot',80]];
 assert.deepEqual(JSON.parse(JSON.stringify(result)), { recycler_same: 1, recycler_token: 2, recycler_wallet: 2,
-  recycler_chain: 2, recycler_side: 2, recycler_thesis: 2, append: 2, appendSeen: true, sideEdited: 3, replaceSeen: true, fomo: [['live',170],['revision',1000],['snapshot',80]], ranks: [5,5,5], pump: expected, fullReads: 0,
+  recycler_chain: 2, recycler_side: 2, recycler_thesis: 2, append: 2, appendSeen: true, sideEdited: 3, replaceSeen: true, fomo: [['live',170],['revision',1000],['snapshot',80]], pump: expected, fullReads: 0,
   fomoBodyTimed: true, pumpBodyTimed: true, fomoImmediate: true, pumpImmediate: true,
   'content.jsPump': true, 'content.jsFomo': true, 'debot-content.jsPump': true, 'debot-content.jsFomo': true });
 assert.equal(readEvent(prefixed)?.href, prefixed);

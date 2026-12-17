@@ -15,9 +15,9 @@
   [data-gdh-xxw-view] .wallet-pnl-wrap{gap:4px;}
   [data-gdh-xxw-view] .btn-wallet{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;color:var(--xx-ink);font-size:14px;}
   [data-gdh-xxw-view] :is(.btn-wallet b,.btn-token em){font-style:normal;font-weight:700;color:var(--xx-ink);}
-  [data-gdh-xxw-view] .origin,[data-gdh-xxw-view] .relation{flex:0 1 auto;min-width:0;max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--xx-muted);font-size:10px;line-height:15px;font-weight:500;border:1px solid var(--xx-chip);border-radius:3px;padding:0 3px;}
+  [data-gdh-xxw-view] .relation{flex:0 1 auto;min-width:0;max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--xx-muted);font-size:10px;line-height:15px;font-weight:500;border:1px solid var(--xx-chip);border-radius:3px;padding:0 3px;}
   [data-gdh-xxw-view] .relation{margin-inline-start:auto;color:var(--xx-ink);}
-  [data-gdh-xxw-view] :is(.origin,.relation):empty{display:none;}
+  [data-gdh-xxw-view] .relation:empty{display:none;}
   [data-gdh-xxw-view] :is(.wallet-avatar,.pic){display:grid;place-items:center;flex:none;color:var(--xx-muted);background:var(--xx-chip);}
   [data-gdh-xxw-view] canvas{display:block;width:100%;height:100%;} [data-gdh-xxw-view] canvas[hidden]{display:none;}
   [data-gdh-xxw-view] :is(.wallet-avatar,.pic) i{font:600 11px/16px var(--xx-font);}
@@ -32,6 +32,8 @@
   [data-gdh-xxw-view][data-side=buy] .dot{background:var(--xx-native-up,var(--xx-up));}
   [data-gdh-xxw-view][data-side=sell] .dot{background:var(--xx-native-down,var(--xx-down));}
   [data-gdh-xxw-view] .flex-wrap {flex-wrap:nowrap;gap:5px;white-space:nowrap;}
+  [data-gdh-xxw-view] .flex-wrap [data-gdh-xxw-origin] {position:static;flex:none;margin-left:auto;width:18px;height:18px;pointer-events:none;}
+  [data-gdh-xxw-view] .flex-wrap .relation:not(:empty) + [data-gdh-xxw-origin] {margin-left:0;}
   [data-gdh-xxw-view] .flex-wrap dl{display:flex;min-width:0;gap:2px;}
   [data-gdh-xxw-view] .flex-wrap dd{display:block;overflow:hidden;text-overflow:ellipsis;}
   [data-gdh-xxw-view] .xxw-details,[data-gdh-xxw-tools]{border:0;border-radius:3px;padding:0 4px;height:18px;color:var(--xx-muted);background:var(--xx-panel);cursor:pointer;font:700 12px/16px var(--xx-font);}
@@ -58,8 +60,8 @@
 @scope (html.dark[data-gdh-xxyy-wallet="xxyy"] [data-sentry-component=WalletTrack]) {
   [data-gdh-xxw-view] .monitor-item .btn-wallet {pointer-events:auto;cursor:pointer;appearance:none;background:none;border:0;padding:0;margin:0;font-family:inherit;line-height:20px;text-align:start;}
   [data-gdh-xxw-view] .monitor-item .btn-wallet:disabled {pointer-events:none;opacity:1;}
-  [data-gdh-xxw-view] .star {pointer-events:auto;flex:none;cursor:pointer;border:none;background:none;
-    font:14px/18px system-ui,sans-serif;width:18px;padding:0;color:#d4d4df;}
+  [data-gdh-xxw-view] .wallet-pnl-wrap .star {pointer-events:auto;position:relative;flex:none;cursor:pointer;border:none;background:none;
+    font:16px/20px system-ui,sans-serif;width:22px;height:20px;padding:0;color:#d4d4df;}
   [data-gdh-xxw-view] .star[aria-pressed=true],[data-gdh-xxw-view] .star:hover {color:#f0b95d;}
   [data-gdh-xxw-view] .star:focus-visible {outline:1px solid #f0b95d;outline-offset:-1px;}
   [data-gdh-xxw-view] .pnl {flex:none;margin-left:auto;font-size:11px;color:var(--xx-muted);}

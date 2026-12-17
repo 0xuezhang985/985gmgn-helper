@@ -40,11 +40,6 @@
     transferIn: { label: '转入', cls: 'is-transfer' },
     refund: { label: '退款/失败', cls: 'is-refund' },
   };
-  const CHAIN_COLORS = {
-    sol: '#7b44f2', bsc: '#eab204', base: '#3073ff', eth: '#4d84f7', robinhood: '#9fc700',
-    stable: '#007b4f', arc: '#5c8de5', xlayer: '#4a4a4a', hyperevm: '#55c6ab',
-    megaeth: '#2a2a2a', monad: '#6a52f1',
-  };
   const PUMP_DEFAULT_TOKEN_FILTERS = [
     'SPCXB', 'SKHYB', 'SPYB', 'XAUT', 'QQQB', 'NVDAB', 'AAPLB', 'TSLAB',
     'MSFTB', 'GOOGLB', 'HOODB', 'BABAB', 'GMEB', 'NFLXB', 'MSTRB', 'DJTB',
@@ -54,7 +49,6 @@
   const FEED_RENDER_CAP = 40;
   const FEED_VISIBLE_CAP = 12;
   const FEED_HEAD_CAP = 6;
-  const SIDEBAR_FEED_VISIBLE_CAP = 8;
   const SIDEBAR_FEED_HEAD_CAP = 3;
   const PANEL_REFRESH_MS = 2 * 60 * 1000;
   const SPECIAL_COLOR_PALETTE = [
@@ -201,7 +195,7 @@
     const match = location.pathname.match(/^\/token\/([a-z0-9_-]+)\/([^/?#]+)/i);
     if (!match) return null;
     const chain = match[1].toLowerCase();
-    if (!(chain in FOMO_NETWORK_ID)) return null;
+    if (!Object.hasOwn(FOMO_NETWORK_ID, chain)) return null;
     let segment;
     try { segment = decodeURIComponent(match[2]); } catch { segment = match[2]; }
     const evm = segment.match(/(0x[a-fA-F0-9]{40})$/);
@@ -230,7 +224,7 @@
       try { segment = decodeURIComponent(segment); } catch {}
       const token = segment.match(/(0x[a-fA-F0-9]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/)?.[1] || '';
       const prefix = token ? segment.slice(0, -token.length) : '';
-      if (/^[a-zA-Z0-9-]{1,64}_$/.test(prefix)) return prefix;
+      if (/^[a-zA-Z0-9_-]{1,64}_$/.test(prefix)) return prefix;
     }
     return '';
   }
@@ -2425,6 +2419,14 @@
   }
 
   // ---- DeBot 同名 / 相似币：页面内存缓存，复用原生追踪市值 ----
+  // 追踪卡片和同名币共用 DeBot 链表，不扩展 FOMO 持仓网络。
+  const SIDEBAR_FEED_VISIBLE_CAP = 8;
+  const CHAIN_COLORS = {
+    sol: '#7b44f2', bsc: '#eab204', base: '#3073ff', eth: '#4d84f7', robinhood: '#9fc700',
+    stable: '#007b4f', arc: '#5c8de5', xlayer: '#4a4a4a', hyperevm: '#55c6ab',
+    megaeth: '#2a2a2a', monad: '#6a52f1',
+  };
+
   function setBoundedMap(map, key, value, max) {
     if (map.has(key)) map.delete(key);
     map.set(key, value);
@@ -2500,7 +2502,7 @@
     close.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      const route = debotTokenRoute();
+      const route = similarTokenRouteFromHref(location.pathname);
       if (route) similarTokenDismissedRoute = similarTokenMetaKey(route.chain, route.address);
       clearSimilarTokenPanel();
     });
@@ -2923,8 +2925,13 @@
     let url;
     try { url = new URL(href, location.origin); } catch { return null; }
     if (url.origin !== location.origin) return null;
-    const match = url.pathname.match(/^\/token\/([a-z0-9_-]+)\/(?:[a-zA-Z0-9-]+_)?(0x[a-fA-F0-9]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/);
-    return match && FOMO_NETWORK_ID[match[1]] ? { chain: match[1], address: normalizeAddress(match[2]) } : null;
+    const match = url.pathname.match(/^\/token\/([a-z0-9_-]+)\/([^/]+)\/?$/i);
+    const chain = match?.[1].toLowerCase();
+    if (!chain || !Object.hasOwn(CHAIN_COLORS, chain)) return null;
+    let segment;
+    try { segment = decodeURIComponent(match[2]); } catch { return null; }
+    const token = segment.match(/^(?:[a-zA-Z0-9_-]{1,64}_)?(0x[a-fA-F0-9]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/);
+    return token ? { chain, address: normalizeAddress(token[1]) } : null;
   }
 
   function isTokenBlocked(address, chain) {
@@ -2958,7 +2965,7 @@
       similarTokenTrackQuotes.clear();
       return void clearSimilarTokenPanel();
     }
-    const route = debotTokenRoute();
+    const route = similarTokenRouteFromHref(location.pathname);
     const routeKey = route ? similarTokenMetaKey(route.chain, route.address) : '';
     if (routeKey && routeKey === similarTokenDismissedRoute) return void clearSimilarTokenPanel();
     if (routeKey) similarTokenDismissedRoute = '';
@@ -2967,10 +2974,14 @@
     const candidates = [];
     const seen = new Set();
     const quotes = new Map();
-    const nativeRows = trackerPanel.querySelectorAll('[data-index][data-known-size]');
-    for (const card of [...nativeRows].slice(0, 120)) {
-      if (card.hasAttribute('data-gdh-debot-fomo-key')) continue;
-      const token = similarTokenRouteFromHref(card.querySelector('a[href*="/token/"]')?.getAttribute('href'));
+    // FOMO/Pump 是原生虚拟列表外的独立链接；单独限量，原生满 120 行也不会漏掉。
+    const nativeRows = trackerPanel.querySelectorAll('[data-index][data-known-size]:not([data-gdh-debot-fomo-key])');
+    const feed = trackerPanel.querySelectorAll('a[data-gdh-debot-fomo-key][href]');
+    const cards = [...feed].slice(0, SIDEBAR_FEED_VISIBLE_CAP).concat([...nativeRows].slice(0, 120));
+    for (const card of cards) {
+      const link = card.matches('a[href*="/token/" i]') ? card : card.querySelector('a[href*="/token/" i]');
+      if (!link) continue;
+      const token = similarTokenRouteFromHref(link.getAttribute('href'));
       if (!token) continue;
       const key = similarTokenMetaKey(token.chain, token.address);
       let quote;
@@ -3043,7 +3054,7 @@
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local') return;
       changes = Object.fromEntries(Object.entries(changes).filter(([key]) => !key.startsWith('gdhPriorityPushV1:')
-        && !key.startsWith('fomoRankCollector') && key !== 'enableFomoRankContribution'
+        && key !== 'retiredBoardsClearedV1'
         && key !== 'fomoSessionRecoveryV1' && key !== 'fomoDefaultsPausedV1'));
       if (!Object.keys(changes).length) return;
       for (const [key, change] of Object.entries(changes)) {

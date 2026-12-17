@@ -1,5 +1,9 @@
 # Website changelog
 
+## 2026-12-18 — v0.46.131
+
+- Restored the direct 985monitor /bgm entry and updated both languages, the installer and ZIP links. This release shows 985 trade icons and retires public FOMO earnings leaderboard collection in the extension.
+
 ## 2026-12-18 — v0.46.130
 
 - Updated the English and Chinese release summary and installer / ZIP fallback links for the optional XXYY appearance, strategy editor and tracking fixes.

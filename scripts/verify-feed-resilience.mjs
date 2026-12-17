@@ -6,7 +6,7 @@ const audit=fs.readFileSync(new URL('./verify-audit-fixes.mjs',import.meta.url),
 const extract=vm.runInNewContext(audit.slice(audit.indexOf('function extractFunction('),audit.indexOf('function evaluate('))+';extractFunction',{assert});
 let checks=0;const pass=n=>console.log(`PASS ${++checks}: ${n}`);
 const d=vm.createContext({TRACKING_FEED_BURST_MS:20000});
-for(const name of ['trackingFeedComparableId','trackingFeedNormalizedAddress','trackingFeedBurstDuplicate','trackingFeedDuplicate','dedupeTrackingFeedEvents','pumpFeedChainSlug','pumpFeedHttpsUrl','slimPumpEvent'])vm.runInContext(extract(source,name),d);
+for(const name of ['trackingFeedComparableId','trackingFeedNormalizedAddress','trackingFeedBurstDuplicate','trackingFeedDuplicate','dedupeTrackingFeedEvents','pumpFeedChainSlug','monitorFeedImageUrl','slimPumpEvent'])vm.runInContext(extract(source,name),d);
 const a={key:'event-1',source:'pump',chain:'bsc',type:'buy',tx:'0x'+'a'.repeat(64),addr:'0x'+'b'.repeat(40),pumpWallet:'0x'+'c'.repeat(40),ts:1700000000000,usd:1000};
 for(const patch of [{addr:'0x'+'d'.repeat(40)},{pumpWallet:'0x'+'e'.repeat(40)},{type:'sell'},{chain:'eth'},{source:'fomo'}])assert.equal(d.dedupeTrackingFeedEvents([a,{...a,...patch}]).length,2);
 pass('different tokens, makers, sides, chains and sources survive the same transaction');
@@ -42,6 +42,26 @@ for (const site of ['gmgn', 'debot']) {
   assert.equal(visible().length, 1, `${site}: replay with a new key remains deduplicated`);
   pass(`${site}: backend-to-visible-list scopes every trade leg and native-row match`);
 }
+const mint = 'HbF1o9Mgwibv9JcQzEVUs52d9z1ibYQpdx8bY8Ntpump';
+const origin = 'https://www.985monitor.xyz';
+const picture = '/api/trade-icon?chain=solana&ca=' + mint;
+d.FOMO_FEED_TYPE = {FOMO_BUY:'buy'};
+d.FOMO_CHAIN_SLUG = {solana:'sol'};
+vm.runInContext(extract(source, 'slimFomoEvent'), d);
+const fomo = d.slimFomoEvent({eventType:'FOMO_BUY',ts:a.ts,tokenImage:picture,chainName:'Solana',
+  tokenAddress:mint,avatar:'/media-cache/wallet-123.webp'});
+assert.equal(fomo.img,origin+picture);
+assert.equal(fomo.avatar,origin+'/media-cache/wallet-123.webp');
+const trade = {side:'sell',chain:'sol',mint,wallet:a.pumpWallet,tx:a.tx,avatar:'/pump-avatars/person.png'};
+const pump = (image, tokenImage) => d.slimPumpEvent({eventType:'PUMP_TRADE',ts:a.ts,tokenImage,content:{pumpTrade:{...trade,image}}});
+assert.equal(pump(picture).img,origin+picture);
+assert.equal(pump('',picture).img,origin+picture);
+assert.equal(pump('https://cdn.test/coin.png',picture).img,'https://cdn.test/coin.png');
+assert.equal(pump(picture).avatar,origin+'/pump-avatars/person.png');
+for (const path of ['//bad.test/p.png','/api/unrelated','/media-cache/../admin','/pump-avatars/user.png','javascript:alert(1)']) {
+  assert.equal(pump(path).img,'');
+}
+pass('985 media paths: Pump and FOMO coin, trader, top-level fallback and invalid paths');
 const raw={eventType:'PUMP_TRADE',ts:a.ts,content:{pumpTrade:{side:'buy',chain:'bsc',chainId:56,tokenAddress:a.addr,wallet:a.pumpWallet,tx:a.tx}}};
 const one=d.slimPumpEvent(raw),two=d.slimPumpEvent({...raw,content:{pumpTrade:{...raw.content.pumpTrade,side:'sell'}}});
 assert.ok(one&&two);assert.notEqual(one.key,two.key);pass('Pump events without upstream IDs get distinct stable keys per trade leg');
@@ -49,7 +69,7 @@ function refreshFixture(failWrite=false,failTab=false){const stored={gdhRunningV
 for(const failWrite of [true,false])for(const failTab of [true,false]){const h=refreshFixture(failWrite,failTab);await h.c.refreshSupportedTabsAfterVersionChange();await h.c.refreshSupportedTabsAfterVersionChange();assert.equal(h.calls.filter(x=>typeof x==='number').length,failWrite?0:2);assert.equal(h.calls[0],'write');}
 pass('failed storage causes zero page reloads; successful/partial refresh is attempted only once per version');
 const flush=async()=>{for(let i=0;i<40;i++)await Promise.resolve();};
-function sseFixture(store={},options={}){let now=1800000000000,id=0;const timers=new Map(),state={fetches:0,store};class Clock extends Date{static now(){return now;}}const c=vm.createContext({URL,AbortController,TextDecoder,Date:Clock,FOMO_SSE_URL:'https://fixture.invalid/events',fomoSseAbort:null,fomoSseGeneration:0,fomoSseBackoff:5000,fomoSseReconnectTimer:0,fomoSseRetryAt:0,fomoSseRetryReady:null,monitor985LastEventId:'',fomoRankSnapshot:{updatedAt:0},monitor985Session:async()=>({token:'fixture'}),refreshMonitor985Config:async()=>{},ensureFomoRankSnapshot:async()=>{},monitor985SessionIsCurrent:async()=>true,fomoRankCollectorEligible:async()=>false,monitor985AuthHeaders:()=>({}),chrome:{storage:{local:{get:async()=>({...store}),set:async p=>Object.assign(store,p),remove:async k=>delete store[k]}}},fetch:async(_url,req)=>{state.fetches++;if(options.hang)return new Promise((_r,j)=>req.signal.addEventListener('abort',()=>j(Error('aborted'))));if(options.network)throw Error('offline');return {ok:false,status:429,headers:{get:()=>options.date?new Date(now+90000).toUTCString():'300'}};},setTimeout:(f,ms)=>{timers.set(++id,{f,at:now+ms});return id;},clearTimeout:id=>timers.delete(id)});for(const n of ['scheduleFomoSseReconnect','restartFomoSse','connectFomoSse'])vm.runInContext(extract(source,n),c);state.c=c;state.timers=timers;state.advance=async ms=>{now+=ms;for(const [k,t]of [...timers])if(t.at<=now){timers.delete(k);t.f();}await flush();};return state;}
+function sseFixture(store={},options={}){let now=1800000000000,id=0;const timers=new Map(),state={fetches:0,store};class Clock extends Date{static now(){return now;}}const c=vm.createContext({URL,AbortController,TextDecoder,Date:Clock,FOMO_SSE_URL:'https://fixture.invalid/events',fomoSseAbort:null,fomoSseGeneration:0,fomoSseBackoff:5000,fomoSseReconnectTimer:0,fomoSseRetryAt:0,fomoSseRetryReady:null,monitor985LastEventId:'',monitor985Session:async()=>({token:'fixture'}),refreshMonitor985Config:async()=>{},monitor985SessionIsCurrent:async()=>true,monitor985AuthHeaders:()=>({}),chrome:{storage:{local:{get:async()=>({...store}),set:async p=>Object.assign(store,p),remove:async k=>delete store[k]}}},fetch:async(_url,req)=>{state.fetches++;if(options.hang)return new Promise((_r,j)=>req.signal.addEventListener('abort',()=>j(Error('aborted'))));if(options.network)throw Error('offline');return {ok:false,status:429,headers:{get:()=>options.date?new Date(now+90000).toUTCString():'300'}};},setTimeout:(f,ms)=>{timers.set(++id,{f,at:now+ms});return id;},clearTimeout:id=>timers.delete(id)});for(const n of ['scheduleFomoSseReconnect','restartFomoSse','connectFomoSse'])vm.runInContext(extract(source,n),c);state.c=c;state.timers=timers;state.advance=async ms=>{now+=ms;for(const [k,t]of [...timers])if(t.at<=now){timers.delete(k);t.f();}await flush();};return state;}
 const h=sseFixture();await h.c.connectFomoSse();await h.c.connectFomoSse();assert.equal(h.fetches,1);assert.equal(h.timers.size,1);assert.equal(h.store.monitor985SseRetryAtV1,1800000300000);await h.advance(299999);await h.c.connectFomoSse();assert.equal(h.fetches,1);await h.advance(1);assert.equal(h.fetches,2);pass('Retry-After seconds block polls until deadline with exactly one reconnect timer');
 const restarted=sseFixture({monitor985SseRetryAtV1:1800000300000});await restarted.c.connectFomoSse();assert.equal(restarted.fetches,0);await restarted.advance(300000);assert.equal(restarted.fetches,1);pass('worker recreation retains the server cooldown');
 const httpDate=sseFixture({}, {date:true});await httpDate.c.connectFomoSse();assert.equal(httpDate.store.monitor985SseRetryAtV1,1800000090000);pass('HTTP-date Retry-After is honored');

@@ -26,7 +26,8 @@ try {
     const settings={enableSimilarTokenPanel:true};
     const TRACK_TAB_CELL='[data-testid="follow-tracking-tab"]';
     const trackerCards=()=>[...document.querySelectorAll('#tracker .row')];
-    const currentTokenRoute=()=>{const m=location.pathname.match(/^\\/(\\w+)\\/token\\/(\\w+)/);return m?{chain:m[1],address:m[2]}:null;};
+    ${content.match(/const FOMO_NETWORK_ID = [^;]+;/)[0]}
+    ${take('currentTokenRoute')}
     const gmgnApiQuery=()=>''; const scheduleScan=()=>{};
     window.isTokenBlocked=()=>false;
     ${take('trackingFeedNormalizedAddress')}
@@ -56,6 +57,48 @@ try {
   assert.equal(await page.evaluate(() => performance.timeOrigin), state.timeOrigin, 'slow route must not reload');
   await page.evaluate(({current})=>{const a=document.createElement('a');a.className='row';a.href='/base/token/'+current;a.textContent='FLYBOOK';document.querySelector('#tracking-body').appendChild(a);scanSimilarTokenPanel();},{current});
   assert.ok((await page.locator('.gdh-similar-token__row[aria-current=true]').innerText()).includes('ROBINHOOD'));
+  const chains = ['sol','bsc','eth','base','tron','blast','monad','megaeth','hyperevm','xlayer','robinhood','arc','stable','arbitrum'];
+  const results=await page.evaluate(({chains,current,peer})=>{
+    const list=document.querySelector('#tracking-body');
+    const original=[...list.childNodes], cache=new Map(similarTokenMetaCache);
+    list.replaceChildren();
+    const tokens=chains.map(chain=>({chain,address:chain==='sol'?'So'+'a'.repeat(40):chain==='tron'?'T'+'B'.repeat(33):current}));
+    for(const {chain,address} of tokens) {
+      put(chain,address,'One '+chain,'SAME',200000,'');
+      const a=document.createElement('a');a.className='row';a.href='/'+chain+'/token/'+address;list.append(a);
+    }
+    const matrix=tokens.map(({chain,address})=>{
+      similarTokenRetained.clear();
+      const path='/'+chain+'/token/'+address;
+      history.replaceState({},'',path);
+      scanSimilarTokenPanel();
+      return [chain,document.querySelectorAll('.gdh-similar-token__row').length,
+        !!document.querySelector('.gdh-similar-token__row.is-current')?.textContent.includes(chain.toUpperCase()),GDH_NAV_RE.test(path)];
+    });
+    list.replaceChildren();similarTokenRetained.clear();similarTokenMetaCache.clear();
+    history.replaceState({},'','/bsc/token/'+current);
+    const header=document.createElement('div'); header.innerHTML='<span id="token-base-address"></span><span id="token-base-symbol" data-symbol="SAME"></span>';
+    header.firstChild.dataset.addr=current;document.body.append(header);
+    for(const [source,chain,addr,mc] of [['fomo','arc',peer,510000],['pump','sol',tokens[0].address,750000],['fomo','arc',peer,510000]]){
+      const card=document.createElement('div');card.className='gdh-fomofeed';card.gdhRenderedEvent={source,chain,addr,symbol:'SAME',ts:Date.now(),mc};
+      list.append(card);
+    }
+    const foreign=document.createElement('a'); foreign.className='row';foreign.href='https://example.com/bsc/token/'+peer;
+    list.append(foreign);put('bsc',peer,'SAME','SAME',123,'');
+    scanSimilarTokenPanel();
+    const feed=[...document.querySelectorAll('.gdh-similar-token__row')].map(n=>n.textContent);
+    header.firstChild.dataset.addr=peer;similarTokenRetained.clear();scanSimilarTokenPanel();
+    const stale=!!document.querySelector('.gdh-similar-token-panel');
+    header.remove();list.replaceChildren(...original);history.replaceState({},'','/robinhood/token/'+peer);
+    similarTokenMetaCache.clear();for (const [key,data] of cache) similarTokenMetaCache.set(key,data);
+    return {matrix,feed,stale};
+  },{chains,current,peer});
+  for(const [chain,n,highlight,canOpen] of results.matrix){
+    assert.equal(n,chains.length,chain);assert.ok(highlight&&canOpen,chain);
+  }
+  assert.equal(results.feed.length,3);assert.match(results.feed[0],/SOL.*750K/);assert.match(results.feed[1],/ARC.*510K/);
+  assert.equal(results.stale,false);
+  console.log('PASS 14 个 GMGN 当前链 / 同地址跨链去重 / FOMO、Pump 候选 / 无元数据回退与切币保护');
   await page.evaluate(()=>{settings.enableSimilarTokenPanel=false;scanSimilarTokenPanel();});
   assert.equal(await page.locator('.gdh-similar-token-panel').count(),0);
   console.log('PASS similar-token browser checks: matching/current inclusion/order/highlight/pool/theme/idempotence/slow SPA/current switch/disable');

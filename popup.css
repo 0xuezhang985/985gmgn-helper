@@ -295,8 +295,6 @@ footer { margin-top: 9px; text-align: center; font-size: 11px; }
   white-space: nowrap;
 }
 
-.update-consent-note { margin: 8px 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
-.update-consent-note a { color: inherit; text-decoration: underline; }
 
 /* Shared inline strategy editor inside the existing star manager. */
 .gdh-manager-tabs { display: flex; gap: 6px; padding: 8px 10px; flex-shrink: 0; border-bottom: 1px solid rgba(139,147,161,.2); }

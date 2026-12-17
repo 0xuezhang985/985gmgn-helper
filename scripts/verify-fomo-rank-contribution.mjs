@@ -5,8 +5,89 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {createRequire} from 'node:module';
 const {createCollector,normalizeBoards}=createRequire(import.meta.url)('../server/fomo-rank-collector.cjs');
-const temp=fs.mkdtempSync(path.join(os.tmpdir(),'gdh-rank-test-'));
 let n=0;const pass=s=>console.log(`PASS ${++n}: ${s}`);
+
+// Browser-side retirement: no task, signal, legacy consent or connection can start a collection.
+const source=fs.readFileSync(new URL('../background.js',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+function take(name) {
+  const start=source.search(new RegExp('^(?:async )?function '+name+'\\(','m'));
+  assert.ok(start>=0,name);
+  const end=source.indexOf('\n}',start);
+  assert.ok(end>start,name);
+  return source.slice(start,end+2);
+}
+assert.doesNotMatch(source,/\/v2\/leaderboard|\/api\/(?:extension\/fomo-rank|fomo-ranks)|accept-fomo-update-notice|fomo-rank-collect|gdh-fomo-ranks|fomoRankUpdatedAt|FOMO_COLLECT_BOARDS|collectFomoRankTask|fomoRankCollectorEligible|ensureFomoRankSnapshot|applyFomoRankSnapshotToEvent/);
+assert.match(source,/clearRetiredBoardState\(\)\.catch/);
+assert.match(take('fomoFetchTrending'),/\/proxy\/trendingTokens/);
+pass('扩展已移除公开榜单请求、采集任务、上传、旧授权与快照入口；热门币保留');
+
+const old={
+  enableFomoRankContribution:true, fomoRankCollectorConsentV1:{version:1,acceptedAt:1},
+  fomoRankCollectorLastLeaseV1:'test', fomoRankSnapshotV1:{updatedAt:1,ranks:[]},
+  fomoRankCollectorStatusV1:{status:'uploaded'},
+};
+const keep={enableFomoFeed:true,enableFomoTrending:true,enableFomoShareBadge:true,fomoTranslate:true,
+  fomoToken:{fixture:true},specialWallets:[],monitor985SessionV1:{fixture:true}};
+const store={...keep,...old},reads=[],removed=[],cleared=[];
+let failOnce=true;
+const local={
+  async get(key){reads.push(key);return {[key]:store[key]};},
+  async set(update){Object.assign(store,update);},
+  async remove(keys){for(const key of [keys].flat()){removed.push(key);delete store[key];}},
+};
+const alarms={
+  async getAll(){
+    if(failOnce){failOnce=false;throw new Error('fixture: retry');}
+    return ['985gmgn-fomo-rank-collect','985gmgn-fomo-keepalive','985gmgn-fomo-expiry','985gmgn-account-sync','985gmgn-update-check'].map(name=>({name}));
+  },
+  async clear(name){cleared.push(name);return true;},
+};
+const browser=vm.createContext({chrome:{storage:{local},alarms}});
+vm.runInContext(take('clearRetiredBoardState'),browser);
+await assert.rejects(browser.clearRetiredBoardState(),/fixture: retry/);
+await browser.clearRetiredBoardState();
+await browser.clearRetiredBoardState();
+assert.deepEqual(cleared,['985gmgn-fomo-rank-collect']);
+assert.deepEqual([...new Set(removed)].sort(),Object.keys(old).sort());
+assert.deepEqual(store,{...keep,retiredBoardsClearedV1:true});
+assert.ok(reads.every(k=>k==='retiredBoardsClearedV1'));
+pass('不读取旧授权或缓存内容；只移除旧榜单键和专用闹钟，失败可重试，不重置会话及推送');
+
+const endpoint='https://fixture.invalid/api/extension/events-stream';
+const stream=[
+  'event: fomo-ranks\ndata: {"event":{"ranks":[["fixture","all",2]]}}\n\n',
+  'event: fomo-rank-collect\ndata: {"version":1,"id":"fixture"}\n\n',
+  'id: 10\nevent: fomo\ndata: {"event":{"ts":123,"key":"one","eventType":"FOMO_BUY","symbol":"TEST","fomoRank":4,"fomoRankBoard":"all"}}\n\n',
+  'id: 11\nevent: pump-trade\ndata: {"event":{"key":"two"}}\n\n',
+].join('');
+const calls=[],parsed=[],pumps=[];
+Object.assign(store,old); // Even manually restored legacy flags are inert.
+Object.assign(browser,{
+  URL,AbortController,TextDecoder,FOMO_SSE_URL:endpoint,
+  monitor985Session:async()=>({}),monitor985SessionIsCurrent:async()=>true,refreshMonitor985Config:async()=>{},
+  monitor985AuthHeaders:(_,h)=>h,monitor985LastEventId:'9',
+  fomoSseAbort:null,fomoSseReconnectTimer:0,fomoSseGeneration:0,fomoSseBackoff:5000,fomoSseRetryAt:0,fomoSseRetryReady:null,
+  scheduleFomoSseReconnect:()=>{},fomoFeedCache:{events:[]},trackingFeedPending:{fomo:null},FOMO_FEED_KEEP:150,
+  fomoSseNotifyTabs:()=>{},pumpSseIngest:event=>pumps.push(event),
+  FOMO_FEED_TYPE:{FOMO_BUY:'buy'},FOMO_CHAIN_SLUG:{},
+  JSON:{parse:line=>{parsed.push(line);return JSON.parse(line);}},
+  fetch:async(url,init)=>{calls.push({url,init});return new Response(stream);},
+});
+for(const name of ['monitorFeedImageUrl','slimFomoEvent','fomoSseIngest','connectFomoSse'])vm.runInContext(take(name),browser);
+await browser.connectFomoSse();
+assert.deepEqual(calls.map(c=>c.url),[endpoint]);
+assert.equal(calls[0].init.headers['Last-Event-ID'],'9');
+assert.equal(browser.monitor985LastEventId,'11');
+assert.deepEqual(parsed.map(s=>JSON.parse(s).event.key),['one','two']);
+assert.deepEqual(pumps,[{key:'two'}]);
+assert.equal(browser.fomoFeedCache.events[0].type,'buy');
+assert.ok(!Object.keys(browser.fomoFeedCache.events[0]).some(k=>/rank/i.test(k)));
+assert.deepEqual(Object.keys(old).map(k=>store[k]),Object.values(old));
+assert.ok(reads.every(k=>['retiredBoardsClearedV1','monitor985SseRetryAtV1'].includes(k)));
+pass('恢复旧同意记录也不采集；共享 SSE 未附排名参数、忽略任务与排名帧，交易事件正常续接且不带排名');
+
+// Retain independent tests of the unchanged standalone server using only synthetic records.
+const temp=fs.mkdtempSync(path.join(os.tmpdir(),'gdh-rank-test-'));
 const rows=()=>Array.from({length:35},(_,i)=>({rank:i+1,uid:`u${i}`,handle:`user${i}`,name:`人物${i}`,pnl:1000-i,token:'never-store-me'}));
 const boards=()=>Object.fromEntries(['all','30d','7d','24h'].map(k=>[k,rows()]));
 try {
@@ -41,33 +122,6 @@ try {
   pass('403/429 等失败不换用户重试，至少 12 小时退避并尊重更长 Retry-After');
   assert.throws(()=>normalizeBoards({...boards(),all:[...rows()].reverse()}));pass('拒绝乱序排名和非有限数值');
 
-  const source=fs.readFileSync(new URL('../background.js',import.meta.url),'utf8');
-  const code=source.slice(source.indexOf('function fomoRankContributionAllowed'),source.indexOf('async function connectFomoSse'));
-  async function exercise(mode){
-    const store={enabled:mode!=='master-disabled',enableFomoRankContribution:mode==='legacy',fomoRankCollectorConsentV1:mode==='disabled'?null:{version:1,acceptedAt:Date.now()},fomoToken:{token:'private-fomo-fixture-token',exp:Date.now()+3600000}};
-    const calls=[];let upstream=0;
-    const context={AbortController,AbortSignal,URL,Response,setTimeout,clearTimeout,
-      chrome:{storage:{local:{get:async keys=>typeof keys==='string'?{[keys]:store[keys]}:{...keys,...Object.fromEntries(Object.keys(keys).filter(k=>k in store).map(k=>[k,store[k]]))},set:async values=>Object.assign(store,values)}},tabs:{query:async()=>[{}],onCreated:{addListener(){}},onRemoved:{addListener(){}},onUpdated:{addListener(){}}}},
-      monitor985Session:async()=>({token:'monitor-only'}),monitor985AuthHeaders:(s,h)=>({...h,Authorization:`Bearer ${s.token}`}),
-      MONITOR985_ORIGIN:'https://www.985monitor.xyz',FOMO_API:'https://prod-api.fomo.family',FOMO_CHAINS:'1,56',fomoQueuedFetch:fn=>fn(),
-      fetch:async(url,init)=>{calls.push({url,init});if(url.startsWith('https://prod-api.fomo.family')){upstream++;
-        if(mode==='403'&&upstream===2)return new Response('{}',{status:403});
-        if(mode==='cancel'&&upstream===1)store.fomoRankCollectorConsentV1=null;
-        const data=rows().map(r=>({id:r.uid,userHandle:r.handle,displayName:r.name,totalPnL:r.pnl,pnl30d:r.pnl,pnl7d:r.pnl,pnl24h:r.pnl}));
-        if(mode==='bad-pnl')delete data[0].totalPnL;
-        return Response.json({success:true,statusCode:200,responseObject:data});
-      }return Response.json({ok:true,accepted:JSON.parse(init.body).ok,published:true});},
-    };vm.createContext(context);vm.runInContext(code,context);
-    const task={id:'11111111-1111-1111-1111-111111111111',version:1,expiresAt:Date.now()+120000};
-    await context.collectFomoRankTask(task);await context.collectFomoRankTask(task);
-    const upload=calls.filter(c=>c.url.startsWith('https://www.985monitor.xyz'));
-    assert.equal(upload.length,1);assert.ok(!JSON.stringify(upload).includes('private-fomo-fixture-token'));
-    return {upstream,body:JSON.parse(upload[0].init.body),status:store.fomoRankCollectorStatusV1};
-  }
-  const ok=await exercise('success');assert.equal(ok.upstream,4);assert.equal(ok.body.ok,true);assert.equal(ok.status.status,'uploaded');pass('插件只读四个固定官方接口；上传仅有白名单字段，不泄露 FOMO 令牌');
-  const denied=await exercise('403');assert.equal(denied.upstream,2);assert.equal(denied.body.ok,false);assert.equal(denied.body.status,403);assert.equal(denied.body.boards,undefined);pass('第二个榜拒绝后不再请求其余榜，不上传部分结果');
-  const legacy=await exercise('legacy');assert.equal(legacy.upstream,4);const disabled=await exercise('disabled');assert.equal(disabled.upstream,0);const masterDisabled=await exercise('master-disabled');assert.equal(masterDisabled.upstream,0);const cancelled=await exercise('cancel');assert.equal(cancelled.upstream,1);assert.equal(cancelled.body.boards,undefined);pass('未确认更新、总开关禁用与采集中撤回授权均不继续访问 FOMO');
-  const malformed=await exercise('bad-pnl');assert.equal(malformed.upstream,1);assert.equal(malformed.body.ok,false);pass('缺失盈亏字段不被错误转换为 0 后上传');
   now=collector.status().nextAttemptAt;collector.tick();const beforeTimeout=sent.length;
   const expiredJob=JSON.parse(sent.at(-1).s.match(/data: (.+)/)[1]);
   now+=180001;collector.tick();

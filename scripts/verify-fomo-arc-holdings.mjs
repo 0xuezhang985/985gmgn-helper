@@ -19,7 +19,7 @@ for (const source of [content, popup]) {
 }
 assert.match(debot, /enableFomoPanel: false/); assert.match(debot, /enableFomoFeed: false/); assert.match(debot, /enablePumpFeed: true/);
 assert.match(background, /const FOMO_DEFAULTS_PAUSED_KEY = 'fomoDefaultsPausedV1'/);
-assert.match(background, /enableFomoRankContribution: false/); assert.match(background, /fomoRankCollectorConsentV1: null/);
+assert.doesNotMatch(background, /fomo-rank-collect|\/extension\/fomo-rank-result/);
 pass('新装与一次性迁移默认暂停 FOMO 功能，Pump 保持开启，持仓占比徽章保持开启');
 const route = vm.createContext({ location: { pathname: '' } });
 vm.runInContext(maps + functions('currentTokenRoute'), route);

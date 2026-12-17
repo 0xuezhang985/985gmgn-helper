@@ -15,11 +15,19 @@ try {
     const code = read(gmgn ? 'content.js' : 'debot-content.js');
     const names = gmgn
       ? ['trackingFeedNormalizedAddress', 'trackingFeedNormalizedTx', 'trackingFeedEventIdentity', 'trackingFeedProfileMeta',
-        'buildFomoFeedTableRow', 'buildFomoFeedCard', 'attachFomoFeedCardBehavior', 'fomoFeedCardFor']
+        'appendTrackingFeedIcons', 'buildFomoFeedTableRow', 'buildFomoFeedCard', 'attachFomoFeedCardBehavior', 'fomoFeedCardFor']
       : ['safeText', 'safeMultilineText', 'validImageUrl', 'normalizeAddress', 'eventIdentity', 'profileMeta', 'feedCell',
         'buildFeedCard', 'feedCard', 'sidebarFeedCard'];
     const page = await browser.newPage();
-    await page.route('**/*', route => route.abort());
+    const images = [];
+    await page.route('**/*', route => {
+      const url = route.request().url();
+      if (!gmgn || route.request().resourceType() !== 'image') return route.abort();
+      images.push(url);
+      return url.startsWith('https://www.985monitor.xyz/')
+        ? route.fulfill({contentType:'image/png',body:fs.readFileSync(new URL('../icons/icon32.png',import.meta.url))})
+        : route.abort();
+    });
     await page.setContent('<!doctype html><div id="root"></div>');
     await page.addScriptTag({ content: read('monitor-feed-filters.js') });
     await page.addScriptTag({ content: `
@@ -31,7 +39,7 @@ try {
       const isTrackerTableMode = () => ${mode === 'gmgn-list'}, fomoUsd = v => '$' + v;
       const relativeTime = () => clock, fomoFeedRelTime = relativeTime, announceFeedEvent = () => tones++;
       const rememberBoundedSet = (set, key) => set.add(key), gdhSpaNavigate = href => jumped = href;
-      const attachFeedSoundButton = () => {}, attachFomoFeedRank = () => {}, applyFomoFeedTableLayout = () => {};
+      const attachFeedSoundButton = () => {}, applyFomoFeedTableLayout = () => {};
       const applyTrackerTokenRelation = () => {}, applyTrackerSideColor = () => {}, trackerRowSide = () => 'buy';
       const bindDebotNavigation = () => {}, debotTokenHref = (chain, token) => '/token/' + chain + '/' + token;
       ${names.map(n => take(code,n)).join('\n')}
@@ -69,6 +77,47 @@ try {
       return { mode, recovered, unidentifiable, separateChains, longTx, stable: a === b, time, enriched, replaySame, correctLink: target.endsWith('/0x999'),
         unique: new Set(events.map(x => x.key)).size, tones };
     }, mode);
+    if (gmgn) {
+      await page.addStyleTag({content:read('styles.css')});
+      const sol = 'HbF1o9Mgwibv9JcQzEVUs52d9z1ibYQpdx8bY8Ntpump';
+      const ca = '0x'+'AD'.repeat(20);
+      const base = 'https://www.985monitor.xyz/api/trade-icon?chain=';
+      const urls = [base+'solana&ca='+sol, base+'bsc&ca='+ca.toLowerCase(), base+'base&ca='+ca.toLowerCase()];
+      await page.evaluate(({sol,ca,urls}) => {
+        const row = {type:'buy',symbol:'COIN',name:'Trader',mc:600000,usd:80,ts:Date.now(),
+          avatar:'https://www.985monitor.xyz/media-cache/trader.png'};
+        const feed = document.querySelector('#root');
+        feed.style.cssText='width:'+(isTrackerTableMode()?520:266)+'px;background:#111;color:white;font:12px Arial';
+        feed.replaceChildren(...[
+          {key:'pump',source:'pump',chain:'sol',addr:sol,img:urls[0]},
+          {key:'fomo',source:'fomo',chain:'bsc',addr:ca,img:'https://broken.test/coin.png'},
+          {key:'base',source:'pump',chain:'base',addr:ca,img:''}
+        ].map(e=>fomoFeedCardFor({...row,...e})));
+      },{sol,ca,urls});
+      await page.waitForFunction(()=>document.querySelectorAll('.gdh-fomofeed__logo img').length===3 &&
+        [...document.querySelectorAll('#root img')].every(i=>i.complete && i.naturalWidth>0),null,{timeout:4500});
+      const facts = await page.locator('#root .gdh-fomofeed').evaluateAll(cards => cards.map(card=>{
+        const src = card.querySelector('.gdh-fomofeed__src'), icon=card.querySelector('.gdh-fomofeed__logo img');
+        const box = src.getBoundingClientRect(), rect = card.getBoundingClientRect();
+        const range=document.createRange();range.selectNodeContents(card.querySelector('.gdh-fomofeed__mc,.gdh-fomofeed__tmc'));
+        const mc = range.getBoundingClientRect();
+        return {badge:src.getAttribute('aria-label'),image:getComputedStyle(src).backgroundImage,
+          noText:!src.textContent&&!/pump|fomo/i.test(card.textContent),
+          corner:rect.right-box.right<10 && rect.bottom-box.bottom<14 && box.width>=12,
+          clear:mc.right<=box.left || mc.bottom<=box.top, logo:icon.src, policy:icon.referrerPolicy,
+          avatar:card.querySelector('.gdh-fomofeed__av img').src};
+      }));
+      assert.deepEqual(facts.map(f=>f.logo),urls);
+      assert.deepEqual(facts.map(f=>f.badge),['Pump','fomo','Pump']);
+      assert.notEqual(facts[0].image,facts[1].image);
+      assert.equal(facts[0].image,facts[2].image);
+      assert(facts.every(f=>f.noText && f.corner && f.clear && f.image.includes('svg') &&
+        f.policy==='no-referrer' && f.avatar.endsWith('/media-cache/trader.png')));
+      assert.equal(images.filter(u=>u.startsWith(base)).length,3);
+      assert.equal(images.filter(u=>u.includes('broken.test')).length,1);
+      if (process.env.GDH_XXYY_SHOTS) await page.locator('#root').screenshot({path:process.env.GDH_XXYY_SHOTS+'/'+mode+'.png',animations:'disabled'});
+      console.log('PASS',mode,'985 images + exact chain fallback + distinct corner badges clear of market cap');
+    }
     results.push(observed);
     console.log(JSON.stringify(observed));
     await page.close();

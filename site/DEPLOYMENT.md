@@ -9,14 +9,15 @@
 - nginx：`/etc/nginx/sites-available/bettergmgn`，软链接到 `sites-enabled/bettergmgn`；模板见本目录 `nginx-bettergmgn.conf`。不新增后端服务，不重启监控服务。
 - DNS：根域名和 `www` 的 A 记录指向上述主机，DNS-only。HTTP 和 www 统一 301 到 HTTPS 根域名。
 - TLS：Let's Encrypt，证书名 `bettergmgn.com`，同时包含根域名和 www。使用 `/var/www/bettergmgn-acme` webroot；`certbot.timer` 自动续期，deploy hook 重载 nginx。私钥不复制到仓库。
-- 兼容入口：985monitor 的 `/bgm` 和 `/bgm/…` 301 到新官网，保留子路径及查询参数；旧目录及原安装包保留，不删除。
+- 插件入口：[www.985monitor.xyz/bgm](https://www.985monitor.xyz/bgm)。2026-12-18 起，985 主域和 www 的 `/bgm`、`/bgm/` 直接返回 200，浏览器不再跳转。东京主站通过 HTTPS 验证源站证书并只转发公开的页面、图标、版本和限定文件名的下载，去掉访客请求头、请求体和查询参数；原站直接共用公开目录。不要回退到仅有旧版安装包的 `/opt/x-monitor-widget/web/bgm/`。
+- Nginx 的两个 985 站点使用 `BEGIN/END bettergmgn-site-direct` 标记，东京实际文件为 `/etc/nginx/sites-available/x-monitor-widget-domain`，原站为 `/etc/nginx/sites-enabled/x-monitor-widget-domain`。单独核对两台机器，先备份再做局部变更。保留 HTML 的 `<head>` 和锚点格式，无尾斜杠路径由 Nginx 注入 `<base href="/bgm/">`。
 
 ## 后续版本
 
 1. 用户明确要求发布后，完成 GitHub Release，并确认 ZIP、EXE、两个 `.sha256` 文件齐全。
 2. 更新本地 `site/index.html` 的公开版本回退值；未发布的本地试用版本不得出现在公开下载链接中。
 3. 运行 `python scripts/sync-bgm-download.py X.Y.Z`，仍只取 GitHub 原始 Release 资产，不上传本地临时构建。脚本备份到 `/opt/bettergmgn/backups/`，逐文件校验后发布，保留历史安装包。
-4. 验证公网上的主页、`version.json`、安装包 SHA256，以及旧 `/bgm` 下载地址的跳转。介绍页改动不需要向插件用户推送版本提示。
+4. 验证公网上的主页、`version.json`、安装包 SHA256，以及 985 的 `/bgm` 页面和 `/bgm/dl/` 文件直接返回 200、无 Location、哈希一致。介绍页改动不需要向插件用户推送版本提示。
 
 ## 首次迁移 / 回退
 
@@ -24,7 +25,7 @@
 
 迁移备份：`/opt/bettergmgn/backups/migration-20260920-010240/`，包含旧站 HTML、版本元数据、985monitor nginx 原配置和新站的 HTTP 初始配置。
 
-如需回退旧入口，先确认 `/etc/nginx/sites-enabled/x-monitor-widget-domain` 没有其他任务的新改动，只移除 `BEGIN/END bettergmgn-site-migration` 之间的新增规则，执行 `nginx -t` 成功后 reload。不要整文件覆盖后续配置，不删除证书、DNS、旧下载或新站目录。原 `/opt/x-monitor-widget/web/bgm/` 可直接继续服务。
+2026-12-18 同域入口上线前的备份在两台机器各自的 `/opt/bettergmgn/backups/`（东京 `bgm-direct-20261218-055412`、原站 `bgm-direct-20261218-054955`）。若回退只取备份中的旧规则替换当前标记段，不覆盖文件其他变更，先 nginx -t 后平滑 reload。
 
 本地验证：`node scripts/verify-bettergmgn-site.mjs`（可用 `PLAYWRIGHT_MODULE` 指定 Playwright 路径），以及全部 `scripts/verify-*.mjs`。
 

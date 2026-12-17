@@ -798,9 +798,38 @@
     }
     return '';
   }
+  // The holder drawer now renders a plain tracking span, not a UserFollow component.
+  const MAKER_HEADER = '[data-sentry-component="DrawerMakerHeader"]';
+  function readDrawerWallet(header) {
+    let address = '', anchor = null;
+    for (const link of header.querySelectorAll('a[data-sentry-component="OpenWalletLinkView"]')) {
+      if (!link.getAttribute('href')) return null;
+      let url;
+      try { url = new URL(link.href); } catch { return null; }
+      if (url.origin !== location.origin) return null;
+      const raw = url.pathname.match(/\/address\/(0x[\da-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})\/?$/)?.[1];
+      if (!raw) return null;
+      const wallet = raw.startsWith('0x') ? raw.toLowerCase() : raw;
+      if (address && address !== wallet) return null;
+      address = wallet;
+      // Keep the star outside both the wallet link and the native tracking click target.
+      anchor = link;
+      while (anchor.parentElement !== header) anchor = anchor.parentElement;
+    }
+    return anchor && { anchor, address };
+  }
   function scanWalletFollowControls() {
     const seen = new Set();
+    const drawers = new Set();
+    for (const header of document.querySelectorAll(MAKER_HEADER)) {
+      const wallet = readDrawerWallet(header);
+      if (!wallet) continue;
+      drawers.add(header);
+      seen.add(wallet.anchor);
+      setAttribute(wallet.anchor, 'data-gdh-follow-address', wallet.address);
+    }
     for (const candidate of document.querySelectorAll(FOLLOW_WALLET_SELECTOR)) {
+      if (drawers.size && drawers.has(candidate.closest(MAKER_HEADER))) continue;
       const element = candidate.closest('[data-sentry-component="UserFollow"]') || candidate;
       if (seen.has(element)) continue;
       seen.add(element);

@@ -194,7 +194,7 @@ try {
       function watchFomoTag(el, uid) { watched.push(uid); }
       function holderAvatar() { return ''; }
       function holderName(item) { return item.user.userHandle; }
-      function attachFomoBoard() {}
+      function attachFomoProfileTag() {}
       function buildRankBadge() { return null; }
       function holderTokenAmount() { return 0; }
       function fomoUser(item) { return item?.user; }

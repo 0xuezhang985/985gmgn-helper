@@ -22,7 +22,7 @@ try {
   await page.addStyleTag({ content: read('debot-styles.css') });
   await page.addScriptTag({ content: `
     const settings={enabled:true,enableSimilarTokenPanel:true,similarTokenCacheMinutes:5,blockedTokens:[]};
-    const FOMO_NETWORK_ID={bsc:56};
+    ${source.match(/  const FOMO_NETWORK_ID = \{[^;]+;/)[0]}
     window.fetch=()=>{throw new Error('unexpected request');};
     window.chrome={storage:{local:{set:()=>{throw new Error('unexpected settings write');}}}};
     const syncPanel=()=>{},scheduleFeedLayout=()=>{},scheduleDebotRwaPoolScan=()=>{};
@@ -130,6 +130,49 @@ try {
   await page.evaluate(() => document.querySelector('#preview').remove());
   await at(150);
   pass('DeBot 取消固定后恢复贴列表与避让推文');
+  const routes = await page.evaluate(current => {
+    const sol = 'HbF1o9Mgwibv9JcQzEVUs52d9z1ibYQpdx8bY8Ntpump';
+    const chains = ['bsc','eth','base','sol','robinhood','monad','arc','stable','xlayer','hyperevm','megaeth'];
+    const parsed = chains.map(chain => {
+      const address = chain === 'sol' ? sol : current;
+      const route = similarTokenRouteFromHref('/TOKEN/' + chain.toUpperCase() + '/club__id%5F99_' + address + '/?test=1#hash');
+      return route?.address === address && route.chain === chain;
+    });
+    const invalid = ['https://offsite.invalid/token/eth/', '/token/constructor/', '/token/__proto__/',
+      '/token/unsupported/', '/token/arc/malformed%2F_', '/token/arc/%zz_'];
+    return { parsed: parsed.every(Boolean), invalid: invalid.every(path => !similarTokenRouteFromHref(path + current)),
+      originalNetwork: debotTokenRoute()?.networkId };
+  }, current);
+  assert.deepEqual(routes, { parsed: true, invalid: true, originalNetwork: 56 });
+  pass('DeBot 11 链独立识别，兼容大小写、多下划线、尾斜杠，拒绝外站和异常路径');
+  const crossChain = await page.evaluate(({ current, peer }) => {
+    history.replaceState(null, '', '/token/ARC/club__id_' + current + '/');
+    similarTokenRetained.clear();
+    for (const [chain,address,marketCap] of [['arc',current,100],['stable',current,200],['xlayer',peer,300],['megaeth',peer,400]]) {
+      similarTokenMetaCache.set(similarTokenMetaKey(chain,address),{at:Date.now(),data:{chain,address,name:'Darwin Gödel Machine',symbol:'DARWIN',marketCap}});
+    }
+    const track = document.querySelector('#track');
+    track.innerHTML =
+      '<div data-index="0" data-known-size="48"><a href="/TOKEN/STABLE/club__id_' + current + '/">native</a></div>' +
+      '<div data-index="1" data-known-size="48"></div>'.repeat(119) +
+      '<a data-gdh-debot-fomo-key="f" href="/token/xlayer/' + peer + '">FOMO</a>' +
+      '<a data-gdh-debot-fomo-key="p" class="is-pump" href="/token/megaeth/' + peer + '/">Pump</a>' +
+      '<a data-gdh-debot-fomo-key="duplicate" href="/token/STABLE/' + current + '">duplicate</a>' +
+      '<a href="/token/bsc/' + peer + '">not a tracker card</a>';
+    scanSimilarTokenPanel();
+    const rows = [...document.querySelectorAll('.gdh-debot-similar-token__row')];
+    let href; document.addEventListener('gdh-debot-navigate', e => href = e.detail.href, { once: true });
+    rows[0]?.click();
+    return { href, chains: rows.map(row => row.querySelector('.gdh-debot-similar-token__chain').textContent),
+      current: rows.findIndex(row => row.hasAttribute('aria-current')), fomo: debotTokenRoute() };
+  }, { current, peer });
+  assert.deepEqual(crossChain, { href: '/token/megaeth/club__id_' + peer,
+    chains: ['MEGAETH','XLAYER','STABLE','ARC'], current: 3, fomo: null });
+  pass('原生与 FOMO/Pump 混合跨链去重、按市值排序，跳转保留邀请码，未扩展 FOMO 持仓路由');
+  await page.click(panel + ' .gdh-debot-similar-token__close');
+  await page.evaluate(() => scanSimilarTokenPanel());
+  assert.equal(await page.locator(panel).count(), 0);
+  pass('非 FOMO 链关闭后重新扫描不弹回');
   await page.evaluate(() => { settings.enableSimilarTokenPanel = false; scanSimilarTokenPanel(); makePreview(); });
   assert.equal(await page.locator(panel).count(), 0);
   assert.equal(await page.evaluate(() => similarTokenXWatches.length), 0);

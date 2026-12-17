@@ -1091,8 +1091,8 @@ button.gdh-fomo-footer__state { cursor: pointer; text-decoration: underline; }
   font-size: 11px;
 }
 
-/* fomo 榜单标注 */
-.gdh-fomo__board {
+/* FOMO 静态人物标签 */
+.gdh-fomo__profile-tag {
   flex: 0 0 auto;
   padding: 1px 5px;
   border-radius: 4px;
@@ -1105,11 +1105,6 @@ button.gdh-fomo-footer__state { cursor: pointer; text-decoration: underline; }
   cursor: default;
 }
 
-.gdh-fomo__board.is-top {
-  color: var(--gdh-rank-ink);
-  background: color-mix(in srgb, var(--gdh-rank-accent) 22%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gdh-rank-accent) 46%, transparent);
-}
 
 /* 翻译开关与已翻译的正文 */
 .gdh-fomo__tr {
@@ -2996,7 +2991,7 @@ html[data-theme="light"] .gdh-robinhood-rwa-popover__close:focus-visible { backg
 
 /* ==== 985monitor fomo 推送卡（混排进追踪流） ==== */
 /* 呈现对齐 GMGN 原生追踪卡：两行、同高（64.5px）、透明底、无彩边，
-   仅以 [fomo] 小标区分来源；动作词按方向着色（对齐原生 建仓绿/清仓红 的用法） */
+   右下角用图标区分来源；动作词按方向着色（对齐原生 建仓绿/清仓红 的用法） */
 .gdh-fomofeed {
   display: flex;
   flex-direction: column;
@@ -3027,23 +3022,6 @@ html[data-theme="light"] .gdh-robinhood-rwa-popover__close:focus-visible { backg
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none;
 }
 .gdh-fomofeed__name:hover { text-decoration: underline; }
-.gdh-fomofeed__rank {
-  flex: none;
-  padding: 0 3px;
-  border-radius: 3px;
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 13px;
-  white-space: nowrap;
-  color: var(--gdh-rank-ink);
-  background: color-mix(in srgb, var(--gdh-rank-accent) 14%, transparent);
-  cursor: help;
-}
-.gdh-fomofeed__rank.is-top {
-  color: var(--gdh-rank-ink);
-  background: color-mix(in srgb, var(--gdh-rank-accent) 22%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gdh-rank-accent) 44%, transparent);
-}
 .gdh-fomofeed__tag { font-size: 12px; font-weight: 500; flex: none; }
 .gdh-fomofeed.is-buy .gdh-fomofeed__tag { color: #22c55e; }
 .gdh-fomofeed.is-sell .gdh-fomofeed__tag { color: #f87171; }
@@ -3078,13 +3056,31 @@ html[data-theme="light"] .gdh-robinhood-rwa-popover__close:focus-visible { backg
 .gdh-pools__more:hover { text-decoration: underline; }
 
 .gdh-fomofeed.is-refund .gdh-fomofeed__tag { color: #fb923c; }
+/* 原生追踪和内置 XXYY 使用同一套内嵌图标，无额外请求。 */
 .gdh-fomofeed__src {
-  flex: none;
-  font-size: 9px; line-height: 12px; color: var(--gdh-fomo-ink);
-  border: 1px solid color-mix(in srgb, var(--gdh-fomo-accent) 34%, transparent); border-radius: 3px; padding: 0 3px;
-  background: color-mix(in srgb, var(--gdh-fomo-accent) 9%, transparent);
+  content: "";
+  position: absolute;
+  right: 7px;
+  bottom: 12px;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  background: url("data:image/svg+xml,%3Csvg xmlns=%22http%3A//www.w3.org/2000/svg%22 viewBox=%220 0 40 40%22%3E%3Crect width=%2240%22 height=%2240%22 rx=%2211%22 fill=%22%23100e25%22/%3E%3Cpath fill=%22%23ebeeff%22 fill-rule=%22evenodd%22 d=%22M5 15.1C9.6 8.7 17.2 8.1 20.7 13.4C28.7 5.5 39 11.5 36.3 22.1C34.2 30.6 24.3 33.5 19.7 27C13.5 33.1 6.2 31 3.7 25H11.7L15.6 15.1ZM23.6 15.1C19.3 20 19.5 23.3 20 25H28.6L32.5 15.1Z%22/%3E%3C/svg%3E") center / contain no-repeat;
 }
-.gdh-fomofeed.is-pump .gdh-fomofeed__src { color: #55d98b; border-color: rgba(85, 217, 139, 0.35); background: transparent; }
+.gdh-fomofeed.is-pump > .gdh-fomofeed__src,
+.gdh-fomofeed__src[data-gdh-xxw-origin="pump"] {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns=%22http%3A//www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22%3E%3Cg transform=%22rotate%2843 12 12%29%22%3E%3Crect x=%226.3%22 y=%22.7%22 width=%2211.4%22 height=%2222.6%22 rx=%225.7%22 fill=%22%23f9fffd%22/%3E%3Cpath d=%22M6.3 12h11.4v5.6a5.7 5.7 0 0 1-11.4 0z%22 fill=%22%2362dda9%22/%3E%3Cpath d=%22M8 16v1.7q0 1.2 1 2%22 fill=%22none%22 stroke=%22%23c0ffe0%22 stroke-linecap=%22round%22/%3E%3Cpath d=%22M6.3 12h11.4%22 stroke=%22%23245648%22 stroke-width=%221.7%22/%3E%3Crect x=%226.3%22 y=%22.7%22 width=%2211.4%22 height=%2222.6%22 rx=%225.7%22 fill=%22none%22 stroke=%22%23245648%22 stroke-width=%221.4%22/%3E%3C/g%3E%3C/svg%3E");
+}
+.gdh-fomofeed__r2 { padding-right: 17px; }
+.gdh-fomofeed.is-table > .gdh-fomofeed__src {
+  right: 3px;
+  bottom: 1px;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+}
+.gdh-fomofeed:is(.is-thesis,.is-refund) > .gdh-fomofeed__src { right: 5px; bottom: 3px; }
+.gdh-fomofeed:is(.is-thesis,.is-refund) > :is(.gdh-fomofeed__thesis,.gdh-fomo__zh,.gdh-fomofeed__preview) { margin-right: 18px; width: auto; }
 .gdh-fomofeed__time { margin-left: auto; flex: none; color: #8a93a6; font-size: 12px; }
 .gdh-fomofeed__usd { font-weight: 600; flex: none; }
 .gdh-fomofeed.is-buy .gdh-fomofeed__usd { color: #22c55e; }
@@ -3093,7 +3089,7 @@ html[data-theme="light"] .gdh-robinhood-rwa-popover__close:focus-visible { backg
 .gdh-fomofeed.is-refund .gdh-fomofeed__usd { color: #fb923c; }
 .gdh-fomofeed.is-swap .gdh-fomofeed__usd { color: #eab308; }
 .gdh-fomofeed__logo {
-  width: 16px; height: 16px; border-radius: 50%; overflow: hidden; flex: none; background: #2a2f3a;
+  width: 18px; height: 18px; border-radius: 50%; overflow: hidden; flex: none; background: #2a2f3a;
 }
 .gdh-fomofeed__logo img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .gdh-fomofeed__sym {
@@ -3297,6 +3293,8 @@ html[data-theme="light"] .gdh-fomofeed-details { background: #fff; color: #242b3
 .gdh-wallet-follow-settings { position: static; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 18px; width: 18px; height: 18px; padding: 0; margin: 0 2px; border: 0; border-radius: 3px; background: transparent; color: var(--text-200, #9199a7); font: 16px/1 system-ui; cursor: pointer; }
 .gdh-wallet-follow-settings:hover, .gdh-wallet-follow-settings:focus-visible { background: rgba(245,184,61,.16); outline: 1px solid #bd851b; }
 .gdh-wallet-follow-settings.is-starred { color: #bd851b; }
+[data-sentry-component="DrawerMakerHeader"] > [data-gdh-follow-address] { min-width: 0; }
+[data-sentry-component="DrawerMakerHeader"] > .gdh-wallet-follow-settings { flex: 0 0 24px; width: 24px; height: 28px; margin: 0 4px; font-size: 20px; color: #f5b83d; }
 .gdh-wallet-settings { width: min(350px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; color: var(--text-100, #f0f1f4); background: var(--bg-dialog, #1b1e24); font: 12px/1.5 system-ui; }
 .gdh-wallet-settings * { box-sizing: border-box; }
 .gdh-wallet-settings-header { display: flex; align-items: center; gap: 8px; }
