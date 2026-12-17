@@ -103,7 +103,7 @@ try {
     check(await page.evaluate(()=>navigated==='')&&await page.locator('.gdh-fomofeed-details b').count()===0,'opening details neither navigates nor interprets post HTML');
     check(await page.evaluate(()=>{const p=document.querySelector('.gdh-fomofeed-details'),r=p.getBoundingClientRect();return p.matches(':popover-open')&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight}), 'details stay within viewport and use top layer');
     await page.keyboard.press('Escape');
-    await page.waitForTimeout(30);
+    await page.locator('.gdh-fomofeed-details').waitFor({ state: 'detached', timeout: 2000 });
     check(await page.locator('.gdh-fomofeed-details').count()===0,'Escape dismisses and cleans detail panel');
     await page.locator('.gdh-fomofeed__preview').click();
     await page.locator('.gdh-fomofeed-details button').click();

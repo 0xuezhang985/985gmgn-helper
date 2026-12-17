@@ -808,12 +808,13 @@ await test('FOMO 与 Pump 同一链上交易只保留一个语义身份', () => 
     extractFunction(content, 'trackingFeedEventIdentity'),
   ];
   const tx = '0xABCDEF1234';
-  const fomo = { key: 'fomo:a', source: 'fomo', type: 'buy', tx };
-  const pump = { key: 'pump:b', source: 'pump', type: 'buy', tx: tx.toLowerCase() };
+  const trade = { type: 'buy', tx, chain: 'bsc', addr: '0x1234', pumpWallet: '0xabcd' };
+  const fomo = { ...trade, key: 'fomo:a', source: 'fomo' };
+  const pump = { ...trade, key: 'pump:b', source: 'pump', tx: tx.toLowerCase() };
   const fomoId = evaluate(functions, `trackingFeedEventIdentity(${JSON.stringify(fomo)})`);
   const pumpId = evaluate(functions, `trackingFeedEventIdentity(${JSON.stringify(pump)})`);
   assert.equal(fomoId, pumpId);
-  assert.equal(fomoId, 'tx:0xabcdef1234');
+  assert.equal(fomoId, 'tx:0xabcdef1234:bsc:0x1234:buy:0xabcd');
 });
 
 await test('SSE 重放同一交易即使换 key 也只通知一次', () => {
@@ -843,6 +844,7 @@ await test('SSE 重放同一交易即使换 key 也只通知一次', () => {
     FOMO_FEED_KEEP: 150,
     TRACKING_FEED_BURST_MS: 20000,
     fomoFeedCache: { events: [], updatedAt: 0, fetchedAt: 0 },
+    trackingFeedPending: { fomo: null, pump: null },
     fomoRankSnapshot: { updatedAt: 0, ranks: new Map() },
     state,
     fomoSseNotifyTabs: () => { state.calls += 1; },
@@ -1126,7 +1128,9 @@ await test('GMGN 特别关注按交易哈希或绝对事件时间去重', () => 
     gdhTrackTs: '1788339600123',
   };
   assert.equal(run(stable, '买入 fomo 43s', '$100'), run(stable, '买入 fomo 44s', '$101'));
-  assert.equal(run(stable, '买入 fomo 43s', '$100'), '0x2222222222222222222222222222222222222222|tx:0xabc123');
+  assert.match(run(stable, '买入 fomo 43s', '$100'), /\|tx:0xabc123\|leg:/);
+  assert.notEqual(run(stable), run({ ...stable, gdhTrackSide: 'sell' }));
+  assert.notEqual(run(stable), run({ ...stable, gdhTrackAddr: '0xabc' }));
 
   const fallback = { ...stable, gdhTrackTx: '' };
   assert.equal(run(fallback, '买入 43s', '$100'), run(fallback, '买入 44s', '$101'));
@@ -1174,7 +1178,7 @@ await test('DeBot 只注入追踪、FOMO 与独立 Brew 浮窗模块', () => {
   const isolated = debotScripts.find((entry) => entry.world !== 'MAIN');
   assert.deepEqual(main.js, ['debot-bridge.js']);
   assert.deepEqual(isolated.js, ['monitor-feed-filters.js', 'buy-strategies.js', 'priority-push.js', 'debot-content.js', 'brew-content.js']);
-  assert.deepEqual(isolated.css, ['debot-styles.css', 'brew-styles.css']);
+  assert.deepEqual(isolated.css, ['debot-styles.css', 'strategy-editor.css', 'brew-styles.css']);
   assert.ok(!isolated.js.includes('content.js'));
   for (const file of ['buy-strategies.js', 'debot-bridge.js', 'debot-content.js', 'debot-styles.css']) {
     assert.ok(releaseBuild.includes(`'${file}'`), `release missing ${file}`);
@@ -2369,7 +2373,7 @@ await test('StonkFun RWA 目录只接受 xstock 且保留 Solana mint 大小写'
   assert.equal(items[0].decimals, 8);
   assert.equal(items[0].source, 'stonkfun');
   assert.ok(background.includes("message?.type === 'stonkfun-rwa-catalog'"));
-  assert.ok(manifest.host_permissions.includes('https://www.stonkfun.xyz/*'));
+  assert.ok(manifest.host_permissions.includes('https://stonkfun.xyz/*'));
   assert.ok(privacy.includes('/api/quote-tokens'));
 });
 
@@ -2602,7 +2606,12 @@ await test('GMGN 监控全链聚合完整接线且不触碰既有 FOMO/Pump 路�
   for (const selector of ['.gdh-fomo-trending-panel', '.gdh-monitor-aggregate', '.gdh-flap-row']) {
     assert.ok(content.includes(selector));
   }
-  assert.ok(extractFunction(bridge, 'startDomScanner').includes("target?.closest('.gdh-monitor-aggregate')"));
+  const scanner = extractFunction(bridge, 'startDomScanner');
+  const ignored = Array.from(scanner.matchAll(/if \(target\?\.closest\('([^']+)'\)\) continue;/g),
+    m => m[1].split(',').map(s => s.trim())).flat();
+  for (const selector of ['.gdh-monitor-aggregate', '[data-gdh-xxw-view]', '[data-gdh-xx-part]', '[data-gdh-xxyy-switch]']) {
+    assert.ok(ignored.includes(selector), 'main scanner must ignore ' + selector);
+  }
   assert.ok(privacy.includes('既有共享 WebSocket'));
   assert.ok(!monitorAggregate.includes('chrome.runtime'));
   assert.ok(!monitorAggregate.includes('985monitor'));

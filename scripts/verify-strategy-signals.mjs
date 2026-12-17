@@ -43,7 +43,7 @@ try {
   await page.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<body style="margin:16px;background:#101216;color:#e7ebef;font-family:Arial"><div id="root" style="width:330px;height:480px;position:relative"></div><div id="editor" style="width:740px"></div></body>'}));
   await page.goto(`https://${site}/fixture`); await page.exposeFunction('send',m=>send(site,m)); await page.exposeFunction('get',get); await page.exposeFunction('set',set);
   await page.evaluate(()=>{window.listeners=[];window.chrome={runtime:{sendMessage:send},storage:{local:{get,set},onChanged:{addListener:f=>listeners.push(f)}}};});
-  pages.push(page); await page.addStyleTag({content:read(site==='gmgn.ai'?'styles.css':'debot-styles.css')}); await page.addScriptTag({content:source}); await page.addScriptTag({content:priority});
+  pages.push(page); await page.addStyleTag({content:read(site==='gmgn.ai'?'styles.css':'debot-styles.css')}); await page.addStyleTag({ content: read('strategy-editor.css') }); await page.addScriptTag({content:source}); await page.addScriptTag({content:priority});
   await page.evaluate(({config,hit})=>{window.config=config;window.hit=hit;window.alerts=GdhPriorityPush.create(()=>{}, {view:()=>({table:window.tableMode===true})});alerts.setContext(document.querySelector('#root'),0,new Map(),config);}, {config,hit});
   await page.evaluate(()=>alerts.capture('signal-fixture',hit)); await page.waitForSelector('.is-cluster');
   assert.equal(await page.locator('.gdh-priority-signal-buyers').innerText(),'2 buyers');
@@ -72,13 +72,13 @@ try {
   assert.equal(await page.locator('[data-buy=group-enabled]').isChecked(),true);
   assert.equal(requests.length,count); assert.equal(JSON.stringify(stored.priorityBuyStrategies),before);
   // A dirty global draft must not make the run overview lie about another page's saved toggle.
-  await page.locator('.gdh-strategy-global summary').click();
+  await page.locator('.gdh-strategy-scope button').last().click();
   await page.locator('[data-global=enabled]').check();
   await page.evaluate(()=>editorApi.sync({...paused,global:{enabled:true}},people));
   assert.match(await page.locator('.gdh-strategy-overview').innerText(),/Global alerts on/);
   await page.evaluate(()=>editorApi.sync(paused,people));
   assert.match(await page.locator('.gdh-strategy-overview').innerText(),/Global alerts off/);
-  await page.locator('.gdh-strategy-global summary').click();
+  await page.locator('.gdh-strategy-scope button').first().click();
   await page.locator('[data-buy=group-window]').fill('240');
   assert.match(await page.locator('.gdh-strategy-run-state').innerText(),/group is off/);
   await page.locator('.gdh-strategy-language').selectOption('zh');

@@ -66,5 +66,32 @@
     return !only || event?.type === only;
   }
 
-  return { captureChannels, chainOf, allowed, typeShown, accountKey };
+  // Replayed trades can have another upstream ID. Conversely several legs can
+  // share an ID. Use the same scoped identity for slots, click handlers and audio.
+  function prepareCards(events, identity) {
+    if (!Array.isArray(events)) return [];
+    const cards = [];
+    for (const event of events) {
+      if (!event) continue;
+      const trade = event.type === 'buy' || event.type === 'sell';
+      if (trade && event.tx) {
+        if (event.key || (event.chain && event.addr && (event.pumpWallet || event.handle))) {
+          cards.push({ ...event, key: identity(event) });
+        }
+      } else if (event.key) {
+        // Without a tx, keep the upstream key stable across USD corrections.
+        cards.push(trade ? { ...event, key: `${event.source || 'fomo'}:${event.chain || ''}:${event.key}` } : event);
+      }
+    }
+    return cards;
+  }
+
+  const cardFields = ['source', 'chain', 'addr', 'type', 'symbol', 'usd', 'mc', 'avatar', 'img',
+    'name', 'handle', 'pumpWallet', 'profileUrl', 'comment', 'fomoRank', 'fomoRankBoard', 'ts'];
+  function cardChanged(card, event) {
+    const prev = card.gdhRenderedEvent;
+    return prev !== event && (!prev || cardFields.some(key => prev[key] !== event[key]));
+  }
+
+  return { captureChannels, chainOf, allowed, typeShown, accountKey, prepareCards, cardChanged };
 });

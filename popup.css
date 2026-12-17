@@ -99,6 +99,17 @@ header p, small, footer { color: var(--muted); }
   border-bottom: 1px solid var(--line);
 }
 
+.xxyy-settings:not(:has(#enable-xxyy-style:checked)) #xxyy-panels { display: none; }
+.xxyy-settings:not(:has(#enable-xxyy-style:checked)) .switch-row { border-bottom: 0; }
+#xxyy-panels { padding: 10px; background: var(--surface-2); }
+#xxyy-panels small { display: block; font-size: 11px; margin-top: 8px; line-height: 1.5; }
+.xxyy-options { display: flex; gap: 6px; }
+.xxyy-options label { display: flex; flex: 1 0 auto; align-items: center; justify-content: center; gap: 5px;
+  min-height: 30px; font-size: 12px; cursor: pointer; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); }
+.xxyy-options label:has(:checked) { color: var(--text); background: #292722; border-color: #605037; }
+.xxyy-options input[type=checkbox] { width: 13px; height: 13px; margin: 0; padding: 0; appearance: auto; accent-color: var(--accent); }
+.xxyy-options input[type=checkbox]::after { content: none; }
+
 .switch-row > span,
 .option-row > span,
 .update-card > span { display: flex; min-width: 0; flex-direction: column; }
@@ -273,8 +284,9 @@ footer { margin-top: 9px; text-align: center; font-size: 11px; }
 }
 
 #buy-strategy-settings > small { display: block; line-height: 1.6; margin: 8px 0; }
-#buy-strategy-settings textarea, #buy-strategy-settings > select { width: 100%; margin: 5px 0 10px; }
-#buy-strategy-settings input[type="number"] { width: 110px; min-width: 0; }
+/* Strategy drafts are saved separately. Keep the generic save action out of the editor. */
+.save-bar.strategy-in-view { position: static; }
+#buy-strategy-editor { overscroll-behavior: auto; }
 
 #priority-wallet-list .control-row > span {
   min-width: 0;
@@ -294,54 +306,7 @@ footer { margin-top: 9px; text-align: center; font-size: 11px; }
 .gdh-manager-wallets { min-height: 0; overflow: auto; }
 .gdh-sp-manage-modal > .gdh-manager-wallets { display: flex; flex: 1; flex-direction: column; }
 .gdh-manager-wallets[hidden], .gdh-strategy-editor[hidden] { display: none !important; }
-.gdh-strategy-editor { padding: 10px; min-height: 0; overflow: auto; overscroll-behavior: contain; font: 400 12px/1.5 system-ui, sans-serif; }
-.gdh-strategy-editor * { box-sizing: border-box; }
-.gdh-strategy-hint { margin: 0 0 8px; opacity: .72; font-size: 11px; }
-.gdh-strategy-editor fieldset { min-width: 0; margin: 0 0 10px; padding: 10px; border: 1px solid rgba(139,147,161,.25); border-radius: 6px; }
-.gdh-strategy-toggle { display: flex; align-items: center; gap: 7px; font-weight: 600; margin-bottom: 5px; cursor: pointer; }
-.gdh-strategy-toggle input { accent-color: #f5b83d; width: 14px; height: 14px; margin: 0; }
-.gdh-strategy-number { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.gdh-strategy-editor input[type="search"], .gdh-strategy-editor input[type="number"], .gdh-strategy-editor select, .gdh-strategy-editor textarea { font: inherit; color: inherit; background: var(--bg-dialog, #101216); border: 1px solid rgba(139,147,161,.35); border-radius: 5px; padding: 5px 7px; }
-.gdh-strategy-editor input[type="number"] { width: 108px; min-width: 0; }
-.gdh-strategy-editor select, .gdh-strategy-editor textarea { display: block; width: 100%; margin-bottom: 7px; }
-.gdh-strategy-editor textarea { resize: vertical; min-height: 65px; line-height: 1.6; }
-.gdh-strategy-actions { display: flex; gap: 8px; }
-.gdh-strategy-actions :is(.gdh-strategy-save, .gdh-global-save) { color: #17191e; background: #f5b83d; border-color: #f5b83d; font-weight: 600; }
-.gdh-strategy-actions button:disabled { opacity: .5; cursor: not-allowed; }
-.gdh-strategy-status { min-height: 20px; margin-top: 7px; color: #58d7ae; overflow-wrap: anywhere; }
-.gdh-strategy-status.is-error { color: #ff8787; }
-.gdh-strategy-editor :focus-visible, .gdh-manager-tabs :focus-visible { outline: 2px solid #f5b83d; outline-offset: 2px; }
-
-/* Individually saved strategy groups. */
-.gdh-strategy-groups { display: grid; gap: 5px; max-height: 154px; overflow: auto; margin: 9px 0 12px; }
-.gdh-strategy-group { display: flex; align-items: center; gap: 8px; border: 1px solid rgba(139,147,161,.25); border-radius: 5px; padding: 5px 7px; }
-.gdh-strategy-group.is-selected { border-color: #a67c20; background: rgba(245,184,61,.08); }
-.gdh-strategy-group > button { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 3px; }
-.gdh-strategy-group > label { display: flex; align-items: center; gap: 4px; flex-shrink: 0; font-size: 11px; cursor: pointer; }
-.gdh-strategy-group input { width: 14px; height: 14px; margin: 0; accent-color: #f5b83d; }
-.gdh-strategy-editor input[type="text"] { min-width: 0; width: 70%; font: inherit; color: inherit; background: var(--bg-dialog, #101216); border: 1px solid rgba(139,147,161,.35); border-radius: 5px; padding: 5px 7px; }
-.gdh-strategy-form[hidden] { display: none !important; }
-
-.gdh-strategy-editor input[type="checkbox"] { appearance: auto; width: 14px; height: 14px; flex: 0 0 14px; border: 0; border-radius: 0; background: initial; }
-.gdh-strategy-editor input[type="checkbox"]::after { content: none; }
-
-.gdh-strategy-editor input[type="search"] { width: 100%; min-width: 0; margin-bottom: 7px; }
-.gdh-strategy-min-buyers[hidden] { display: none !important; }
-.gdh-strategy-number > select { width: 58%; min-width: 0; margin-bottom: 0; }
-.gdh-strategy-actions .gdh-strategy-language { width: auto; margin: 0 0 0 auto; }
-
-/* Independent global buy conditions; shares the existing strategy editor. */
-.gdh-strategy-global { border: 1px solid rgba(139,147,161,.3); border-radius: 6px; margin: 10px 0; }
-.gdh-strategy-global > summary { cursor: pointer; padding: 8px 10px; font-weight: 600; }
-.gdh-global-state { float: right; font-size: 11px; font-weight: 400; opacity: .8; }
-.gdh-global-form { padding: 0 10px 10px; }
-.gdh-global-form .gdh-strategy-number { align-items: start; }
-.gdh-global-form .gdh-strategy-number > input { flex-shrink: 0; }
-.gdh-global-form .gdh-strategy-actions { flex-wrap: wrap; }
-.gdh-global-sources { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
-.gdh-global-sources .gdh-strategy-toggle { margin: 0; font-weight: 400; }
-.gdh-strategy-global-status { min-height: 20px; margin-top: 7px; color: #58d7ae; overflow-wrap: anywhere; }
-.gdh-strategy-global-status.is-error { color: #ff8787; }
+.gdh-manager-tabs :focus-visible { outline: 2px solid #f5b83d; outline-offset: 2px; }
 .transparency-control { display: flex; align-items: center; gap: 6px; width: 160px; flex-shrink: 0; }
 .transparency-control input[type="range"] { width: 116px; min-width: 0; margin: 0; accent-color: #f5b83d; }
 .transparency-control output { min-width: 34px; font-size: 11px; text-align: right; }

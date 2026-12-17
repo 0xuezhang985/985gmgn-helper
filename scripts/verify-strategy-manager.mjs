@@ -19,7 +19,7 @@ try {
     const page = await browser.newPage({ viewport: { width: 900, height: 850 } });
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.setContent('<div id="root" data-sentry-component="WalletTrack" style="position:relative;width:430px;height:800px"><header data-sentry-component="TrackingHeader" style="height:40px"></header></div>');
-    await page.addStyleTag({ content: read(site === 'gmgn' ? 'styles.css' : 'debot-styles.css') });
+    await page.addStyleTag({ content: read(site === 'gmgn' ? 'styles.css' : 'debot-styles.css') }); await page.addStyleTag({ content: read('strategy-editor.css') });
     await page.addScriptTag({ content: read('buy-strategies.js') });
     let worker;
     vm.runInNewContext(read('buy-strategies.js'), { URL, chrome: { runtime: { id: 'test', onMessage: { addListener: f => worker = f } }, storage: { local: {
@@ -62,6 +62,7 @@ try {
     assert.equal(await field('amount-enabled').isChecked(), false);
     assert.equal(await page.evaluate(() => writes), 0);
     pass(`${site}: 原星条打开双分栏，默认关闭且打开不写设置`);
+    await field('group-enabled').check();
     await field('group-picker').selectOption(`${A} 学长`); await field('group-picker').selectOption(`${B} 测试人物`);
     await field('group-enabled').check(); await field('group-window').fill('120');
     await page.evaluate(C => {
@@ -81,11 +82,12 @@ try {
     assert.equal(await page.evaluate(() => stored.priorityBuyStrategies.groups[0].conditions.group.windowSeconds), 120);
     assert.equal(await page.evaluate(() => stored.priorityBuyStrategies.groups[0].conditions.group.enabled), true);
     pass(`${site}: 500 次扫描、人物名单变化及切换分栏不丢草稿，保存原配置成功`);
+    await page.locator('[data-condition=group] summary').click();
     await field('group-wallets').fill(A); await page.getByRole('button', { name: '保存本组', exact: true }).click();
     assert.match(await page.locator('.gdh-strategy-status').innerText(), /至少需要 2/);
     assert.equal(await page.evaluate(() => writes), 1);
     await page.getByRole('button', { name: '重新读取' }).click();
-    await field('amount-picker').selectOption(`${A} 学长`); await field('amount-enabled').check();
+    await field('amount-enabled').check(); await field('amount-picker').selectOption(`${A} 学长`);
     await field('amount-usd').fill('2300.5'); await page.evaluate(() => { failWrite = true; });
     await page.getByRole('button', { name: '保存本组', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.gdh-strategy-status').textContent.includes('保存失败'));

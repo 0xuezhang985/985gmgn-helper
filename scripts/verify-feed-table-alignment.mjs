@@ -33,6 +33,7 @@ try {
   await page.addStyleTag({ content: css });
   // 声音入口和方向着色都挂在同一行上，必须用真实实现参与测量：
   // 多一个 🔔 会不会把五列挤歪，正是这个测试该回答的问题。
+  await page.addScriptTag({ content: fs.readFileSync(new URL('../monitor-feed-filters.js', import.meta.url), 'utf8') });
   const names = ['trackingFeedProfileMeta', 'fomoFeedRelTime', 'fomoUsd', 'buildFomoFeedTableRow', 'fomoFeedCardFor',
     'resetFomoFeedTableLayout', 'syncFomoFeedTableLayout', 'applyFomoFeedTableLayout',
     'chipText', 'trackerRowSide', 'applyTrackerSideColor',
@@ -71,7 +72,12 @@ try {
   await frame();
   await page.screenshot({ path: new URL('../dist/v77-feed-table-fixture.png', import.meta.url).pathname.replace(/^\/(\w:)/,'$1') });
   await aligned(); pass('FOMO 与 Pump 五列左右边界均与原生行对齐');
-  assert.equal(await page.locator('.gdh-fomofeed__tamt').first().evaluate(e=>getComputedStyle(e).justifyContent),'flex-start');
+  const amountAlignment = await page.locator('.gdh-fomofeed__tamt').first().evaluate(e => {
+    const range = document.createRange(); range.selectNodeContents(e);
+    return { value: getComputedStyle(e).justifyContent, gap: range.getBoundingClientRect().left - e.getBoundingClientRect().left };
+  });
+  assert.ok(['flex-start', 'flow-start'].includes(amountAlignment.value));
+  assert.ok(Math.abs(amountAlignment.gap) < 0.6, 'amount text must remain left-aligned');
   pass('金额按原生左对齐，市值继续靠右，不改变金额单位');
   for (const width of [520, 420, 780, 591]) {
     await page.locator('#panel').evaluate((e,w)=>e.style.width=w+'px',width); await frame(); await frame(); await aligned();

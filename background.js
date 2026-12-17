@@ -56,19 +56,19 @@ async function refreshSupportedTabsAfterVersionChange() {
     const version = chrome.runtime.getManifest().version;
     const stored = await chrome.storage.local.get([RUNNING_VERSION_KEY, 'gdhMonitorSyncBridgeV2']);
     if (stored?.[RUNNING_VERSION_KEY] === version) return;
+    // Persist the attempt before any page side effects. A failed write must not
+    // reload trading tabs; a partial reload must not repeat successful tabs.
+    await chrome.storage.local.set({ [RUNNING_VERSION_KEY]: version, gdhMonitorSyncBridgeV2: true });
     await cleanupLegacyBrewPageUi();
     const urls = ['https://gmgn.ai/*', 'https://debot.ai/*'];
     // 老版本的失效脚本没有退出同步定时器；仅本次迁移重建监控页上下文。
     if (!stored.gdhMonitorSyncBridgeV2) urls.push('https://985monitor.xyz/*', 'https://*.985monitor.xyz/*');
     const tabs = await chrome.tabs.query({ url: urls });
-    const results = await Promise.allSettled(
+    await Promise.allSettled(
       tabs.filter((tab) => Number.isInteger(tab.id)).map((tab) => chrome.tabs.reload(tab.id)),
     );
-    if (results.some((result) => result.status === 'rejected')) return;
-    await chrome.storage.local.set({ gdhMonitorSyncBridgeV2: true });
-    await chrome.storage.local.set({ [RUNNING_VERSION_KEY]: version });
   } catch {
-    // 下次 service worker 唤醒时重试；不影响其它功能
+    // 标记写入失败可下次重试；已记录的版本不重刷成功页面，不影响其它功能
   }
 }
 
@@ -1370,7 +1370,7 @@ async function fetchRobinhoodRwaCatalog() {
 
 // StonkFun 的 Solana RWA 配对资产目录。只接受站点明确标为 xstock 的报价币，
 // 并保留大小写敏感的 Solana mint；不按 symbol/name 推断，避免同名币误命中。
-const STONKFUN_RWA_CATALOG_URL = 'https://www.stonkfun.xyz/api/quote-tokens';
+const STONKFUN_RWA_CATALOG_URL = 'https://stonkfun.xyz/api/quote-tokens';
 const STONKFUN_RWA_CATALOG_TTL = 15 * 60 * 1000;
 let stonkfunRwaCatalogCache = null;
 let stonkfunRwaCatalogPending = null;
@@ -1404,10 +1404,14 @@ async function fetchStonkfunRwaCatalog() {
   }
   if (stonkfunRwaCatalogPending) return stonkfunRwaCatalogPending;
   stonkfunRwaCatalogPending = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
     try {
       const response = await fetch(STONKFUN_RWA_CATALOG_URL, {
         cache: 'no-store',
         credentials: 'omit',
+        redirect: 'error',
+        signal: controller.signal,
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const assets = compactStonkfunRwaCatalog(await response.json());
@@ -1420,6 +1424,7 @@ async function fetchStonkfunRwaCatalog() {
       }
       return { ok: false, reason: 'request', message: String(error?.message || '') };
     } finally {
+      clearTimeout(timer);
       stonkfunRwaCatalogPending = null;
     }
   })();
@@ -2365,6 +2370,10 @@ function monitor985AuthHeaders(session, extra = {}) {
 }
 
 function resetMonitor985EventCaches() {
+  trackingFeedPending.fomo = trackingFeedPending.pump = null;
+  fomoFeedInflight = pumpFeedInflight = null;
+  fomoFeedFailCount = pumpFeedFailCount = 0;
+  fomoFeedBackoffUntil = pumpFeedBackoffUntil = 0;
   fomoFeedCache = { events: [], updatedAt: 0, fetchedAt: 0 };
   fomoFeedEtag = '';
   pumpFeedCache = { events: [], updatedAt: 0, fetchedAt: 0 };
@@ -2445,6 +2454,8 @@ let fomoFeedEtag = '';
 let fomoFeedFailCount = 0;
 let fomoFeedBackoffUntil = 0;
 let fomoFeedInflight = null;
+// Only buffer pushes received during this exact HTTP request, never a previous account.
+const trackingFeedPending = { fomo: null, pump: null };
 
 const FOMO_FEED_TYPE = {
   FOMO_BUY: 'buy',
@@ -2639,29 +2650,28 @@ function slimFomoEvent(raw) {
 }
 
 async function fetchFomoFeed() {
-  if (fomoFeedInflight) return fomoFeedInflight;
   const session = await monitor985Session();
   if (!session) return { ok: false, reason: 'not-connected', events: [] };
   await ensureFomoRankSnapshot();
   await refreshMonitor985Config(false);
   if (!await monitor985SessionIsCurrent(session)) return { ok: false, reason: 'session-changed', events: [] };
-  if (fomoFeedInflight) return fomoFeedInflight;
+  if (fomoFeedInflight) {
+    // Do not hold a live SSE notification behind a slow response body.
+    if (trackingFeedPending.fomo?.size) return { ok: true, ...fomoFeedCache, stale: true };
+    return fomoFeedInflight;
+  }
   const now = Date.now();
   if (now - fomoFeedCache.fetchedAt < FOMO_FEED_MIN_INTERVAL_MS || now < fomoFeedBackoffUntil) {
     return { ok: true, ...fomoFeedCache, stale: true };
   }
+  const pending = trackingFeedPending.fomo = new Set();
   fomoFeedInflight = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 25000);
       const headers = monitor985AuthHeaders(session, fomoFeedEtag ? { 'If-None-Match': fomoFeedEtag } : {});
-      let response;
-      try {
-        response = await fetch(FOMO_FEED_URL, { headers, cache: 'no-store', signal: controller.signal });
-      } finally {
-        clearTimeout(timer);
-      }
-      if (!await monitor985SessionIsCurrent(session)) return { ok: false, reason: 'session-changed', events: [] };
+      const response = await fetch(FOMO_FEED_URL, { headers, cache: 'no-store', signal: controller.signal });
+      if (!await monitor985SessionIsCurrent(session) || trackingFeedPending.fomo !== pending) return { ok: false, reason: 'session-changed', events: [] };
       if (response.status === 304) {
         fomoFeedCache.fetchedAt = Date.now();
         fomoFeedFailCount = 0;
@@ -2673,12 +2683,14 @@ async function fetchFomoFeed() {
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const body = await response.json();
-      if (!await monitor985SessionIsCurrent(session)) return { ok: false, reason: 'session-changed', events: [] };
-      const events = dedupeTrackingFeedEvents((Array.isArray(body?.events) ? body.events : [])
+      if (!await monitor985SessionIsCurrent(session) || trackingFeedPending.fomo !== pending) return { ok: false, reason: 'session-changed', events: [] };
+      const snapshot = (Array.isArray(body?.events) ? body.events : [])
         .map(slimFomoEvent)
         .filter(Boolean)
         .map((event) => applyFomoRankSnapshotToEvent(event))
-        .sort((a, b) => b.ts - a.ts))
+        .sort((a, b) => b.ts - a.ts);
+      const events = dedupeTrackingFeedEvents([...pending, ...snapshot])
+        .sort((a, b) => b.ts - a.ts)
         .slice(0, FOMO_FEED_KEEP);
       fomoFeedCache = { events, updatedAt: Number(body?.updatedAt) || Date.now(), fetchedAt: Date.now() };
       fomoFeedEtag = response.headers.get('ETag') || '';
@@ -2686,12 +2698,17 @@ async function fetchFomoFeed() {
       fomoFeedBackoffUntil = 0;
       return { ok: true, ...fomoFeedCache };
     } catch (error) {
+      if (trackingFeedPending.fomo !== pending) return { ok: false, reason: 'session-changed', events: [] };
       fomoFeedFailCount += 1;
       fomoFeedBackoffUntil = Date.now() + Math.min(15 * 60000, 60000 * Math.pow(2, fomoFeedFailCount - 1));
       if (fomoFeedCache.events.length) return { ok: true, ...fomoFeedCache, stale: true };
       return { ok: false, reason: 'fetch-failed', message: String(error?.message || '').slice(0, 120) };
     } finally {
-      fomoFeedInflight = null;
+      clearTimeout(timer);
+      if (trackingFeedPending.fomo === pending) {
+        trackingFeedPending.fomo = null;
+        fomoFeedInflight = null;
+      }
     }
   })();
   return fomoFeedInflight;
@@ -2739,7 +2756,8 @@ function slimPumpEvent(raw) {
   const chain = pumpFeedChainSlug(trade);
   const addr = String(trade.mint || trade.tokenAddress || trade.contractAddress || '').trim();
   const wallet = String(trade.wallet || '').trim();
-  const key = String(raw.key || (trade.tx ? `pump:trade:${trade.tx}` : '')).slice(0, 180);
+  const key = raw.key ? String(raw.key).slice(0, 180)
+    : trade.tx ? `pump:trade:${chain}:${trade.tx}:${addr}:${wallet}:${type}` : '';
   if (!key || !ts || !chain || !addr || !wallet) return null;
   return {
     key,
@@ -2764,48 +2782,50 @@ function slimPumpEvent(raw) {
 }
 
 async function fetchPumpFeed() {
-  if (pumpFeedInflight) return pumpFeedInflight;
   const session = await monitor985Session();
   if (!session) return { ok: false, reason: 'not-connected', events: [], defaultWallets: [] };
   await refreshMonitor985Config(false);
   if (!await monitor985SessionIsCurrent(session)) return { ok: false, reason: 'session-changed', events: [] };
-  if (pumpFeedInflight) return pumpFeedInflight;
+  if (pumpFeedInflight) {
+    // Do not hold a live SSE notification behind a slow response body.
+    if (trackingFeedPending.pump?.size) return { ok: true, ...pumpFeedCache, defaultWallets: [], stale: true };
+    return pumpFeedInflight;
+  }
   const now = Date.now();
   if (now - pumpFeedCache.fetchedAt < PUMP_FEED_MIN_INTERVAL_MS || now < pumpFeedBackoffUntil) {
     return { ok: true, ...pumpFeedCache, defaultWallets: [], stale: true };
   }
+  const pending = trackingFeedPending.pump = new Set();
   pumpFeedInflight = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 25000);
-      let response;
-      try {
-        response = await fetch(PUMP_FEED_URL, {
-          headers: monitor985AuthHeaders(session),
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-      } finally {
-        clearTimeout(timer);
-      }
-      if (!await monitor985SessionIsCurrent(session)) return { ok: false, reason: 'session-changed', events: [] };
+      const response = await fetch(PUMP_FEED_URL, {
+        headers: monitor985AuthHeaders(session),
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!await monitor985SessionIsCurrent(session) || trackingFeedPending.pump !== pending) return { ok: false, reason: 'session-changed', events: [] };
       if (response.status === 401) {
         await markMonitor985Disconnected('unauthorized', true, session);
         return { ok: false, reason: 'not-connected', events: [], defaultWallets: [] };
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const body = await response.json();
-      if (!await monitor985SessionIsCurrent(session)) return { ok: false, reason: 'session-changed', events: [] };
-      const events = dedupeTrackingFeedEvents((Array.isArray(body?.events) ? body.events : [])
+      if (!await monitor985SessionIsCurrent(session) || trackingFeedPending.pump !== pending) return { ok: false, reason: 'session-changed', events: [] };
+      const snapshot = (Array.isArray(body?.events) ? body.events : [])
         .map(slimPumpEvent)
         .filter(Boolean)
-        .sort((a, b) => b.ts - a.ts))
+        .sort((a, b) => b.ts - a.ts);
+      const events = dedupeTrackingFeedEvents([...pending, ...snapshot])
+        .sort((a, b) => b.ts - a.ts)
         .slice(0, PUMP_FEED_KEEP);
       pumpFeedCache = { events, updatedAt: Number(body?.updatedAt) || Date.now(), fetchedAt: Date.now() };
       pumpFeedFailCount = 0;
       pumpFeedBackoffUntil = 0;
       return { ok: true, ...pumpFeedCache, defaultWallets: [] };
     } catch (error) {
+      if (trackingFeedPending.pump !== pending) return { ok: false, reason: 'session-changed', events: [] };
       pumpFeedFailCount += 1;
       pumpFeedBackoffUntil = Date.now() + Math.min(15 * 60000, 60000 * Math.pow(2, pumpFeedFailCount - 1));
       if (pumpFeedCache.events.length) {
@@ -2813,7 +2833,11 @@ async function fetchPumpFeed() {
       }
       return { ok: false, reason: 'fetch-failed', message: String(error?.message || '').slice(0, 120) };
     } finally {
-      pumpFeedInflight = null;
+      clearTimeout(timer);
+      if (trackingFeedPending.pump === pending) {
+        trackingFeedPending.pump = null;
+        pumpFeedInflight = null;
+      }
     }
   })();
   return pumpFeedInflight;
@@ -2830,6 +2854,8 @@ let fomoSseAbort = null;
 let fomoSseBackoff = 5000;
 let fomoSseReconnectTimer = 0;
 let fomoSseGeneration = 0;
+let fomoSseRetryAt = 0;
+let fomoSseRetryReady = null;
 let monitor985LastEventId = '';
 
 function restartFomoSse() {
@@ -2881,9 +2907,19 @@ function trackingFeedBurstDuplicate(a, b) {
 }
 
 function trackingFeedDuplicate(a, b) {
+  // A transaction can contain several tokens, makers and buy/sell legs.
+  const scope = ev => [String(ev?.source || 'fomo'), String(ev?.chain || '').toLowerCase(),
+    String(ev?.type || '').toLowerCase(), trackingFeedNormalizedAddress(ev?.addr),
+    trackingFeedNormalizedAddress(ev?.pumpWallet || ev?.handle)];
+  const left = scope(a), right = scope(b);
+  if (left.some((value, i) => value && right[i] && value !== right[i])) return false;
+  const txA = trackingFeedNormalizedAddress(a?.tx), txB = trackingFeedNormalizedAddress(b?.tx);
+  if (txA && txB && txA !== txB) return false;
+  // A replay may have a new upstream key; compare the trade scope before tx.
   if (a?.key && a.key === b?.key) return true;
   const comparableId = trackingFeedComparableId(a);
-  if (comparableId && comparableId === trackingFeedComparableId(b)) return true;
+  if (left.every(Boolean) && right.every(Boolean)
+    && comparableId && comparableId === trackingFeedComparableId(b)) return true;
   return trackingFeedBurstDuplicate(a, b);
 }
 
@@ -2925,12 +2961,18 @@ function fomoRankSseNotifyTabs(snapshot) {
 function fomoSseIngestRanks(raw) {
   const next = normalizeFomoRankSnapshot(raw);
   if (!next.updatedAt || !next.ranks.size) return;
+  if (next.updatedAt < fomoRankSnapshot.updatedAt) return;
   if (next.updatedAt === fomoRankSnapshot.updatedAt && next.ranks.size === fomoRankSnapshot.ranks.size) return;
   fomoRankSnapshot = next;
   fomoRankSnapshotLoaded = true;
   fomoFeedCache = {
     ...fomoFeedCache,
-    events: fomoFeedCache.events.map((event) => applyFomoRankSnapshotToEvent(event, next)),
+    events: fomoFeedCache.events.map(event => {
+      const ranked = applyFomoRankSnapshotToEvent(event, next);
+      const pending = trackingFeedPending.fomo;
+      if (pending?.delete(event)) pending.add(ranked);
+      return ranked;
+    }),
   };
   void chrome.storage.local.set({ [FOMO_RANK_SNAPSHOT_KEY]: fomoRankSnapshotForStorage(next) });
   fomoRankSseNotifyTabs(next);
@@ -2939,11 +2981,21 @@ function fomoSseIngestRanks(raw) {
 function fomoSseIngest(raw) {
   const ev = applyFomoRankSnapshotToEvent(slimFomoEvent(raw));
   if (!ev) return;
-  const duplicate = fomoFeedCache.events.some((item) => trackingFeedDuplicate(ev, item));
-  const rest = fomoFeedCache.events.filter((item) => !trackingFeedDuplicate(ev, item));
+  const pending = trackingFeedPending.fomo;
+  const rest = fomoFeedCache.events.filter(item => {
+    if (!trackingFeedDuplicate(ev, item)) return true;
+    pending?.delete(item);
+    return false;
+  });
+  pending?.add(ev);
+  const duplicate = rest.length !== fomoFeedCache.events.length;
   rest.unshift(ev);
   rest.sort((a, b) => b.ts - a.ts);
-  fomoFeedCache = { ...fomoFeedCache, events: rest.slice(0, FOMO_FEED_KEEP), updatedAt: Date.now() };
+  if (rest.length > FOMO_FEED_KEEP) {
+    const evicted = rest.pop();
+    pending?.delete(evicted);
+  }
+  fomoFeedCache = { ...fomoFeedCache, events: rest, updatedAt: Date.now() };
   if (!duplicate) fomoSseNotifyTabs();
 }
 
@@ -2963,11 +3015,21 @@ function pumpSseNotifyTabs() {
 function pumpSseIngest(raw) {
   const ev = slimPumpEvent(raw);
   if (!ev) return;
-  const duplicate = pumpFeedCache.events.some((item) => trackingFeedDuplicate(ev, item));
-  const rest = pumpFeedCache.events.filter((item) => !trackingFeedDuplicate(ev, item));
+  const pending = trackingFeedPending.pump;
+  const rest = pumpFeedCache.events.filter(item => {
+    if (!trackingFeedDuplicate(ev, item)) return true;
+    pending?.delete(item);
+    return false;
+  });
+  pending?.add(ev);
+  const duplicate = rest.length !== pumpFeedCache.events.length;
   rest.unshift(ev);
   rest.sort((a, b) => b.ts - a.ts);
-  pumpFeedCache = { ...pumpFeedCache, events: rest.slice(0, PUMP_FEED_KEEP), updatedAt: Date.now() };
+  if (rest.length > PUMP_FEED_KEEP) {
+    const evicted = rest.pop();
+    pending?.delete(evicted);
+  }
+  pumpFeedCache = { ...pumpFeedCache, events: rest, updatedAt: Date.now() };
   if (!duplicate) pumpSseNotifyTabs();
 }
 
@@ -3077,16 +3139,32 @@ async function collectFomoRankTask(task) {
   }
 }
 
+function scheduleFomoSseReconnect() {
+  if (fomoSseReconnectTimer) return;
+  fomoSseReconnectTimer = setTimeout(() => {
+    fomoSseReconnectTimer = 0;
+    void connectFomoSse().catch(() => {});
+  }, Math.max(0, fomoSseRetryAt - Date.now()));
+}
+
 async function connectFomoSse() {
-  if (fomoSseAbort) return;
+  if (fomoSseAbort || fomoSseReconnectTimer) return;
+  const generation = fomoSseGeneration;
   const session = await monitor985Session();
-  if (!session || fomoSseAbort) return;
+  if (!session || fomoSseAbort || fomoSseReconnectTimer) return;
+  fomoSseRetryReady ||= chrome.storage.local.get('monitor985SseRetryAtV1').then(stored => {
+    const at = Number(stored.monitor985SseRetryAtV1);
+    if (Number.isFinite(at)) fomoSseRetryAt = Math.max(fomoSseRetryAt, at);
+  }).catch(() => {});
+  await fomoSseRetryReady;
+  if (generation !== fomoSseGeneration || fomoSseAbort || fomoSseReconnectTimer) return;
+  if (Date.now() < fomoSseRetryAt) { scheduleFomoSseReconnect(); return; }
   await refreshMonitor985Config(false);
   await ensureFomoRankSnapshot();
   if (fomoSseAbort || !await monitor985SessionIsCurrent(session)) return;
-  if (fomoSseAbort) return;
-  const generation = fomoSseGeneration;
+  if (generation !== fomoSseGeneration || fomoSseAbort || fomoSseReconnectTimer) return;
   const controller = new AbortController();
+  let retryDelay = fomoSseBackoff;
   fomoSseAbort = controller;
   try {
     const sseUrl = new URL(FOMO_SSE_URL);
@@ -3106,8 +3184,15 @@ async function connectFomoSse() {
       await markMonitor985Disconnected('unauthorized', true, session);
       return;
     }
-    if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-    fomoSseBackoff = 5000;
+    if (!response.ok || !response.body) {
+      const raw = String(response.headers?.get?.('Retry-After') || '').trim();
+      const delay = /^\d+$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - Date.now();
+      if (Number.isFinite(delay)) retryDelay = Math.min(2147483647, Math.max(retryDelay, delay));
+      throw new Error(`HTTP ${response.status}`);
+    }
+    fomoSseBackoff = retryDelay = 5000;
+    fomoSseRetryAt = 0;
+    void chrome.storage.local.remove('monitor985SseRetryAtV1').catch(() => {});
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
@@ -3151,13 +3236,13 @@ async function connectFomoSse() {
   } finally {
     if (fomoSseAbort === controller) fomoSseAbort = null;
   }
+  if (generation !== fomoSseGeneration) return;
+  // Set the deadline before yielding: polls cannot race a pending storage write.
+  fomoSseRetryAt = Date.now() + retryDelay;
+  await chrome.storage.local.set({ monitor985SseRetryAtV1: fomoSseRetryAt }).catch(() => {});
   if (generation !== fomoSseGeneration || !(await monitor985Session())) return;
-  // 指数退避重连（上限 2 分钟）；SW 若被挂起，这个定时器作废，
-  // 由下一次 'fomo-feed' 消息唤醒时重连
-  fomoSseReconnectTimer = setTimeout(() => {
-    fomoSseReconnectTimer = 0;
-    connectFomoSse();
-  }, fomoSseBackoff);
+  if (generation !== fomoSseGeneration) return;
+  scheduleFomoSseReconnect();
   fomoSseBackoff = Math.min(120000, fomoSseBackoff * 2);
 }
 
@@ -3576,7 +3661,52 @@ async function wakeOpenXQuickFollowTabs() {
 }
 // END 985 X QUICK FOLLOW BACKGROUND
 void wakeOpenXQuickFollowTabs();
+// XXYY Palette: load only after opt-in, scoped to the requesting GMGN document.
+// Never accept paths, frame IDs or code from a message.
+const xxyyCss = [
+  'xxyy/font-faces.css',
+  'xxyy/reference.css',
+  'xxyy/theme.css',
+  'xxyy/dashboard.css',
+  'xxyy/wallet-reference.css',
+  'xxyy/wallet.css',
+  'xxyy/subview-reference.css',
+  'xxyy/subviews.css',
+];
+const xxyyScripts = [
+  'xxyy/contract.js',
+  'xxyy/subview-contract.js',
+  'xxyy/subviews.js',
+  'xxyy/monitor-list.js',
+  'xxyy/dashboard.js',
+  'xxyy/wallet.js',
+  'xxyy/labels.js',
+];
+async function setXxyyResources(sender, on) {
+  if (!quickSender(sender, ['https://gmgn.ai']) || !sender.documentId) return { ok: false };
+  const target = { tabId: sender.tab.id, documentIds: [sender.documentId] };
+  const css = { target, files: xxyyCss };
+  if (!on) {
+    await chrome.scripting.removeCSS(css);
+    return { ok: true };
+  }
+  if ((await chrome.storage.local.get('enableXxyyStyle')).enableXxyyStyle !== true) return { ok: false };
+  await chrome.scripting.insertCSS(css);
+  try {
+    await chrome.scripting.executeScript({ target, world: 'ISOLATED', files: xxyyScripts });
+    await chrome.scripting.executeScript({ target, world: 'MAIN', files: ['xxyy/chart.js'] });
+    return { ok: true };
+  } catch (error) {
+    await chrome.scripting.removeCSS(css).catch(() => {});
+    throw error;
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'gdh-xxyy-resources') {
+    setXxyyResources(sender, message.on === true).then(sendResponse).catch(() => sendResponse({ ok: false }));
+    return true;
+  }
   if (message?.type === '985-x-quick-presence') {
     noteQuickPresence(message.payload, sender).then(sendResponse).catch(() => sendResponse({ ok: false })); return true;
   }

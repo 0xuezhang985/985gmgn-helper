@@ -156,7 +156,7 @@ try {
   const inputCode = popup.slice(popup.indexOf('const transparencyInputs ='), popup.indexOf('const gmgnHoldingSyncStatus ='));
   const listenerStart = popup.indexOf('chrome.storage.onChanged.addListener((changes, areaName) => {');
   const listener = popup.slice(listenerStart, popup.indexOf('\n});', listenerStart) + 4);
-  await settingsPage.addScriptTag({ content: `const chrome={storage:{onChanged:{addListener:f=>window.onStorage=f}}};${inputCode};${listener};for(const key of Object.keys(transparencyInputs))setTransparencyInput(key,${JSON.stringify(store)}[key]);` });
+  await settingsPage.addScriptTag({ content: `const settingEdits=new Map(); const featureInputs={}; const chrome={storage:{onChanged:{addListener:f=>window.onStorage=f}}};${inputCode};${listener};for(const key of Object.keys(transparencyInputs))setTransparencyInput(key,${JSON.stringify(store)}[key]);` });
   check(await settingsPage.locator('#similar-token-panel-transparency').inputValue() === '35' && await settingsPage.locator('#fomo-panel-transparency').inputValue() === '40', 'settings renders saved numeric values');
   await settingsPage.locator('#similar-token-panel-transparency').fill('55');
   check(await settingsPage.locator('#similar-token-panel-transparency + output').textContent() === '55%', 'settings range updates its visible percentage');

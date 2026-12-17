@@ -85,7 +85,7 @@ async function fixture(site='gmgn.ai') {
   await p.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<body style="background:#101216;color:#eee"><div id="editor" style="width:460px"></div><div id="root" style="position:relative;width:460px;height:400px"></div></body>'}));await p.goto(`https://${site}/test`);
   await p.exposeFunction('hostGet',get);await p.exposeFunction('hostSet',set);await p.exposeFunction('hostMessage',m=>send(m,`https://${site}/test`));
   await p.evaluate(()=>{window.listeners=[];window.chrome={runtime:{sendMessage:hostMessage},storage:{local:{get:hostGet,set:hostSet},onChanged:{addListener:f=>listeners.push(f)}}};});
-  pages.push(p);await p.addStyleTag({content:read(site==='gmgn.ai'?'styles.css':'debot-styles.css')});await p.addScriptTag({content:source});await p.addScriptTag({content:priority});
+  pages.push(p);await p.addStyleTag({content:read(site==='gmgn.ai'?'styles.css':'debot-styles.css')}); await p.addStyleTag({ content: read('strategy-editor.css') });await p.addScriptTag({content:source});await p.addScriptTag({content:priority});
   await p.evaluate(async()=>{const data=await chrome.storage.local.get('priorityBuyStrategies');window.api=GdhBuyStrategies.createEditor(document.querySelector('#editor'),data.priorityBuyStrategies,[]);window.alerts=GdhPriorityPush.create(()=>{});window.cfg=data.priorityBuyStrategies;alerts.setContext(document.querySelector('#root'),0,new Map(),cfg);listeners.push(c=>{if(c.priorityBuyStrategies){cfg=c.priorityBuyStrategies.newValue;api.sync(cfg,[]);alerts.setContext(document.querySelector('#root'),0,new Map(),cfg);}});});
   return p;
 }
@@ -93,11 +93,11 @@ const field=(p,k)=>p.locator(`[data-global="${k}"]`);
 try {
   stored={priorityBuyStrategies:{groups:[]}};
   const a=await fixture(),b=await fixture('debot.ai');
-  await a.locator('.gdh-strategy-global summary').click();assert.match(await a.locator('.gdh-strategy-global').innerText(),/Global alerts/);assert.equal(await field(a,'enabled').isChecked(),false);
+  await a.locator('.gdh-strategy-scope button').last().click();assert.match(await a.locator('.gdh-strategy-scope button[aria-pressed=true]').innerText(),/Global alerts/);assert.equal(await field(a,'enabled').isChecked(),false);
   await a.locator('.gdh-strategy-language').selectOption('zh');await field(a,'enabled').check();await field(a,'singleUsd').fill('2500');
   await a.locator('.gdh-global-save').click();await a.waitForFunction(()=>document.querySelector('.gdh-strategy-global-status').textContent.includes('已保存'));
   assert.equal(stored.priorityBuyStrategies.global.singleUsd,2500);assert.equal(await field(b,'singleUsd').inputValue(),'2500');
-  await field(a,'singleUsd').fill('3000');await b.locator('.gdh-strategy-global summary').click();await field(b,'singleUsd').fill('4000');await b.locator('.gdh-global-save').click();
+  await field(a,'singleUsd').fill('3000');await b.locator('.gdh-strategy-scope button').last().click();await field(b,'singleUsd').fill('4000');await b.locator('.gdh-global-save').click();
   await a.waitForFunction(()=>document.querySelector('.gdh-global-save').disabled);assert.equal(await field(a,'singleUsd').inputValue(),'3000');
   await a.getByRole('button',{name:'重新读取全局设置',exact:true}).click();assert.equal(await field(a,'singleUsd').inputValue(),'4000');
   await field(a,'windowEnabled').check();await field(a,'windowUsd').fill('10000');await field(a,'windowBuyers').fill('3');

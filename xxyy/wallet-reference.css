@@ -1,0 +1,152 @@
+/* Ported from xTracker-CbJLZGf6.css, Vue scope 99e0f9fd. */
+@scope (html.dark[data-gdh-xxyy-wallet="xxyy"] [data-gdh-xxw-view]) {
+.monitor-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 0;
+  color: var(--text-secondary);
+  box-shadow: inset 0 -1px 0 0 var(--border-primary);
+  cursor: pointer;
+}
+.monitor-item:hover {
+  cursor: pointer;
+}
+.monitor-item .wallet-pnl-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.monitor-item .wallet-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--bg-tertiary);
+}
+.monitor-item .wallet-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.monitor-item .wallet-avatar .img-view-wrap,
+.monitor-item .wallet-avatar .img-container,
+.monitor-item .wallet-avatar .cont,
+.monitor-item .wallet-avatar .img-box {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  overflow: hidden;
+  background: transparent;
+}
+.monitor-item .wallet-avatar .img-name {
+  font-size: 10px;
+  line-height: 1;
+}
+.monitor-item .wallet-avatar canvas {
+  display: block;
+  border-radius: inherit;
+}
+.monitor-item .btn-text {
+  font-weight: 400;
+  font-size: 14px;
+}
+.monitor-item .btn-text em {
+  font-weight: 700;
+}
+.monitor-item .btn-token {
+  display: flex;
+  align-items: center;
+  justify-content: normal;
+  gap: 0;
+  height: 20px;
+  background: var(--bg-tertiary);
+  border-radius: 4px;
+}
+.monitor-item .btn-token .pic {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.monitor-item .btn-token .pic img {
+  object-fit: cover;
+  width: 100%;
+  height: 100%;
+}
+.monitor-item .btn-token em {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100px;
+  padding: 0 2px;
+  font-size: 12px;
+}
+.monitor-item .flex-wrap {
+  width: 100%;
+  display: flex;
+  justify-content: flex-start;
+  gap: 4px;
+}
+.monitor-item .flex-wrap.flex-bt {
+  justify-content: space-between;
+}
+.monitor-item dl {
+  display: flex;
+  gap: 4px;
+}
+.monitor-item dl dt .tippop {
+  display: inline-flex;
+}
+.monitor-item dl dd {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.monitor-item .status-text {
+  cursor: default;
+}
+.monitor-item .status-wrap {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.monitor-item .status-wrap:before {
+  content: "(";
+}
+.monitor-item .status-wrap:after {
+  content: ")";
+}
+.monitor-item .monitor-tooltip-content {
+  padding: 6px 12px;
+  background: #000000e6;
+  color: #fff;
+  font-size: 12px;
+  line-height: 16px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.monitor-item .dex dd {
+  display: flex;
+  align-items: center;
+}
+.monitor-item .dex dd img {
+  width: 16px;
+  height: 16px;
+}
+.monitor-item .time {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0;
+}
+.monitor-item .img-view-wrap .img-name {
+  font-size: 12px;
+}
+}

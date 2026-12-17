@@ -1,0 +1,40 @@
+/* Generated from archived XXYY Vue component rules and measured DOM. See SOURCE-PORT.md. */
+html.dark[data-gdh-xxyy-mode="xxyy"] {
+  --xx-font: "XXYY Inter", sans-serif;
+  --xx-surface: #111114;
+  --xx-panel: #18181A;
+  --xx-chip: #27272B;
+  --xx-ink: #FDFBFC;
+  --xx-muted: #8D8F9E;
+  --xx-line: #18181A;
+  --xx-edge: #27272B;
+  --xx-up: #25AD75;
+  --xx-down: #F0616D;
+  --xx-selected: #568AFA;
+  --xx-card-h: 102px;
+  --xx-card-gap: 2px;
+  --xx-card-y: 8px;
+  --xx-track-font: 12px;
+  --xx-track-line: 20px;
+  --xx-title-weight: 600;
+  --xx-maker-weight: 700;
+  --xx-avatar: 16px;
+  --xx-badge-pic: 20px;
+  --xx-badge-radius: 4px;
+  --xx-symbol-max: 100px;
+  --xx-symbol-padding: 0 2px;
+  --xx-symbol-size: 12px;
+  --xx-nav-h: 37px;
+  --xx-tab-h: 35px;
+  --xx-tab-padding: 7px 12px;
+  --xx-tab-font: 14px;
+  --xx-tab-weight: 400;
+  --xx-tab-current: 700;
+  --xx-cell-font: 12px;
+  --xx-cell-line: 16px;
+  --xx-cell-weight: 400;
+  --xx-cell-strong: 500;
+  --xx-trade-hd-h: 40px;
+  --xx-holders-hd-h: 32px;
+  --xx-holders-hd-weight: 600;
+}

@@ -62,7 +62,7 @@ try {
   await page.goto('https://gmgn.ai/test');
   await page.exposeFunction('send', send); await page.exposeFunction('get', get); await page.exposeFunction('set', set);
   await page.evaluate(() => { window.chrome = { runtime: { sendMessage: send }, storage: { local: { get, set } } }; });
-  await page.addStyleTag({ content: read('styles.css') }); await page.addScriptTag({ content: source });
+  await page.addStyleTag({ content: read('styles.css') }); await page.addStyleTag({ content: read('strategy-editor.css') }); await page.addScriptTag({ content: source });
   await page.evaluate(wallets => { window.people = wallets; window.editor = GdhBuyStrategies.createEditor(document.querySelector('#editor'), { groups: [] }, wallets); }, wallets);
   const field = key => page.locator(`[data-buy="${key}"]`);
   assert.equal(await page.locator('.gdh-strategy-language').inputValue(), 'en');

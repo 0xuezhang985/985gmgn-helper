@@ -1,5 +1,7 @@
 # 隐私说明
 
+**XXYY 外观（默认关闭）**：分板块偏好保存在扩展本机存储。仅在开启后为 GMGN 加载随包字体与本地样式，不向 XXYY 发起请求。K 线标记从 GMGN 当前图表、页面及本站本地 IndexedDB 只读获取钱包备注。图下「监控管理」只有在用户点击加载时才通过同站 /follow 页面读取可见的追踪记录。此功能不上传新增数据，也不写入 GMGN 的关注设置。
+
 better gmgn 只在用户访问 `gmgn.ai`、`debot.ai`、`fomo.family` 、`985monitor.xyz`、`985.nz`、`x.com` 与 `twitter.com` 时注入固定的本地扩展代码，用于页面增强、公开发行/底池展示、登录态镜像和配置同步；扩展不在 Brew 官网注入界面，也不包含远程执行代码。
 
 ## X 主页的 985 快捷入口
@@ -23,7 +25,7 @@ better gmgn 只在用户访问 `gmgn.ai`、`debot.ai`、`fomo.family` 、`985mon
 - `https://gmgn.ai/*`：读取页面数据、行情、持仓、同一账户的 App 持仓价格提醒开关，以及用户明确触发的钱包关注操作。右侧「监控」打开时，全链聚合只在当前页面内复用 GMGN 自己的关注钱包快照接口和既有共享 WebSocket；不复制 GMGN 登录凭据、不新建 WebSocket、不把监控数据发给插件服务器。Brew 浮窗打开时，扩展后台还会把 Brew 官方代币地址按每批最多 10 个、最多 4 路并发提交给 GMGN 官方 `mutil_window_token_info`，只读取公开的池地址、价格、供应量、流动性、成交量、涨幅和 DEX 字段；首次及每 10 分钟读取全量，每 2 分钟只更新市值前 200 名与最新 100 个发行，失败后不会立即重复全量请求；不发送 985monitor 数据。
 - `https://debot.ai/*`：FOMO 混排和小窗默认暂停，用户手动开启后才在 DeBot 追踪页插入 FOMO 事件或在代币页显示 FOMO 小窗；Pump 事件和 RWA 资料浮窗保持原开关。扩展读取已渲染追踪行的链、代币、钱包、买卖方向、金额、时间和交易哈希用于排序与去重，同源读取 DeBot 已公开展示的代币详情总供应量用于计算已开启小窗中的持仓占比，并读取 DeBot 原生池表中的代币地址与 985monitor 公开 RWA 目录在浏览器内匹配；不读取或保存 DeBot 登录凭据，不新建 DeBot WebSocket，也不执行交易。
 - `https://prod-api.fomo.family/*`、`https://fomo.family/*`：默认只为 GMGN 代币页的 `fomo X%` 持仓占比徽章读取当前代币持仓者，并保活一个由站点 Privy SDK 自行续期的真实页面；扩展不直接请求 Privy sessions 接口。观点、交易、当前热门代币、持仓者链上名次、7 天盈亏与 FOMO 混排默认暂停，用户在设置中手动开启对应功能后才会读取。所有 Fomo 官方 API 请求全局串行，至少间隔 3 秒并另加随机间隔，每小时最多 240 次，同一代币同一标签合并并发请求；收到 429 后插件在本地断路退避，冷却期不再请求官方接口。
-- `https://www.stonkfun.xyz/*`：只读取公开的 `/api/quote-tokens` 目录，并只保留站点明确标记为 `xstock` 的 Solana mint、简称、名称与小数位，用于在 GMGN 的 Solana 底池中精确识别 RWA 配对资产；不向 StonkFun 发送 GMGN 登录态或用户配置。
+- `https://stonkfun.xyz/*`：只读取公开的 `/api/quote-tokens` 目录，并只保留站点明确标记为 `xstock` 的 Solana mint、简称、名称与小数位，用于在 GMGN 的 Solana 底池中精确识别 RWA 配对资产；不向 StonkFun 发送 GMGN 登录态或用户配置。
 - `https://brewfamily.app/*`：不在 Brew 官网注入内容，也不读取 Brew 钱包、登录态或交易数据。Brew 浮窗打开时，扩展后台优先通过用户本地网络读取公开 `/launch-checkpoint.json`；官网文件失效时自动使用随扩展发布的内置链上基线，不会把 404 显示成空面板。
 - `https://rpc-bsc.48.club/*`、`https://bsc.rpc.blxrbdn.com/*`：在 Brew 增量同步中，按固定工厂与固定 `TokenLaunched` 事件读取基线之后的 BSC 区块日志，第二个节点仅在首选节点失败时退避使用；每段最多 5,000 个区块、每次刷新最多 8 段，扫描进度和公开发行记录只保存在浏览器本地。请求不包含账号、钱包、登录态或 985monitor 数据。
 - `https://bsc-dataseed.bnbchain.org/*`、`https://rpc-bsc.48.club/*`、`https://bsc.rpc.blxrbdn.com/*` 等现有 BSC RPC：对 Flap 代币、税收处理器和官方 Lens 发起只读 `eth_call`，读取底池计价币、税率、分红资产及真实 vault 类型；同时对 Brew 官方快照声明的链上图片合约批量调用只读 `eth_getCode`，在浏览器本地验证 PNG/JPEG/WebP 文件头并生成头像。请求不发送账号、钱包、登录态或 985monitor 数据。

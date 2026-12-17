@@ -252,10 +252,13 @@ html[data-theme="light"] {
   font-size: 13px;
   line-height: 1;
   cursor: pointer;
-  opacity: 0;
+  font-family: system-ui, sans-serif;
+  opacity: .88;
   transition: opacity 120ms ease, color 120ms ease;
 }
 
+.gdh-star-button:focus-visible { outline: 1px solid #f5b83d; outline-offset: 1px; }
+.gdh-star-button:focus-visible,
 [data-gdh-star-host="1"]:hover .gdh-star-button {
   opacity: 1;
 }
@@ -269,7 +272,7 @@ html[data-theme="light"] {
   color: #f5b83d;
 }
 
-a[data-sentry-component="TrackerListItem"] > .gdh-star-button,
+a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-button--inline),
 [data-gdh-star-host="1"] > .gdh-star-button:not(.gdh-star-button--inline) {
   position: absolute;
   right: 4px;
@@ -280,10 +283,23 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button,
 }
 
 .gdh-star-button--inline {
-  margin-left: 4px;
-  padding: 0 2px;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 2px;
+  padding: 0;
   background: transparent;
 }
+[data-gdh-star-host="1"] [data-testid="follow-tracking-row-maker"] a[href*="/address/"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gdh-fomofeed[data-gdh-star-host] .gdh-fomofeed__name { min-width: 0; flex: 0 1 auto; }
+.gdh-fomofeed .gdh-star-button--inline { margin-left: -3px; }
 
 [data-gdh-special="1"] {
   background: var(--gdh-sp-bg, rgba(245, 184, 61, 0.08)) !important;
@@ -3275,51 +3291,7 @@ html[data-theme="light"] .gdh-fomofeed-details { background: #fff; color: #242b3
 .gdh-manager-wallets { min-height: 0; overflow: auto; }
 .gdh-sp-manage-modal > .gdh-manager-wallets { display: flex; flex: 1; flex-direction: column; }
 .gdh-manager-wallets[hidden], .gdh-strategy-editor[hidden] { display: none !important; }
-.gdh-strategy-editor { padding: 10px; min-height: 0; overflow: auto; overscroll-behavior: contain; font: 400 12px/1.5 system-ui, sans-serif; }
-.gdh-strategy-editor * { box-sizing: border-box; }
-.gdh-strategy-hint { margin: 0 0 8px; opacity: .72; font-size: 11px; }
-.gdh-strategy-editor fieldset { min-width: 0; margin: 0 0 10px; padding: 10px; border: 1px solid rgba(139,147,161,.25); border-radius: 6px; }
-.gdh-strategy-toggle { display: flex; align-items: center; gap: 7px; font-weight: 600; margin-bottom: 5px; cursor: pointer; }
-.gdh-strategy-toggle input { accent-color: #f5b83d; width: 14px; height: 14px; margin: 0; }
-.gdh-strategy-number { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.gdh-strategy-editor input[type="search"], .gdh-strategy-editor input[type="number"], .gdh-strategy-editor select, .gdh-strategy-editor textarea { font: inherit; color: inherit; background: var(--bg-dialog, #101216); border: 1px solid rgba(139,147,161,.35); border-radius: 5px; padding: 5px 7px; }
-.gdh-strategy-editor input[type="number"] { width: 108px; min-width: 0; }
-.gdh-strategy-editor select, .gdh-strategy-editor textarea { display: block; width: 100%; margin-bottom: 7px; }
-.gdh-strategy-editor textarea { resize: vertical; min-height: 65px; line-height: 1.6; }
-.gdh-strategy-actions { display: flex; gap: 8px; }
-.gdh-strategy-actions :is(.gdh-strategy-save, .gdh-global-save) { color: #17191e; background: #f5b83d; border-color: #f5b83d; font-weight: 600; }
-.gdh-strategy-actions button:disabled { opacity: .5; cursor: not-allowed; }
-.gdh-strategy-status { min-height: 20px; margin-top: 7px; color: #58d7ae; overflow-wrap: anywhere; }
-.gdh-strategy-status.is-error { color: #ff8787; }
-.gdh-strategy-editor :focus-visible, .gdh-manager-tabs :focus-visible { outline: 2px solid #f5b83d; outline-offset: 2px; }
-
-/* Individually saved strategy groups. */
-.gdh-strategy-groups { display: grid; gap: 5px; max-height: 154px; overflow: auto; margin: 9px 0 12px; }
-.gdh-strategy-group { display: flex; align-items: center; gap: 8px; border: 1px solid rgba(139,147,161,.25); border-radius: 5px; padding: 5px 7px; }
-.gdh-strategy-group.is-selected { border-color: #a67c20; background: rgba(245,184,61,.08); }
-.gdh-strategy-group > button { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 3px; }
-.gdh-strategy-group > label { display: flex; align-items: center; gap: 4px; flex-shrink: 0; font-size: 11px; cursor: pointer; }
-.gdh-strategy-group input { width: 14px; height: 14px; margin: 0; accent-color: #f5b83d; }
-.gdh-strategy-editor input[type="text"] { min-width: 0; width: 70%; font: inherit; color: inherit; background: var(--bg-dialog, #101216); border: 1px solid rgba(139,147,161,.35); border-radius: 5px; padding: 5px 7px; }
-.gdh-strategy-form[hidden] { display: none !important; }
-
-.gdh-strategy-editor input[type="search"] { width: 100%; min-width: 0; margin-bottom: 7px; }
-.gdh-strategy-min-buyers[hidden] { display: none !important; }
-.gdh-strategy-number > select { width: 58%; min-width: 0; margin-bottom: 0; }
-.gdh-strategy-actions .gdh-strategy-language { width: auto; margin: 0 0 0 auto; }
-
-/* Independent global buy conditions; shares the existing strategy editor. */
-.gdh-strategy-global { border: 1px solid rgba(139,147,161,.3); border-radius: 6px; margin: 10px 0; }
-.gdh-strategy-global > summary { cursor: pointer; padding: 8px 10px; font-weight: 600; }
-.gdh-global-state { float: right; font-size: 11px; font-weight: 400; opacity: .8; }
-.gdh-global-form { padding: 0 10px 10px; }
-.gdh-global-form .gdh-strategy-number { align-items: start; }
-.gdh-global-form .gdh-strategy-number > input { flex-shrink: 0; }
-.gdh-global-form .gdh-strategy-actions { flex-wrap: wrap; }
-.gdh-global-sources { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
-.gdh-global-sources .gdh-strategy-toggle { margin: 0; font-weight: 400; }
-.gdh-strategy-global-status { min-height: 20px; margin-top: 7px; color: #58d7ae; overflow-wrap: anywhere; }
-.gdh-strategy-global-status.is-error { color: #ff8787; }
+.gdh-manager-tabs :focus-visible { outline: 2px solid #f5b83d; outline-offset: 2px; }
 
 /* Wallet-follow shortcuts are siblings, not replacements for GMGN's heart. */
 .gdh-wallet-follow-settings { position: static; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 18px; width: 18px; height: 18px; padding: 0; margin: 0 2px; border: 0; border-radius: 3px; background: transparent; color: var(--text-200, #9199a7); font: 16px/1 system-ui; cursor: pointer; }
@@ -3399,39 +3371,3 @@ html[data-theme="light"] .gdh-fomofeed-details { background: #fff; color: #242b3
 .gdh-priority-signal-people { display:flex; flex-wrap:wrap; gap:4px 7px; padding-top:6px; border-top:1px solid rgba(128,150,163,.2); }
 .gdh-priority-signal-person { font:400 10px/1.5 system-ui,sans-serif; overflow-wrap:anywhere; max-width:100%; color:var(--text-200,#b4beca); }
 .gdh-priority-signal-person + .gdh-priority-signal-person::before { content:'·'; margin-right:7px; opacity:.5; }
-.gdh-strategy-editor { container-type:inline-size; padding:14px; background:var(--bg-dialog,#16181d); }
-.gdh-strategy-heading { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 12px; margin-bottom:10px; }
-.gdh-strategy-heading h3 { margin:0; font-size:16px; letter-spacing:-.02em; font-weight:650; }
-.gdh-strategy-safety { font-size:10px; color:var(--text-300,#9aa4b3); }
-.gdh-strategy-overview { padding:8px 10px; border-left:3px solid #aa8350; background:rgba(193,151,82,.08); color:var(--text-100,#e0d6c5); margin-bottom:12px; font-size:12px; }
-.gdh-strategy-overview[data-state=running] { border-color:#58cbb0; color:#7ed8c0; background:rgba(88,203,176,.07); }
-.gdh-strategy-editor button { min-height:30px; font:500 11px/1.35 system-ui,sans-serif; border:1px solid rgba(139,147,161,.3); border-radius:5px; padding:5px 9px; color:inherit; background:transparent; cursor:pointer; transition:background .12s,border-color .12s; }
-.gdh-strategy-editor button:hover:not(:disabled) { background:rgba(139,147,161,.1); border-color:#80909f; }
-.gdh-strategy-editor .gdh-strategy-actions .gdh-strategy-save:hover { background:#ffd17a; }
-.gdh-strategy-global { margin:12px 0 16px; border-color:rgba(139,147,161,.2); border-radius:5px; background:rgba(139,147,161,.03); }
-.gdh-strategy-global > summary { padding:9px 10px; }
-.gdh-global-form { padding-top:8px; }
-.gdh-strategy-workspace { display:grid; gap:14px; min-width:0; }
-.gdh-strategy-sidebar, .gdh-strategy-form { min-width:0; }
-.gdh-strategy-list-heading { display:flex; align-items:center; justify-content:space-between; color:var(--text-300,#9aa4b3); font-size:10px; padding:0 4px 6px; }
-.gdh-strategy-groups { margin:0; gap:3px; max-height:200px; }
-.gdh-strategy-group { border:0; border-left:2px solid transparent; border-radius:0; padding:5px 7px; min-width:0; }
-.gdh-strategy-group.is-selected { border-left-color:#e4b453; background:rgba(228,180,83,.08); }
-.gdh-strategy-group > button { border:0; border-radius:0; min-height:40px; padding:3px 0; font-size:12px; }
-.gdh-strategy-rule-summary { display:block; margin-top:3px; overflow:hidden; text-overflow:ellipsis; font-size:10px; line-height:1.4; font-weight:400; opacity:.7; }
-.gdh-strategy-group > label { font-size:10px; gap:5px; color:var(--text-300,#9aa4b3); }
-.gdh-strategy-group[data-state=running] > label { color:#7ed8c0; }
-.gdh-strategy-run-state { display:flex; gap:8px; align-items:start; font-size:11px; color:var(--text-300,#aab3c0); line-height:1.5; margin-bottom:13px; }
-.gdh-strategy-run-state > strong { color:#deb676; font-size:10px; white-space:nowrap; padding:1px 5px; background:rgba(193,151,82,.1); }
-.gdh-strategy-run-state[data-state=running] > strong { color:#7ed8c0; background:rgba(88,203,176,.08); }
-.gdh-strategy-editor .gdh-strategy-condition { border:0; border-top:1px solid rgba(139,147,161,.23); border-radius:0; padding:13px 0 4px; margin-bottom:8px; }
-.gdh-strategy-condition.is-enabled > .gdh-strategy-toggle { color:var(--text-100,#eff3f8); }
-.gdh-strategy-condition:not(.is-enabled) > .gdh-strategy-toggle { color:var(--text-300,#9aa4b3); }
-.gdh-strategy-editor .gdh-strategy-number { gap:12px; font-size:11px; margin-bottom:10px; }
-.gdh-strategy-editor .gdh-strategy-number > :is(input,select) { flex-shrink:0; min-height:30px; }
-.gdh-strategy-editor textarea { font:11px/1.65 ui-monospace,Consolas,monospace; min-height:76px; }
-.gdh-strategy-editor > .gdh-strategy-hint { margin:14px 0 0; padding-top:10px; border-top:1px solid rgba(139,147,161,.18); }
-.gdh-strategy-savebar { position:sticky; bottom:-14px; flex-wrap:wrap; padding:10px 0; background:var(--bg-dialog,#16181d); border-top:1px solid rgba(139,147,161,.22); z-index:1; }
-.gdh-strategy-delete { margin-left:auto; color:#d69494!important; }
-@container (min-width:620px) { .gdh-strategy-workspace { grid-template-columns:190px minmax(0,1fr); gap:20px; } .gdh-strategy-groups { max-height:480px; } .gdh-strategy-group { flex-wrap:wrap; } .gdh-strategy-group > label { margin-left:auto; } }
-@media (prefers-reduced-motion:reduce) { .gdh-strategy-editor button { transition:none; } }

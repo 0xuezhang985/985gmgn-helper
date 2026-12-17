@@ -64,10 +64,11 @@
         prune(now);
         const requestedWindow = Number(options.windowMs);
         const windowMs = Number.isInteger(requestedWindow) && requestedWindow >= 1000 && requestedWindow <= DAY ? requestedWindow : 300_000;
-        const relevant = [...events.values()].filter(e => e.ts >= now - windowMs && e.ts <= now
-          && (!options.after || e.ts > options.after) && (!options.chain || options.chain === e.chain));
-        const groups = new Map();
-        for (const e of relevant) {
+        const groups = new Map(), chains = new Set();
+        for (const e of events.values()) {
+          if (e.ts < now - windowMs || e.ts > now || (options.after && e.ts <= options.after)) continue;
+          if (e.side === 'buy') chains.add(e.chain);
+          if (options.chain && options.chain !== e.chain) continue;
           const key = `${e.chain}|${e.token}`;
           if (!groups.has(key)) groups.set(key, []);
           groups.get(key).push(e);
@@ -146,7 +147,7 @@
         const filtered = rows.filter(r => r.buyerCount >= minBuyers && r.buyUsd >= minUsd);
         const sort = ['buyerCount', 'buyUsd', 'lastTs'].includes(options.sort) ? options.sort : 'buyerCount';
         filtered.sort((a, b) => b[sort] - a[sort] || b.buyUsd - a.buyUsd || b.lastTs - a.lastTs || a.key.localeCompare(b.key));
-        return { rows: filtered, events: events.size, capped, windowMs };
+        return { rows: filtered, events: events.size, capped, windowMs, chains };
       },
     };
   }
@@ -334,7 +335,8 @@
   }
   let req, deps, root, rootHost, button, body, list, status, controls, context;
   let active = false, started = soundConfig.enabled, mountingError = '', sourceFlags = { fomo: true, pump: true };
-  let dataArrays = new WeakSet(), nextScan = 0, lastPaint = 0, revision = 0, paintedRevision = -1;
+  const nativeRows = new WeakMap();
+  let nextScan = 0, lastPaint = 0, revision = 0, paintedRevision = -1;
   const expanded = new Set();
   let pointerBusy = false, lastListHtml = '';
   let filters = { windowMs: 300_000, minBuyers: 2, minUsd: 0, sort: 'buyerCount', chain: '' };
@@ -438,7 +440,9 @@
       const volume = Number(box.querySelector('[data-alert="volume"]').value), level = Number(btn.dataset.alertTest);
       if (await sound.unlock()) {
         if (!wasReady && soundConfig.enabled) resetAlerts(); sound.stop();
-        const played = sound.play(level, { volume, sound: box.querySelector(`[data-alert-sound="${level - 1}"]`).value });
+        let played = false;
+        try { played = sound.play(level, { volume, sound: box.querySelector(`[data-alert-sound="${level - 1}"]`).value }); }
+        catch { sound.stop(); message.textContent = alertText('Audio test failed. Check output device.', '试听失败，请检查声音输出设备。'); return; }
         message.textContent = played ? alertText('Test played; no settings changed.', '已播放试听，未修改设置。') : alertText('Volume is 0%; increase it to test.', '当前音量为 0%，请调高后试听。');
       }
       else message.textContent = alertText('Audio blocked by browser.', '声音被浏览器阻止。');
@@ -469,7 +473,16 @@
         const options = { volume: soundConfig.volume, sound: soundConfig.levels[hit.level - 1].sound };
         if (!sound.canPlay(hit.level, options)) return;
         localStorage.setItem(ALERT_LEDGER_KEY, JSON.stringify({ ...ledger, [hit.key]: hit.level }));
-        if (!sound.play(hit.level, options)) return;
+        // The lock is still held. Roll back only this attempted level if the
+        // device fails, so an undelivered alert is not muted permanently.
+        let played = false;
+        try { played = sound.play(hit.level, options); } catch { sound.stop(); }
+        if (!played) {
+          localStorage.setItem(ALERT_LEDGER_KEY, JSON.stringify(ledger));
+          alertLedgerError = alertText('Audio failed; click Enable audio to retry', '播放失败，请点击启用声音重试');
+          updateAlertStatus();
+          return;
+        }
         alerts.remember(hit);
         try { localStorage.setItem('gdhBuyAggregateLastSoundV1', JSON.stringify({ at: now, level: hit.level })); } catch { /* per-token ledger is already durable */ }
         lastAlert = hit; updateAlertStatus();
@@ -632,12 +645,12 @@
     anchor.before(button);
   }
   function nativeEvent(hit) {
-    return { source: 'gmgn', chain: hit.chain, type: hit.side, wallet: hit.maker || hit.maker_info?.address,
+    return { source: 'gmgn', chain: hit.chain, type: hit.side, wallet: hit.maker || hit.maker_info_address || hit.maker_info?.address,
       // Verified against GMGN's Tracker filter mapping: sell {0: sell_part, 1: sell_all}.
       // BSC processed events are provisional, just as in GMGN's own filter.
       closed: hit.side === 'sell' && !(hit.chain === 'bsc' && hit.commitment === 'processed')
         && [0, 1].includes(hit.is_open_or_close) ? hit.is_open_or_close === 1 : null,
-      addr: hit.base_address || hit.base_token?.address,
+      addr: hit.base_address || hit.base_token?.address || hit.token_address,
       name: hit.maker_info?.twitter_name || hit.twitter_name || hit.maker_info?.twitter_username || hit.twitter_username || hit.maker_info?.name || hit.nick_name,
       avatar: hit.avatar || hit.maker_info?.avatar,
       symbol: hit.base_symbol || hit.base_token?.symbol, img: hit.base_logo || hit.base_token?.logo,
@@ -646,22 +659,38 @@
       usd: positive(hit.amount_usd) || positive(hit.cost_usd),
       mc: positive(hit.price_usd) * positive(hit.base_total_supply || hit.base_token?.total_supply) };
   }
+  const nativeFields = Object.keys(nativeEvent({}));
   function collectNative() {
-    const node = document.querySelector('[data-sentry-component="TrackingBody"]');
-    let start = currentFiber(node); if (!start) return false;
-    const stack = [{ f: start, depth: 0 }], seen = new Set(); let visited = 0;
-    while (stack.length && visited++ < 500) {
-      const { f, depth } = stack.pop(); if (!f || seen.has(f) || depth > 25) continue; seen.add(f);
-      const data = f.memoizedProps?.data;
-      if (Array.isArray(data) && data.length && data[0]?.base_address && data[0]?.maker) {
-        if (!dataArrays.has(data)) { dataArrays.add(data); engine.ingest(data.slice(0, 2500).map(nativeEvent)); revision++; }
-        // The virtual list already contains the complete loaded data; avoid visiting every rendered row.
-        continue;
+    const seen = new Set(), changed = [];
+    // A list and even its row objects can be reused while GMGN fills in USD or exit status.
+    // Compare projected scalars; only normalize changed rows and never import our own feed cards.
+    for (const node of document.querySelectorAll('[data-sentry-component="TrackingBody"]')) {
+      const start = currentFiber(node); if (!start) continue;
+      const stack = [{ f: start, depth: 0 }];
+      while (stack.length && seen.size < 500) {
+        const { f, depth } = stack.pop(); if (!f || seen.has(f) || depth > 25) continue; seen.add(f);
+        if (f !== start && f.sibling) stack.push({ f: f.sibling, depth });
+        const data = f.memoizedProps?.data;
+        let list = false;
+        if (Array.isArray(data)) {
+          for (let i = 0; i < Math.min(data.length, 2500); i++) {
+            const hit = data[i];
+            if (hit?.__gdhFeed || (hit?.side !== 'buy' && hit?.side !== 'sell')) continue;
+            const next = nativeEvent(hit);
+            if (!next.wallet || !next.addr || !next.ts || !next.chain) continue;
+            list = true;
+            const old = nativeRows.get(hit);
+            if (old && nativeFields.every(field => old[field] === next[field])) continue;
+            nativeRows.set(hit, next);
+            changed.push(next);
+            if (changed.length === 2500) { engine.ingest(changed); changed.length = 0; revision++; }
+          }
+        }
+        if (!list && f.child) stack.push({ f: f.child, depth: depth + 1 });
       }
-      if (f !== start && f.sibling) stack.push({ f: f.sibling, depth });
-      if (f.child) stack.push({ f: f.child, depth: depth + 1 });
     }
-    return true;
+    if (changed.length) { engine.ingest(changed); revision++; }
+    return seen.size > 0;
   }
   function paint(force = false) {
     if (!active || pointerBusy || !body?.isConnected || !force && Date.now() - lastPaint < 1000) return;
@@ -671,7 +700,7 @@
     const statusText = `${result.rows.length} 个代币 · ${tracking ? '追踪已连接' : '追踪面板未打开，保留已接收数据'}${result.capped ? ' · 已达缓存上限' : ''}`;
     if (status.textContent !== statusText) status.textContent = statusText;
     const chainSelect = controls.querySelector('[data-filter="chain"]');
-    const chains = new Set(engine.snapshot({ ...filters, chain: '', minBuyers: 1, minUsd: 0 }).rows.map(r => r.chain));
+    const chains = result.chains;
     if (filters.chain) chains.add(filters.chain);
     for (const chain of [...chains].sort()) if (![...chainSelect.options].some(o => o.value === chain)) chainSelect.add(new Option(chain.toUpperCase(), chain));
     chainSelect.value = filters.chain;

@@ -283,6 +283,20 @@ try {
   await page.evaluate(() => { Storage.prototype.setItem = originalStorageSet; }); await page.locator('[data-alert-unlock]').click();
   await step({ addr: E, usd: 20000 }); assert.equal(await page.evaluate(() => tones.length), 12);
   pass('提醒记录写入失败不先播放，明确暂停；恢复后可重试未送达提醒，试听不占次数');
+  const F = '0x' + 'f'.repeat(40);
+  await page.evaluate(() => {
+    window.realOscillator = AudioContext.prototype.createOscillator;
+    AudioContext.prototype.createOscillator = () => { throw new Error('device unavailable'); };
+  });
+  await step({ addr: F, usd: 20000 });
+  const delivered = await page.evaluate(key => JSON.parse(localStorage.getItem('gdhBuyAggregateAlertedLevelsV1'))[key], 'bsc|' + F);
+  assert.equal(delivered, undefined, 'an audio failure must not permanently consume a delivery');
+  assert.match(await page.locator('[data-alert-status]').innerText(), /播放/);
+  await page.evaluate(() => { AudioContext.prototype.createOscillator = realOscillator; });
+  await page.locator('[data-alert-unlock]').click();
+  await step({ addr: F, usd: 20000 }); assert.equal(await page.evaluate(() => tones.length), 18);
+  await step({ addr: F, usd: 20000 }); assert.equal(await page.evaluate(() => tones.length), 18);
+  pass('音频设备失败不占次数，解锁后下一笔可提醒且不会重复');
   assert.deepEqual(errors, []); pass('生产 UI 无未捕获异常');
 } finally { await browser.close(); }
 console.log(`Verified ${n} aggregate sound alert checks.`);

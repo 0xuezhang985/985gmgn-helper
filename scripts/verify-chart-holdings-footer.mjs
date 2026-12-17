@@ -181,7 +181,7 @@ try {
   const defs=popup.slice(popup.indexOf('const DEFAULTS ='),popup.indexOf('const devListInput ='));
   const cbStart=popup.indexOf('chrome.storage.onChanged.addListener((changes, areaName) => {');
   const changeListener=popup.slice(cbStart,popup.indexOf('\n});',cbStart)+4);
-  await pop.addScriptTag({content:`window.changeListeners=[];const chrome={storage:{onChanged:{addListener:f=>changeListeners.push(f)}}};${defs};for(const [key,input] of Object.entries(featureInputs))input.checked=DEFAULTS[key]!==false;${changeListener}`});
+  await pop.addScriptTag({content:`const settingEdits=new Map();window.changeListeners=[];const chrome={storage:{onChanged:{addListener:f=>changeListeners.push(f)}}};${defs};for(const [key,input] of Object.entries(featureInputs))input.checked=DEFAULTS[key]!==false;${changeListener}`});
   check(await pop.locator('#enable-chart-tracked-holdings').isChecked()&&!await pop.locator('#enable-fomo-trending-footer').isChecked(),'settings preserve existing holdings-on and new footer-off defaults');
   await pop.evaluate(()=>changeListeners[0]({enableChartTrackedHoldings:{newValue:false},enableFomoTrendingFooter:{newValue:true}},'local'));
   check(!await pop.locator('#enable-chart-tracked-holdings').isChecked()&&await pop.locator('#enable-fomo-trending-footer').isChecked(),'already-open settings reflects close/changes from another page');

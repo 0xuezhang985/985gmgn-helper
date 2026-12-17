@@ -22,7 +22,7 @@ try {
   document.getElementById('holder-detail').addEventListener('click',()=>nativeClicks++);
  },{A,B,T,Sol});
  const bridge=read('page-bridge.js');await p.addScriptTag({content:take('page-bridge.js','setAttribute')+'\n'+bridge.slice(bridge.indexOf('  const FOLLOW_WALLET_SELECTOR'),bridge.indexOf('  function scanCards()'))});
- await p.addScriptTag({content:['SOL_ADDR_RE','EVM_ADDR_RE'].map(n=>read('content.js').match(new RegExp('  const '+n+' = .*;'))[0]).join('\n')+'\n'+['normalizeWalletAddress','normalizeSpecialColor','walletAddressFromHref','isSpecialWallet','persistSpecialWallets','closeColorPalette','openWalletFollowSettings','scanWalletFollowSettings'].map(n=>take('content.js',n)).join('\n')});
+ await p.addScriptTag({content:['SOL_ADDR_RE','EVM_ADDR_RE'].map(n=>read('content.js').match(new RegExp('  const '+n+' = .*;'))[0]).join('\n')+'\n'+['normalizeWalletAddress','normalizeSpecialColor','walletAddressFromHref','isSpecialWallet','syncFeedStar','persistSpecialWallets','closeColorPalette','openWalletFollowSettings','scanWalletFollowSettings'].map(n=>take('content.js',n)).join('\n')});
  await p.evaluate(()=>{scanWalletFollowControls();scanWalletFollowSettings();});
  assert.equal(await p.locator('.gdh-wallet-follow-settings').count(),4);
  assert.equal(await p.locator('#invalid').getAttribute('data-gdh-follow-address'),null);

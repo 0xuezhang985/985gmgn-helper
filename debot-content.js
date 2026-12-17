@@ -75,6 +75,7 @@
     muted: new Set(), prefs: {}, watch: new Set(), filters: {},
     tokenFilters: new Set(PUMP_DEFAULT_TOKEN_FILTERS), onlyMine: true, globalTradeMinUsd: 10,
   };
+  const feedRequest = { fomo: 0, pump: 0 };
   let feedLastFomoAt = 0;
   let feedLastPumpAt = 0;
   let feedRenderRaf = 0;
@@ -151,7 +152,7 @@
   }
 
   function normalizeAddress(value) {
-    const text = safeText(value, 96);
+    const text = safeText(value, 180);
     return /^0x[a-fA-F0-9]+$/.test(text) ? text.toLowerCase() : text;
   }
 
@@ -568,8 +569,10 @@
 
   function eventIdentity(event) {
     const tx = safeText(event?.tx, 180);
-    if (tx) return `tx:${tx.startsWith('0x') ? tx.toLowerCase() : tx}`;
-    return `event:${event?.source || 'fomo'}:${normalizeAddress(event?.addr)}:${event?.type || ''}`
+    if (tx) return `tx:${normalizeAddress(tx)}:${safeText(event?.chain, 24).toLowerCase()}`
+      + `:${normalizeAddress(event?.addr)}:${safeText(event?.type, 16).toLowerCase()}`
+      + `:${normalizeAddress(event?.pumpWallet || event?.handle)}`;
+    return `event:${event?.source || 'fomo'}:${safeText(event?.chain, 24).toLowerCase()}:${normalizeAddress(event?.addr)}:${event?.type || ''}`
       + `:${normalizeAddress(event?.pumpWallet || event?.handle)}:${Math.round(Number(event?.ts) / 1000)}`
       + `:${Math.round(Number(event?.usd) * 100)}`;
   }
@@ -595,7 +598,17 @@
     const side = safeText(event?.type, 16).toLowerCase();
     if (side !== 'buy' && side !== 'sell') return false;
     const tx = safeText(event?.tx, 180);
-    if (tx && row.tx) return normalizeAddress(tx) === normalizeAddress(row.tx);
+    if (tx && row.tx) {
+      if (normalizeAddress(tx) !== normalizeAddress(row.tx)) return false;
+      const addr = normalizeAddress(event?.addr);
+      const chain = safeText(event?.chain, 24).toLowerCase();
+      const wallet = normalizeAddress(event?.pumpWallet);
+      if (addr && row.addr && addr !== row.addr) return false;
+      if (chain && row.chain && chain !== row.chain) return false;
+      if (row.side && side !== row.side) return false;
+      if (wallet && row.maker && wallet !== row.maker) return false;
+      return true;
+    }
     // 无钱包身份的 FOMO 不按近额成交猜测去重，避免热门币高频买入被吞。
     if (event.source !== 'pump') return false;
     if (!event.addr || normalizeAddress(event.addr) !== row.addr || side !== row.side) return false;
@@ -660,7 +673,7 @@
     const profile = profileMeta(event);
     const card = document.createElement('a');
     card.className = `gdh-debot-feed__row ${tag.cls}${event.source === 'pump' ? ' is-pump' : ''}`;
-    card.dataset.gdhDebotFomoKey = safeText(event.key, 220);
+    card.dataset.gdhDebotFomoKey = safeText(event.key, 420);
     card.href = debotTokenHref(event.chain, event.addr);
     globalThis.GdhBuyStrategies?.tagFeed(card, event);
     bindDebotNavigation(card);
@@ -742,7 +755,8 @@
 
   function feedCard(event) {
     let card = feedCards.get(event.key);
-    if (!card) {
+    if (!card || GdhMonitorFeedFilters.cardChanged(card, event)) {
+      card?.remove();
       card = buildFeedCard(event);
       feedCards.set(event.key, card);
       while (feedCards.size > 120) {
@@ -752,8 +766,10 @@
       }
     }
     globalThis.GdhBuyStrategies?.tagFeed(card, event);
+    card.gdhRenderedEvent = event;
     const time = card.querySelector('.gdh-debot-feed__time');
-    if (time) time.textContent = relativeTime(event.ts);
+    const next = relativeTime(event.ts);
+    if (time && time.textContent !== next) time.textContent = next;
     return card;
   }
 
@@ -953,7 +969,7 @@
     layoutMeta = layoutMeta || {};
     const mode = layoutMeta.mode === 'list' ? 'list' : 'card';
     let card = sidebarFeedCards.get(event.key);
-    if (card && card.dataset.gdhDebotMode !== mode) {
+    if (card && (card.dataset.gdhDebotMode !== mode || GdhMonitorFeedFilters.cardChanged(card, event))) {
       card.remove();
       sidebarFeedCards.delete(event.key);
       card = null;
@@ -963,7 +979,7 @@
       const profile = profileMeta(event);
       card = document.createElement('a');
       card.className = `gdh-debot-sidefeed__row is-${mode} ${tag.cls}${event.source === 'pump' ? ' is-pump' : ''}`;
-      card.dataset.gdhDebotFomoKey = safeText(event.key, 220);
+      card.dataset.gdhDebotFomoKey = safeText(event.key, 420);
       card.dataset.gdhDebotMode = mode;
       card.href = debotTokenHref(event.chain, event.addr);
       globalThis.GdhBuyStrategies?.tagFeed(card, event);
@@ -1069,8 +1085,10 @@
       }
     }
     globalThis.GdhBuyStrategies?.tagFeed(card, event);
+    card.gdhRenderedEvent = event;
     const time = card.querySelector('.gdh-debot-sidefeed__time');
-    if (time) time.textContent = relativeTime(event.ts);
+    const next = relativeTime(event.ts);
+    if (time && time.textContent !== next) time.textContent = next;
     return card;
   }
 
@@ -1408,7 +1426,15 @@
     const side = safeText(row.dataset.gdhDebotTrackSide, 12)
       || safeText((row.innerText.match(/建仓|加仓|减仓|清仓|买入|卖出|转入|转出/) || [])[0], 12);
     const tx = safeText(row.dataset.gdhDebotTrackTx, 180);
-    return tx ? `${address}|tx:${tx}` : `${address}|${token}|${side}|${Math.round(ts / 1000)}`;
+    if (tx) {
+      const base = `${address}|tx:${tx}`;
+      const chain = safeText(row.dataset.gdhDebotTrackChain, 24).toLowerCase();
+      const addr = safeText(row.dataset.gdhDebotTrackToken, 96);
+      const asset = /^0x/i.test(addr) ? addr.toLowerCase() : addr;
+      const direction = safeText(row.dataset.gdhDebotTrackSide, 12).toLowerCase();
+      return asset && direction ? `${base}|leg:${chain}:${asset}:${direction}` : base;
+    }
+    return `${address}|${token}|${side}|${Math.round(ts / 1000)}`;
   }
 
   function cloneNativeSidebarRow(row) {
@@ -1636,9 +1662,11 @@
     if (!isTrackShellPage() || settings.enableFomoFeed === false) return;
     if (!force && Date.now() - feedLastFomoAt < FEED_POLL_MS) return;
     feedLastFomoAt = Date.now();
+    const request = ++feedRequest.fomo;
     const response = await runtimeMessage({ type: 'fomo-feed' });
-    if (!response?.ok) return;
-    fomoEvents = Array.isArray(response.events) ? response.events : [];
+    if (request !== feedRequest.fomo) return;
+    if (!response?.ok && !['not-connected', 'session-changed'].includes(response?.reason)) return;
+    fomoEvents = GdhMonitorFeedFilters.prepareCards(response.ok ? response.events : [], eventIdentity);
     scheduleFeedLayout();
   }
 
@@ -1646,9 +1674,11 @@
     if (!isTrackShellPage() || settings.enablePumpFeed === false) return;
     if (!force && Date.now() - feedLastPumpAt < FEED_POLL_MS) return;
     feedLastPumpAt = Date.now();
+    const request = ++feedRequest.pump;
     const response = await runtimeMessage({ type: 'pump-feed' });
-    if (!response?.ok) return;
-    pumpEvents = Array.isArray(response.events) ? response.events : [];
+    if (request !== feedRequest.pump) return;
+    if (!response?.ok && !['not-connected', 'session-changed'].includes(response?.reason)) return;
+    pumpEvents = GdhMonitorFeedFilters.prepareCards(response.ok ? response.events : [], eventIdentity);
     pumpDefaultWallets = new Set((Array.isArray(response.defaultWallets) ? response.defaultWallets : []).map(String));
     scheduleFeedLayout();
   }
@@ -3018,8 +3048,23 @@
       if (!Object.keys(changes).length) return;
       for (const [key, change] of Object.entries(changes)) {
         if (key === 'monitor985ChannelPrefsV1') monitor985ChannelPrefs = change.newValue || null;
-        else if (key === 'monitorFomoConfig') loadMonitorFomo(change.newValue);
-        else if (key === 'monitorPumpConfig') loadMonitorPump(change.newValue);
+        else if (key === 'monitorFomoConfig') {
+          if (!change.newValue?.connected || change.oldValue?.wallet !== change.newValue.wallet) {
+            feedRequest.fomo++;
+            feedLastFomoAt = 0;
+            fomoEvents = [];
+          }
+          loadMonitorFomo(change.newValue);
+        }
+        else if (key === 'monitorPumpConfig') {
+          if (!change.newValue?.connected || change.oldValue?.wallet !== change.newValue.wallet) {
+            feedRequest.pump++;
+            feedLastPumpAt = 0;
+            pumpEvents = [];
+            pumpDefaultWallets = new Set();
+          }
+          loadMonitorPump(change.newValue);
+        }
         else if (key === 'fomoToken') panelLoadedKey = '';
         else settings[key] = change.newValue;
       }

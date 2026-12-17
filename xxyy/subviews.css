@@ -1,0 +1,22 @@
+/* Scoped layout outlet. Match source chrome height while leaving GMGN in charge of scrolling below it. */
+@scope (html.dark[data-gdh-xxyy-dashboard=xxyy] [data-gdh-xx-dashboard]) {
+ [data-gdh-xx-part=subview]{box-sizing:border-box;flex:0 0 var(--xx-sub-h);height:var(--xx-sub-h);min-height:0;width:100%;overflow:auto hidden;scrollbar-width:none;background:var(--xx-surface);color:var(--xx-ink);font:12px/16px var(--xx-font);}
+ [data-gdh-xx-subpage] [data-gdh-xx-role=body]{display:flow-root;width:100%;height:100%;}
+ [data-gdh-xx-subpage] :is(button,input){font-family:inherit;}
+ [data-gdh-xx-subpage] button:not(:disabled){cursor:pointer;}
+ [data-gdh-xx-subpage] button:disabled,[data-gdh-xx-subpage] input:disabled{cursor:not-allowed;opacity:.64;}
+ [data-gdh-xx-subpage] button:focus-visible{outline:2px solid var(--xx-selected);outline-offset:-2px;}
+ [data-gdh-xx-subpage] :is(ul,dl,dd,h3){margin:0;list-style:none;}
+ [data-gdh-xx-subpage=holders] [data-gdh-xx-role=bar]{width:fit-content;}
+ [data-gdh-xx-subpage=orders] [data-gdh-xx-role=body]{padding:12px 12px 0;}
+ [data-gdh-xx-subpage=holds] [data-gdh-xx-role=body]{padding:12px 12px 0;}
+ [data-gdh-xx-subpage=monitors] [data-gdh-xx-role=body]{padding:8px 12px 0;}
+ [data-gdh-xx-subpage=monitors] [data-gdh-xx-role=groups]{min-height:22px;}
+ [data-gdh-xx-subpage=scanning] [data-gdh-xx-role=stats]{margin-top:12px;}
+ [data-gdh-xx-subpage=holds] [data-gdh-xx-role=input]{min-width:40px;text-align:center;}
+ [data-gdh-xx-subpage=orders] [data-gdh-xx-role=action]{min-width:30px;margin-left:auto;}
+ [data-gdh-xx-native-extra],[data-gdh-xx-order-unmatched]{display:none!important;}
+ [data-gdh-xx-native-path]{margin-block-start:0!important;padding-block-start:0!important;}
+ [data-gdh-xx-part=order-state]{color:var(--xx-muted);font-size:12px;text-align:center;padding:20px;}
+}
+.pi-tabs:not([data-gdh-xx-dashboard]) > [data-gdh-xx-part=subview]{display:none!important;}

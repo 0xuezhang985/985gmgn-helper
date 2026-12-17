@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>better gmgn</title>
     <link rel="stylesheet" href="popup.css" />
+    <link rel="stylesheet" href="strategy-editor.css" />
   </head>
   <body>
     <main>
@@ -31,6 +32,23 @@
         <a class="gdh-howto-link" href="https://bettergmgn.com/#features" target="_blank" rel="noreferrer">完整功能说明 →</a>
       </details>
 
+      <section class="settings-section xxyy-settings" aria-label="XXYY 外观">
+        <div class="feature-list">
+          <label class="switch-row" for="enable-xxyy-style">
+            <span><strong>XXYY 外观 <em class="new-badge">NEW</em></strong><small>仅 GMGN 深色模式 · 默认关闭 · 保存后生效</small></span>
+            <input id="enable-xxyy-style" type="checkbox" aria-controls="xxyy-panels" />
+          </label>
+          <div id="xxyy-panels">
+            <div class="xxyy-options">
+              <label><input id="xxyy-chart" type="checkbox" />K 线</label>
+              <label><input id="xxyy-dashboard" type="checkbox" />图下数据</label>
+              <label><input id="xxyy-wallet" type="checkbox" />钱包监控</label>
+            </div>
+            <small>未勾选的板块保留原版。已装独立版请先停用，再刷新 GMGN。</small>
+          </div>
+        </div>
+      </section>
+
       <section class="settings-section">
         <div class="section-heading"><div><h2>Dev 与喊单</h2><small>战壕识别、收藏和喊单辅助</small></div></div>
         <div class="feature-list">
@@ -52,7 +70,7 @@
       <section class="settings-section">
         <div class="section-heading"><div><h2>追踪流与特别关注</h2><small>GMGN / DeBot 共用</small></div></div>
         <div class="feature-list">
-          <label class="switch-row"><span><strong>特别关注高亮</strong><small>钱包列表和追踪行悬停显示 ⭐，颜色与置顶跨站共用；NEW：GMGN 钱包心形旁可直接打开详细设置（含持有人详情）</small></span><input id="enable-special-wallet" type="checkbox" /></label>
+          <label class="switch-row"><span><strong>特别关注高亮</strong><small>点击人物旁的 ☆ 加入特别关注，颜色与置顶跨站共用。GMGN 钱包心形旁可打开详细设置（含持有人详情）。</small></span><input id="enable-special-wallet" type="checkbox" /></label>
           <details class="sub-settings compact">
             <summary><strong>重点提醒 · 持续置顶 <em class="new-badge">NEW</em></strong></summary>
             <small>开启特别关注高亮并选择钱包后，新推送以原生追踪卡片形式持续置顶；GMGN 跟随卡片 / 列表模式。点 × 关闭单条，「全部清除」关闭本站全部已保存提醒，不删除人物或策略，新提醒照常出现。点击代币不清除，仅本地保存，刷新可恢复。</small>
@@ -61,7 +79,7 @@
           <label class="switch-row"><span><strong>追踪人名防误触</strong><small>开启后点人物名字不再跳转钱包；币名仍正常跳币</small></span><input id="disable-tracker-person-navigation" type="checkbox" /></label>
           <details class="sub-settings compact" id="buy-strategy-settings">
             <summary><strong>买入策略 · 重点置顶 <em class="new-badge">NEW</em></strong></summary>
-            <small>策略按组独立保存，不随下方「保存全部设置」覆盖。新增组默认关闭；保存条件后，使用各组开关启停。</small>
+            <small>本页策略独立保存，不随「保存全部设置」覆盖。</small>
             <div id="buy-strategy-editor"></div>
           </details>
           <details class="sub-settings compact"><summary><strong>聚合监控 · 声音警报 <em class="new-badge">NEW</em></strong></summary><small>GMGN 底部「聚合监控」打开独立原生面板，支持拖拽、缩放和停靠；人数左侧显示买家头像，点击查看明细；汇总已接收的追踪 / FOMO / Pump 买入，按人数、USD 金额筛选排序；新增卖出额、净买入额（买入减卖出）和确认清仓人数，缺数据不伪造。面板内 Sound alerts / 声音警报可配置秒数、金额或去重买家数、三级强度、同币每档仅提醒一次（跨刷新记忆）、0–100% 音量和每档独立的 6 种提示音，支持中文切换与试听，默认关闭。关闭面板仍监听；刷新后需点击启用声音。仅本地已接收数据，不补抓历史，不执行交易。</small></details>

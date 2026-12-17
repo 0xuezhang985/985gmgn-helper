@@ -1,5 +1,9 @@
 # Website changelog
 
+## 2026-12-18 — v0.46.130
+
+- Updated the English and Chinese release summary and installer / ZIP fallback links for the optional XXYY appearance, strategy editor and tracking fixes.
+
 ## 2026.09.20.2 — English / 中文
 
 - Updated the introduction to cover the public release: aggregate monitoring, configurable priority strategies and sounds, similar-token panels, FOMO/marked holders, Genius/Flap badges and Brew.

@@ -15,10 +15,16 @@
     if (!['buy', 'sell'].includes(feed.type)) return false;
     const tx = address(String(feed.tx || '').trim());
     const nativeTx = address(String(row.transaction_hash || row.tx_hash || '').trim());
-    if (tx && nativeTx) return tx === nativeTx;
-    if (feed.source !== 'pump' || !feed.pumpWallet) return false;
     const token = row.base_address || row.base_token?.address || row.token_address;
     const maker = row.maker || row.maker_info_address || row.maker_info?.address;
+    if (tx && nativeTx) {
+      if (tx !== nativeTx || (row.side && feed.type !== row.side)) return false;
+      if (feed.chain && row.chain && feed.chain !== row.chain) return false;
+      if (feed.addr && token && address(feed.addr) !== address(token)) return false;
+      if (feed.pumpWallet && maker && address(feed.pumpWallet) !== address(maker)) return false;
+      return true;
+    }
+    if (feed.source !== 'pump' || !feed.pumpWallet) return false;
     const usd = Number(row.amount_usd) || Number(row.cost_usd) || 0;
     return address(feed.addr) === address(token) && address(feed.pumpWallet) === address(maker)
       && feed.type === row.side && (!feed.chain || !row.chain || feed.chain === row.chain)
@@ -52,13 +58,39 @@
     }
 
     function project(data) {
+      if (!feeds.length && !blocked.size) return data;
+      // Leave transient placeholders to the native list until the data is ready.
+      if (data.some(row => !row || typeof row !== 'object')) return data;
+      // A virtual list can prepend or replace rows without allocating a new array.
+      // Keep a scalar snapshot of just the inputs to filtering, dedupe and ordering.
       const cached = cache.get(data);
-      if (cached) return cached;
+      if (cached && cached.rows.length === data.length && cached.rows.every((old, i) => {
+        const row = data[i];
+        return old.row === row && old.token === (row.base_address || row.base_token?.address || row.token_address)
+          && old.chain === row.chain && old.side === row.side && old.ts === row.timestamp
+          && old.tx === (row.transaction_hash || row.tx_hash) && old.usd === row.amount_usd && old.cost === row.cost_usd
+          && old.maker === (row.maker || row.maker_info_address || row.maker_info?.address);
+      })) return cached.result;
       const native = blocked.size ? data.filter(row => {
         const token = address(row.base_address || row.base_token?.address || row.token_address);
         return !blocked.has(`|${token}`) && !blocked.has(`${row.chain || ''}|${token}`);
       }) : data;
-      const extra = feeds.filter(feed => !data.some(row => duplicate(feed, row)));
+      // One index per native snapshot, not one full native scan per feed item.
+      // Preserve all legs of a batched trade; a hash alone is not a match.
+      const byTx = new Map(), withoutTx = [];
+      if (feeds.length) for (const row of data) {
+        const tx = address(String(row.transaction_hash || row.tx_hash || '').trim());
+        if (!tx) { withoutTx.push(row); continue; }
+        if (!byTx.has(tx)) byTx.set(tx, []);
+        byTx.get(tx).push(row);
+      }
+      const extra = feeds.filter(feed => {
+        if (feed.type !== 'buy' && feed.type !== 'sell') return true;
+        const tx = address(String(feed.tx || '').trim());
+        if (tx && byTx.get(tx)?.some(row => duplicate(feed, row))) return false;
+        if (feed.source !== 'pump' || !feed.pumpWallet) return true;
+        return !(tx ? withoutTx : data).some(row => duplicate(feed, row));
+      });
       let result = native;
       if (extra.length) {
         result = [];
@@ -69,7 +101,11 @@
         }
         result.push(...extra.slice(index));
       } else if (native.length === data.length) result = data;
-      cache.set(data, result);
+      cache.set(data, { result, rows: data.map(row => ({
+        row, token: row.base_address || row.base_token?.address || row.token_address,
+        chain: row.chain, side: row.side, ts: row.timestamp, tx: row.transaction_hash || row.tx_hash,
+        usd: row.amount_usd, cost: row.cost_usd, maker: row.maker || row.maker_info_address || row.maker_info?.address,
+      })) });
       return result;
     }
 

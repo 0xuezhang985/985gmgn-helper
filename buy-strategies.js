@@ -289,8 +289,12 @@
       source: own ? get('Source') || 'pump' : 'tracking', handle: own ? get('Handle') : '', feedKey: own ? get('Key') : '' };
     try {
       const url = new URL(href, `https://${site}`), parts = url.pathname.split('/').filter(Boolean);
+      const segment = decodeURIComponent(parts[2] || '');
+      // DeBot preserves an optional invite code in the last path component.
+      const linked = site === 'debot.ai' ? segment.replace(/^[a-zA-Z0-9-]{1,64}_/, '') : segment;
       if (url.origin !== `https://${site}` || parts[site === 'gmgn.ai' ? 1 : 0] !== 'token'
-        || parts[site === 'gmgn.ai' ? 0 : 1] !== event.chain || address(parts[2]) !== address(event.token)) return null;
+        || parts[site === 'gmgn.ai' ? 0 : 1] !== event.chain || !address(linked)
+        || address(linked) !== address(event.token)) return null;
     } catch { return null; }
     return event;
   }
@@ -398,6 +402,16 @@
     return el;
   };
   const editorEnglish = {
+    '人物策略组': 'Groups', '批量编辑': 'Edit addresses', '规则说明': 'How alerts work',
+    '搜索备注或地址': 'Search name or address',
+    '移除': 'Remove', '查看条件': 'View rule', '买入人数': 'Buyer mode',
+    '无需指定人员，针对当前页面收到的新买入。': 'New buys received on this page, without a wallet list.',
+    '保存后打开组开关。': 'Save, then turn this group on.',
+    '保存后请启用本组。': 'This group is off. Save, then enable the group.',
+    '仅监听新买入。': 'New buys only.',
+    '未保存，仍按原条件运行。': 'Unsaved. Saved rules still apply.',
+    '0 表示忽略；金额和人数都填时须同时满足。': '0 ignores a threshold. If both are set, both must be met.',
+    '组内满足任一已启用条件即提醒。': 'Any enabled condition triggers the alert.',
     '策略追踪': 'Strategy tracking', '运行概览': 'Run status', '人物策略': 'Person strategies',
     '组开关': 'Group switch', '运行中': 'Running', '未启用': 'Not enabled', '未保存': 'Unsaved',
     '本组未启用，不会触发提醒。勾选下方条件后，还需保存并打开组开关。': 'This group is off and cannot alert. After choosing conditions, save and turn on its group switch.',
@@ -409,7 +423,7 @@
     '全局提醒': 'Global alerts', '启用全局提醒（保存后生效）': 'Enable global alerts (save to apply)',
     '无需指定人物；独立于下方人物策略，并非所有策略的公共过滤器。仅处理当前页面已收到的新买入，命中后按类型重点置顶，直到手动关闭。': 'No people selection. Independent of person strategies below, not a shared filter. Pins new buys received on this page as distinct signal cards until dismissed.',
     '单笔大额买入': 'Large single buy', '窗口聚合买入': 'Buys within a time window',
-    '累计买入大于（USD，0 忽略）': 'Total buys > (USD; 0 ignores)', '买入人数至少（0 忽略）': 'Minimum buyers (0 ignores)',
+    '累计 >（$）': 'Total > ($)', '人数 ≥': 'Buyers ≥',
     '单笔与窗口条件满足任一即可。窗口内金额与人数同时设置时，必须同时满足。': 'Single-buy OR window condition. If both window thresholds are set, BOTH must be met.',
     '链范围': 'Chain scope', '全部链': 'All chains', '数据来源': 'Sources', '用户追踪': 'Your tracking',
     '同链同币按钱包/FOMO 账号去重；仅在同笔交易明确关联时合并账号。未知 USD 不计金额。': 'Distinct wallets / FOMO accounts per chain and token. Accounts merge only with an unambiguous matching transaction. Unknown USD adds no amount.',
@@ -429,7 +443,7 @@
     '指定人物共同买入': 'Selected people buying together', '指定人物大额买入': 'Large buy by a selected person',
     '同链同币、窗口内按不同钱包计数；重复买入不凑人数，触发后重新累计。': 'Count distinct selected wallets buying the same token on the same chain within the window. Repeated buys count once. Each alert starts a new round.',
     '任一指定人物的单笔买入严格大于金额门槛。': 'A single buy by any selected person must exceed the USD threshold.',
-    '时间窗口（秒）': 'Time window (seconds)', '单笔金额门槛（USD）': 'Single-buy threshold (USD)',
+    '时间窗口（秒）': 'Time window (seconds)', '单笔 >（$）': 'Single > ($)',
     '共同买入模式 · NEW': 'Buyer mode · NEW', '共同买入模式': 'Buyer mode',
     '全部指定人物': 'All selected people', '至少 X 个指定人物': 'At least X selected people', '最少买入人数': 'Minimum distinct buyers',
     '输入地址或备注搜索；也可粘贴新钱包的完整地址': 'Search address or note, or paste a new full address',
@@ -479,10 +493,14 @@
     const ui = (tag, className, value) => { const el = node(tag, className); return value ? bind(el, value) : el; };
     editor.classList.add('gdh-strategy-editor');
     const heading = ui('div', 'gdh-strategy-heading');
-    heading.append(ui('h3', '', '策略追踪'), ui('span', 'gdh-strategy-safety', '仅页面新买入 · 不自动交易'));
     const overview = node('div', 'gdh-strategy-overview'); overview.setAttribute('role', 'status');
-    const intro = ui('p', 'gdh-strategy-hint', '最多 20 组，各组独立保存和开关。组内满足任一条件即重点置顶；只读取当前页面新买入，不自动交易。');
-    const toolbar = ui('div', 'gdh-strategy-actions');
+    const intro = ui('details', 'gdh-strategy-help');
+    intro.append(ui('summary', '', '规则说明'),
+      ui('p', '', '最多 20 组，各组独立保存和开关。组内满足任一条件即重点置顶；只读取当前页面新买入，不自动交易。'));
+    const toolbar = ui('div', 'gdh-strategy-scope');
+    const personTab = ui('button', '', '人物策略'), globalTab = ui('button', '', '全局提醒');
+    personTab.type = globalTab.type = 'button';
+    toolbar.append(personTab, globalTab);
     const languageSelect = node('select', 'gdh-strategy-language');
     languageSelect.setAttribute('aria-label', 'Language / 语言'); languageSelect.append(new Option('English', 'en'), new Option('中文', 'zh'));
     languageSelect.addEventListener('change', () => {
@@ -490,10 +508,10 @@
       const chosen = language;
       Promise.resolve().then(() => chrome.storage.local.set({ priorityStrategyLanguageV1: chosen })).catch(() => {});
     });
-    const add = ui('button', '', '+ 新增策略'); toolbar.append(add, languageSelect);
-    const globalPanel = ui('details', 'gdh-strategy-global');
-    const globalSummary = ui('summary', '', '全局提醒');
-    const globalState = node('span', 'gdh-global-state'); globalSummary.append(globalState);
+    const add = ui('button', 'gdh-strategy-add', '+ 新增策略');
+    heading.append(overview, languageSelect);
+    const globalPanel = ui('div', 'gdh-strategy-global');
+    const globalState = node('span', 'gdh-global-state'); globalTab.append(globalState);
     const globalForm = node('div', 'gdh-global-form'), gf = {};
     const globalCheck = (key, title, parent) => {
       const label = ui('label', 'gdh-strategy-toggle'), input = node('input'); input.type = 'checkbox';
@@ -504,15 +522,15 @@
       Object.assign(input, { type: 'number', min: String(min), max: String(max), step });
       input.dataset.global = key; bind(input, title, 'aria-label'); gf[key] = input; label.append(input); parent.append(label);
     };
-    globalForm.append(ui('p', 'gdh-strategy-hint', '无需指定人物；独立于下方人物策略，并非所有策略的公共过滤器。仅处理当前页面已收到的新买入，命中后按类型重点置顶，直到手动关闭。'));
+    globalForm.append(ui('p', 'gdh-strategy-hint', '无需指定人员，针对当前页面收到的新买入。'));
     globalCheck('enabled', '启用全局提醒（保存后生效）', globalForm);
     const globalSingle = node('fieldset'), globalWindow = node('fieldset'), globalScope = node('fieldset');
     globalCheck('singleEnabled', '单笔大额买入', globalSingle);
-    globalNumber('singleUsd', '单笔金额门槛（USD）', 0.01, 1e12, 'any', globalSingle);
+    globalNumber('singleUsd', '单笔 >（$）', 0.01, 1e12, 'any', globalSingle);
     globalCheck('windowEnabled', '窗口聚合买入', globalWindow);
     globalNumber('windowSeconds', '时间窗口（秒）', 1, 3600, '1', globalWindow);
-    globalNumber('windowUsd', '累计买入大于（USD，0 忽略）', 0, 1e12, 'any', globalWindow);
-    globalNumber('windowBuyers', '买入人数至少（0 忽略）', 0, 10000, '1', globalWindow);
+    globalNumber('windowUsd', '累计 >（$）', 0, 1e12, 'any', globalWindow);
+    globalNumber('windowBuyers', '人数 ≥', 0, 10000, '1', globalWindow);
     const chainLabel = ui('label', 'gdh-strategy-number', '链范围'), chainSelect = node('select');
     for (const chain of globalChains) {
       const option = new Option('', chain); bind(option, chain === 'all' ? '全部链' : chain.toUpperCase()); chainSelect.append(option);
@@ -525,15 +543,24 @@
     const globalSave = ui('button', 'gdh-global-save', '保存全局设置'), globalReload = ui('button', '', '重新读取全局设置');
     globalActions.append(globalSave, globalReload);
     const globalStatus = node('div', 'gdh-strategy-global-status'); globalStatus.setAttribute('role', 'status');
-    globalForm.append(globalSingle, globalWindow, ui('p', 'gdh-strategy-hint', '单笔与窗口条件满足任一即可。窗口内金额与人数同时设置时，必须同时满足。'), globalScope,
-      ui('p', 'gdh-strategy-hint', '同链同币按钱包/FOMO 账号去重；仅在同笔交易明确关联时合并账号。未知 USD 不计金额。'),
-      ui('p', 'gdh-strategy-hint', '同币每种条件仅提醒一次，跨刷新记忆；关闭卡片或重新保存不会重复弹出。不开声音，不自动交易，不新增数据请求。'), globalActions, globalStatus);
-    globalPanel.append(globalSummary, globalForm);
+    globalWindow.append(ui('p', 'gdh-strategy-hint', '0 表示忽略；金额和人数都填时须同时满足。'));
+    const globalHelp = ui('details', 'gdh-strategy-help');
+    globalHelp.append(ui('summary', '', '规则说明'),
+      ui('p', '', '单笔与窗口条件满足任一即可。窗口内金额与人数同时设置时，必须同时满足。'),
+      ui('p', '', '同链同币按钱包/FOMO 账号去重；仅在同笔交易明确关联时合并账号。未知 USD 不计金额。'),
+      ui('p', '', '同币每种条件仅提醒一次，跨刷新记忆；关闭卡片或重新保存不会重复弹出。不开声音，不自动交易，不新增数据请求。'));
+    globalActions.classList.add('gdh-strategy-savebar');
+    globalForm.append(globalScope, globalSingle, globalWindow, globalHelp, globalStatus, globalActions);
+    globalPanel.append(globalForm);
     let globalBase = normalizeGlobal(raw?.global), globalDirty = false, globalConflict = false, globalBusy = false, globalMessage = '';
     const showGlobal = (message, error = false) => {
       globalMessage = message; globalStatus.textContent = tr(message); globalStatus.classList.toggle('is-error', error);
     };
-    const globalBadge = () => { globalState.textContent = tr(globalBase.enabled ? '开启' : '关闭') + (globalDirty ? tr(' · 未保存') : ''); };
+    const globalBadge = () => {
+      globalState.textContent = globalDirty ? ' •' : '';
+      globalTab.title = tr(globalBase.enabled ? '开启' : '关闭') + (globalDirty ? tr(' · 未保存') : '');
+      globalTab.classList.toggle('has-draft', globalDirty);
+    };
     const fillGlobal = () => {
       for (const [key, el] of Object.entries(gf)) {
         if (key.startsWith('source-')) el.checked = globalBase.sources.includes(key.slice(7));
@@ -580,16 +607,17 @@
     fillGlobal();
     const list = ui('div', 'gdh-strategy-groups');
     const sidebar = ui('div', 'gdh-strategy-sidebar');
-    const listHeading = ui('div', 'gdh-strategy-list-heading'); listHeading.append(ui('strong', '', '人物策略'), ui('span', '', '组开关'));
+    const listHeading = ui('div', 'gdh-strategy-list-heading'); listHeading.append(ui('strong', '', '人物策略组'), add);
     sidebar.append(listHeading, list);
     const form = ui('div', 'gdh-strategy-form');
     const formState = node('div', 'gdh-strategy-run-state'); formState.setAttribute('role', 'status'); form.append(formState);
     const nameLabel = ui('label', 'gdh-strategy-number', '策略名称');
     const nameInput = ui('input'); nameInput.type = 'text'; nameInput.maxLength = 40; nameInput.dataset.buy = 'name'; bind(nameInput, '策略名称', 'aria-label'); nameLabel.append(nameInput); form.append(nameLabel);
-    const fields = {};
+    const fields = {}, sections = {};
+    form.append(ui('p', 'gdh-strategy-hint', '组内满足任一已启用条件即提醒。'));
       for (const [type, title, hint, valueKey, valueTitle, min, max, step] of [
-        ['group', '指定人物共同买入', '同链同币、窗口内按不同钱包计数；重复买入不凑人数，触发后重新累计。', 'window', '时间窗口（秒）', '10', '3600', '1'],
-        ['amount', '指定人物大额买入', '任一指定人物的单笔买入严格大于金额门槛。', 'usd', '单笔金额门槛（USD）', '0', '', 'any'],
+        ['group', '共同买入', '同链同币、窗口内按不同钱包计数；重复买入不凑人数，触发后重新累计。', 'window', '时间窗口（秒）', '10', '3600', '1'],
+        ['amount', '大额买入', '任一指定人物的单笔买入严格大于金额门槛。', 'usd', '单笔 >（$）', '0', '', 'any'],
       ]) {
         const box = ui('fieldset', 'gdh-strategy-condition'); box.dataset.condition = type;
         const toggle = ui('label', 'gdh-strategy-toggle');
@@ -601,7 +629,7 @@
         bind(number, valueTitle, 'aria-label'); fields[`${type}-${valueKey}`] = number; numberLabel.append(number);
         const picker = ui('select'); picker.setAttribute('aria-label', `${type} person picker`);
         const search = ui('input'); search.type = 'search'; search.maxLength = 128;
-        bind(search, '输入地址或备注搜索；也可粘贴新钱包的完整地址', 'placeholder'); search.setAttribute('aria-label', `${type}: address / note search`);
+        bind(search, '搜索备注或地址', 'placeholder'); bind(search, '输入地址或备注搜索；也可粘贴新钱包的完整地址', 'title'); search.setAttribute('aria-label', `${type}: address / note search`);
         const input = ui('textarea'); input.rows = 3; input.spellcheck = false;
         bind(input, '每行：完整钱包地址 备注（可选）', 'placeholder'); input.setAttribute('aria-label', `${type} wallet list`);
         fields[`${type}-wallets`] = input; fields[`${type}-picker`] = picker; fields[`${type}-search`] = search;
@@ -615,9 +643,20 @@
           picker.value = '';
           renderPicker(type);
         });
-        box.append(toggle, ui('p', 'gdh-strategy-hint', hint));
+        const top = node('div', 'gdh-strategy-rule-head'), body = node('div', 'gdh-strategy-rule-body');
+        const expand = node('button', 'gdh-strategy-expand'); expand.type = 'button';
+        const expandName = () => expand.setAttribute('aria-label', tr('查看条件') + ' · ' + tr(title));
+        bindings.push(expandName); expandName(); bind(toggle, hint, 'title');
+        const picked = node('div', 'gdh-strategy-picked'), count = node('span', 'gdh-strategy-count');
+        const bulk = node('details', 'gdh-strategy-bulk');
+        bulk.append(ui('summary', '', '批量编辑'), input);
+        const setOpen = open => { body.hidden = !open; expand.setAttribute('aria-expanded', String(open)); };
+        sections[type] = { setOpen, picked, count, bulk };
+        expand.addEventListener('click', () => setOpen(body.hidden));
+        check.addEventListener('change', () => setOpen(check.checked));
+        top.append(toggle, count, expand); box.append(top, body);
         if (type === 'group') {
-          const modeLabel = ui('label', 'gdh-strategy-number', '共同买入模式 · NEW');
+          const modeLabel = ui('label', 'gdh-strategy-number', '买入人数');
           const mode = ui('select'); bind(mode, '共同买入模式', 'aria-label');
           for (const [value, title] of [['all', '全部指定人物'], ['atLeast', '至少 X 个指定人物']]) { const option = new Option('', value); bind(option, title); mode.append(option); }
           fields['group-mode'] = mode; modeLabel.append(mode);
@@ -625,9 +664,11 @@
           const count = ui('input'); count.type = 'number'; count.min = '1'; count.max = '20'; count.step = '1';
           bind(count, '最少买入人数', 'aria-label'); fields['group-minBuyers'] = count; countLabel.append(count);
           mode.addEventListener('change', () => { countLabel.hidden = mode.value !== 'atLeast'; });
-          box.append(modeLabel, countLabel);
+          body.append(modeLabel, countLabel);
         }
-        box.append(numberLabel, search, picker, input); form.append(box);
+        const choose = node('div', 'gdh-strategy-choose'); choose.append(search, picker);
+        body.append(numberLabel, choose, picked, bulk); form.append(box);
+        intro.append(ui('p', '', hint));
       }
 
     for (const [key, el] of Object.entries(fields)) el.dataset.buy = key;
@@ -636,11 +677,24 @@
     const reset = ui('button', '', '重新读取');
     const remove = ui('button', '', '删除本组');
     const status = ui('div', 'gdh-strategy-status'); status.setAttribute('role', 'status');
-    const show = (message, error = false) => { lastMessage = message; status.textContent = tr(message); status.classList.toggle('is-error', error); };
+    const show = (message, error = false) => {
+      lastMessage = message; status.textContent = tr(message); status.classList.toggle('is-error', error);
+      if (error) status.scrollIntoView({ block: 'nearest' });
+    };
     remove.classList.add('gdh-strategy-delete');
     actions.append(save, reset, remove); form.append(status, actions);
     const workspace = node('div', 'gdh-strategy-workspace'); workspace.append(sidebar, form);
-    editor.append(heading, overview, toolbar, globalPanel, workspace, intro);
+    editor.append(heading, toolbar, globalPanel, workspace, intro);
+    const switchScope = global => {
+      workspace.hidden = intro.hidden = global;
+      globalPanel.hidden = !global;
+      personTab.setAttribute('aria-pressed', String(!global));
+      globalTab.setAttribute('aria-pressed', String(global));
+      editor.scrollTop = 0;
+    };
+    personTab.addEventListener('click', () => switchScope(false));
+    globalTab.addEventListener('click', () => switchScope(true));
+    switchScope(false);
     let latest = normalizeGroups(raw), selected = latest.groups[0]?.id || '', busy = false, people = wallets, pickerKey = '', listKey = '';
     const drafts = new Map();
     const persistedField = key => !/-(picker|search)$/.test(key);
@@ -666,21 +720,26 @@
       }
       save.disabled = d.conflict;
       editor.querySelector('.gdh-strategy-min-buyers').hidden = fields['group-mode'].value !== 'atLeast';
-      for (const type of ['group', 'amount']) { fields[`${type}-search`].value = ''; renderPicker(type); }
+      for (const type of ['group', 'amount']) {
+        fields[`${type}-search`].value = '';
+        sections[type].bulk.open = false;
+        sections[type].setOpen(fields[`${type}-enabled`].checked);
+        renderPicker(type);
+      }
       paintRunState();
     };
     function paintRunState() {
       const count = latest.groups.filter(g => g.enabled && conditionEnabled(g.conditions)).length;
       const active = count > 0 || latest.global.enabled;
       if (overview.dataset.state !== (active ? 'running' : 'off')) overview.dataset.state = active ? 'running' : 'off';
-      const summary = language === 'zh' ? `${count} / ${latest.groups.length} 组运行中 · 全局提醒${latest.global.enabled ? '开启' : '关闭'}`
+      const summary = language === 'zh' ? `运行 ${count}/${latest.groups.length} 组 · 全局${latest.global.enabled ? '开' : '关'}`
         : `${count} / ${latest.groups.length} groups running · Global alerts ${latest.global.enabled ? 'on' : 'off'}`;
       if (overview.textContent !== summary) overview.textContent = summary;
       const d = draft(selected); if (!d) return;
       const running = d.base?.enabled === true && conditionEnabled(d.base.conditions);
       if (formState.dataset.state !== (running ? 'running' : 'off')) formState.dataset.state = running ? 'running' : 'off';
-      const message = !d.base ? '先保存条件，再打开组开关。' : !running ? '本组未启用，不会触发提醒。勾选下方条件后，还需保存并打开组开关。'
-        : d.dirty ? '草稿未保存，当前仍按已保存条件运行。' : '本组已启用；仅处理页面收到的新买入，不补报开启前的历史。';
+      const message = !d.base ? '保存后打开组开关。' : !running ? '保存后请启用本组。'
+        : d.dirty ? '未保存，仍按原条件运行。' : '仅监听新买入。';
       const label = tr(running ? '运行中' : d.base ? '未启用' : '未保存'), copy = tr(message);
       if (formState.textContent !== label + copy) formState.replaceChildren(node('strong', '', label), node('span', '', copy));
       for (const type of ['group', 'amount']) form.querySelector(`[data-condition="${type}"]`).classList.toggle('is-enabled', fields[`${type}-enabled`].checked);
@@ -694,8 +753,25 @@
     }
     function renderPicker(type) {
       const picker = fields[`${type}-picker`], query = fields[`${type}-search`].value;
+      const input = fields[`${type}-wallets`], { picked, count, bulk, setOpen } = sections[type];
       let selected = [];
-      try { selected = parseWallets(fields[`${type}-wallets`].value); } catch { /* Keep invalid draft editable. */ }
+      try { selected = parseWallets(input.value); }
+      catch { setOpen(true); bulk.open = true; }
+      count.textContent = language === 'zh' ? `${selected.length} 人` : `${selected.length} selected`;
+      picked.replaceChildren();
+      for (const person of selected) {
+        const short = person.address.slice(0, 5) + '…' + person.address.slice(-4);
+        const chip = node('button', 'gdh-strategy-chip');
+        chip.type = 'button'; chip.title = (person.label + ' ' + person.address).trim();
+        chip.setAttribute('aria-label', tr('移除') + ' ' + chip.title);
+        const sameName = person.label && selected.some(other => other !== person && other.label === person.label);
+        chip.append(node('span', '', sameName ? person.label + ' · ' + short : person.label || short), node('span', '', '×'));
+        chip.addEventListener('click', () => {
+          input.value = selected.filter(p => p.address !== person.address).map(p => (p.address + ' ' + p.label).trim()).join('\n');
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        picked.append(chip);
+      }
       const matches = searchWallets(people, query, selected);
       picker.replaceChildren(new Option(tr(matches.length ? '选择人物添加…' : '没有匹配的未添加人物'), ''));
       for (const p of matches) {
@@ -707,6 +783,7 @@
       paintRunState();
       const rows = ids(), key = JSON.stringify(rows.map(id => { const d = draft(id); return [id,d.values.name,d.base?.enabled,d.base?.conditions,d.dirty,d.conflict,selected===id]; }));
       if (key === listKey) return;
+      const previousTop = list.scrollTop;
       listKey = key; list.replaceChildren(); add.disabled = rows.length >= 20;
       if (!rows.length) list.append(node('p', 'gdh-strategy-hint', tr('还没有策略，点击上方新增。')));
       for (const id of rows) {
@@ -714,9 +791,9 @@
         const select = node('button', '', `${d.values.name || tr('未命名策略')}${d.dirty ? tr(' · 未保存') : ''}`);
         select.setAttribute('aria-label', select.textContent);
         select.append(node('small', 'gdh-strategy-rule-summary', ruleSummary(d.base?.conditions)));
-        select.title = d.values.name; select.setAttribute('aria-pressed', String(id === selected));
+        select.title = [d.values.name, ruleSummary(d.base?.conditions)].join(' · '); select.setAttribute('aria-pressed', String(id === selected));
         select.addEventListener('click', () => { selected = id; fill(); renderList(); show(d.conflict ? '本组已在其他页面修改，请重新读取。草稿已保留。' : d.dirty ? '本组尚未保存' : '开关即时生效；修改条件后请保存本组。', d.conflict); });
-        const label = ui('label'); const toggle = ui('input'); toggle.type = 'checkbox'; toggle.checked = d.base?.enabled === true; toggle.disabled = !d.base;
+        const label = ui('label'); label.className = 'gdh-strategy-switch'; const toggle = ui('input'); toggle.type = 'checkbox'; toggle.checked = d.base?.enabled === true; toggle.disabled = !d.base;
         toggle.setAttribute('aria-label', `${tr('启用')} ${d.values.name}`);
         toggle.addEventListener('change', () => {
           const on = toggle.checked; toggle.checked = d.base?.enabled === true;
@@ -724,8 +801,9 @@
           write(id, 'toggle', { enabled: on });
         });
         row.dataset.state = d.base?.enabled && conditionEnabled(d.base.conditions) ? 'running' : 'off';
-        label.append(toggle, document.createTextNode(tr(row.dataset.state === 'running' ? '运行中' : '未启用'))); row.append(select, label); list.append(row);
+        label.title = tr(row.dataset.state === 'running' ? '运行中' : '未启用'); label.append(toggle); row.append(select, label); list.append(row);
       }
+      list.scrollTop = previousTop;
     }
     const sync = (config, walletList) => {
       syncGlobal(config);
@@ -781,6 +859,7 @@
       selected = crypto.randomUUID();
       drafts.set(selected, { base: null, values: valuesOf({ name: `${language === 'zh' ? '策略' : 'Strategy'} ${ids().length + 1}`, conditions: normalize() }), dirty: true, conflict: false });
       fill(); renderList(); show('新增组默认关闭；请配置条件、保存本组，再打开组开关。');
+      list.scrollTop = list.scrollHeight; nameInput.focus(); nameInput.select();
     });
     save.addEventListener('click', () => {
       const d = draft(selected); if (!d || d.conflict) return;
@@ -788,7 +867,10 @@
         const name = nameInput.value.trim(); if (!name) throw new Error('请填写策略名称');
         const conditions = readFields(key => fields[key]);
         write(selected, 'save', { group: { name, enabled: d.base?.enabled === true, conditions } });
-      } catch (e) { show(e.message, true); }
+      } catch (e) {
+        for (const section of Object.values(sections)) section.setOpen(true);
+        show(e.message, true);
+      }
     });
     reset.addEventListener('click', async () => {
       const id = selected;

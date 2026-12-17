@@ -8,10 +8,11 @@ const read = (file) => fs.readFileSync(new URL('../' + file, import.meta.url), '
 const code = read('priority-push.js');
 const wallet = '0x' + '1'.repeat(40), token = '0x' + '2'.repeat(40);
 const stored = {}, pages = new Set();
-let listener, failWrite = false, checks = 0;
+let listener, failRead = false, failWrite = false, checks = 0;
 const pass = (text) => console.log(`PASS ${++checks}: ${text}`);
 const local = {
   async get(keys) {
+    if (keys === null && failRead) throw new Error('storage NO_SPACE');
     if (keys === null) return structuredClone(stored);
     if (typeof keys === 'string') return { [keys]: structuredClone(stored[keys]) };
     return Object.fromEntries(Object.entries(keys).map(([key, value]) => [key, structuredClone(stored[key] ?? value)]));
@@ -71,11 +72,31 @@ try {
   await gmgn.getByRole('button', { name: '下一页' }).click();
   assert.equal(await gmgn.locator('.gdh-priority-push article').count(), 5);
   pass('超过三条不会丢弃；25 条按页显示，最多绘制 20 条');
+  await gmgn.evaluate(() => {
+    const list = document.querySelector('.gdh-priority-push__list');
+    list.scrollTop = 95;
+    priorityView = { table: false };
+    api.setContext(document.querySelector('#root'), 45, wallets);
+  });
+  assert.equal(await gmgn.locator('.gdh-priority-push__list').evaluate(el => el.scrollTop), 95);
+  pass('同页重绘保留滚动位置');
   const restored = await fixture('gmgn.ai');
   await restored.waitForFunction(() => document.querySelector('.gdh-priority-push header')?.textContent.includes('25 条'));
   await restored.evaluate(() => { const old = document.querySelector('#root'); const next = old.cloneNode(false); old.replaceWith(next); api.setContext(next, 45, wallets); });
   assert.match(await restored.locator('.gdh-priority-push header').innerText(), /25 条/);
   pass('新页面与追踪面板重建都恢复未关闭提醒');
+  failRead = true;
+  const recovering = await fixture('gmgn.ai');
+  await recovering.getByRole('button', { name: '重试', exact: true }).waitFor();
+  assert.match(await recovering.locator('.gdh-priority-push header').innerText(), /系统盘空间/);
+  failRead = false;
+  await recovering.getByRole('button', { name: '重试', exact: true }).click();
+  await recovering.waitForFunction(() => document.querySelector('.gdh-priority-push header')?.textContent.includes('25 条'));
+  await recovering.locator('.gdh-priority-push__list').evaluate(el => { el.scrollTop = 120; });
+  await recovering.evaluate(() => { priorityView.table = true; api.setContext(document.querySelector('#root'), 45, wallets); });
+  assert.equal(await recovering.locator('.gdh-priority-push__list').evaluate(el => el.scrollTop), 120);
+  pages.delete(recovering); await recovering.close();
+  pass('读取失败明确提示空间不足；重试恢复全部记录，同页重绘保持滚动位置');
   const beforeKeys = Object.keys(stored).length;
   await Promise.all([capture(gmgn, 'gmgn.ai', 'event-1'), capture(restored, 'gmgn.ai', 'event-1')]);
   assert.equal(Object.keys(stored).length, beforeKeys);
@@ -138,6 +159,26 @@ try {
   assert.equal((await send('evil.example', { type: 'priority-push-clear' })).ok, false);
   pass('新增与全清串行处理，清除后到达的新提醒正常保留，外站不能执行全清');
 
+  const legacyId = 'bsc|' + wallet + '|tx:0xabc';
+  await send('gmgn.ai', { type:'priority-push-dismiss', id: legacyId });
+  const result = await send('gmgn.ai', { type:'priority-push-add', id:legacyId + '|leg:bsc:' + token + ':buy', record:record('gmgn.ai') });
+  assert.equal(result.record.dismissed, true);
+  assert.equal(stored['gdhPriorityPushV1:gmgn.ai:' + legacyId + '|leg:bsc:' + token + ':buy'], undefined);
+  pass('新版分腿标识兼容旧版已关闭事件');
+  failWrite = true;
+  assert.equal(await capture(restored, 'gmgn.ai', 'retry-lost-row'), false);
+  assert.equal(await capture(restored, 'gmgn.ai', 'retry-second'), false);
+  await restored.getByRole('button', { name:'重试', exact:true }).click();
+  await restored.waitForFunction(() => document.querySelector('.gdh-priority-retry')?.disabled === false);
+  assert.match(await restored.locator('.gdh-priority-push header').innerText(), /配额/);
+  failWrite = false;
+  await restored.getByRole('button', { name:'重试', exact:true }).click();
+  await restored.waitForSelector('[data-priority-id="retry-lost-row"]');
+  await restored.waitForSelector('[data-priority-id="retry-second"]');
+  await restored.locator('[data-priority-id="retry-second"] > button').click();
+  assert.equal(await restored.locator('.gdh-priority-retry').count(), 0);
+  await restored.locator('[data-priority-id="retry-lost-row"] > button').click();
+  pass('两条钱包提醒保存失败后可反复手动重试，不依赖原生行仍在屏幕上');
   const rich = await fixture('gmgn.ai');
   await rich.route('https://gmgn.ai/static/*.png', r => r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="8" fill="#5c8de5"/></svg>' }));
   const visual = await rich.evaluate(({ wallet, token }) => {
@@ -224,6 +265,17 @@ try {
     }
     const captured = await page.evaluate(() => captured);
     assert.ok(captured[0].includes(`${site}-${mode}-tx`));
+    const distinct = await page.evaluate(({site, wallet, token}) => {
+      const row = document.querySelector('[data-fixture-row]');
+      Object.assign(row.dataset, {gdhDebotTrackToken:token, gdhDebotTrackChain:'bsc', gdhDebotTrackSide:'buy'});
+      const sign = site === 'gmgn.ai' ? trackerCardSignature : sidebarRowSignature;
+      const first = sign(row, wallet);
+      row.dataset.gdhTrackSide = row.dataset.gdhDebotTrackSide = 'sell';
+      const second = sign(row, wallet);
+      row.dataset.gdhTrackAddr = row.dataset.gdhDebotTrackToken = wallet;
+      return new Set([first, second, sign(row, wallet)]).size;
+    }, {site, wallet, token});
+    assert.equal(distinct, 3);
     assert.equal(captured[1].wallet, wallet); assert.match(captured[1].detail, /测试人物 买入 TEST/);
     assert.match(captured[1].href, /\/token\//);
     pass(`${site} ${mode} 实际扫描函数识别新增事件，不同时创建短时置顶`);

@@ -916,7 +916,7 @@
     const observer = new MutationObserver((records) => {
       for (const record of records) {
         const target = record.target instanceof Element ? record.target : record.target?.parentElement;
-        if (target?.closest('.gdh-monitor-aggregate')) continue;
+        if (target?.closest('.gdh-monitor-aggregate, [data-gdh-xxw-view], [data-gdh-xx-part], [data-gdh-xxyy-switch]')) continue;
         if (target?.closest('.gdh-buy-native-shell, .gdh-buy-monitor-root, .gdh-buy-monitor-tab')) continue;
         if (target?.closest('[data-gdh-native-recycler="1"]')) scheduleTrackerScan();
         scheduleScan();

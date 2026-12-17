@@ -46,6 +46,10 @@ const DEFAULTS = {
   enablePumpFeed: true,
   fomoFeedChainOnly: false,
   enableMonitorAggregate: true,
+  enableXxyyStyle: false,
+  xxyyChart: true,
+  xxyyDashboard: true,
+  xxyyWallet: true,
   enableSimilarTokenPanel: true,
   similarTokenCacheMinutes: 5,
   syncGmgnTokenBlacklist: true,
@@ -104,6 +108,10 @@ const featureInputs = {
   enablePumpFeed: document.querySelector('#enable-pump-feed'),
   fomoFeedChainOnly: document.querySelector('#fomo-feed-chain-only'),
   enableMonitorAggregate: document.querySelector('#enable-monitor-aggregate'),
+  enableXxyyStyle: document.querySelector('#enable-xxyy-style'),
+  xxyyChart: document.querySelector('#xxyy-chart'),
+  xxyyDashboard: document.querySelector('#xxyy-dashboard'),
+  xxyyWallet: document.querySelector('#xxyy-wallet'),
   enableSimilarTokenPanel: document.querySelector('#enable-similar-token-panel'),
   syncGmgnTokenBlacklist: document.querySelector('#sync-gmgn-token-blacklist'),
   hideLightningTrade: document.querySelector('#hide-lightning-trade'),
@@ -267,11 +275,39 @@ function formatDevList(entries) {
     .join('\n');
 }
 
+// Track explicit user edits, not the stale snapshot from when this popup opened.
+const settingEdits = new Map();
+let settingEditRevision = 0;
+const settingControls = {
+  ...featureInputs, ...transparencyInputs,
+  watchedDevs: devListInput, highlightColor: colorInput,
+  holdingSurgeThreshold: surgeThresholdInput, holdingSurgeCooldown: surgeCooldownInput,
+  similarTokenCacheMinutes: similarTokenCacheInput, flapRpc: flapRpcInput,
+  markedHolders: markedListInput,
+  ...Object.fromEntries(Object.entries(badgeColorInputs).map(([key, input]) => [`badgeColors.${key}`, input])),
+  ...Object.fromEntries(Object.entries(fomoFeedTypeInputs).map(([key, input]) => [`fomoFeedTypes.${key}`, input])),
+  'feedSound.on': feedSoundOnInput, 'feedSound.kind': feedSoundKindInput, 'feedSound.volume': feedSoundVolumeInput,
+  'addWalletStarPref.on': specialWalletDefaultHighlightInput,
+  'addWalletStarPref.pin': specialWalletDefaultPinInput, 'addWalletStarPref.color': specialWalletDefaultColorInput,
+};
+for (const [path, input] of Object.entries(settingControls)) {
+  for (const event of ['input', 'change']) input.addEventListener(event, () => settingEdits.set(path, ++settingEditRevision));
+}
+
+// Keep the general save bar in normal flow while the independent strategy editor is in view.
+const strategyEditorHost = document.querySelector('#buy-strategy-editor');
+if (strategyEditorHost && typeof IntersectionObserver !== 'undefined') {
+  const saveBar = document.querySelector('.save-bar');
+  new IntersectionObserver(([entry]) => {
+    saveBar?.classList.toggle('strategy-in-view', entry.isIntersecting && entry.intersectionRect.height > 0);
+  }, { threshold: 0.001 }).observe(strategyEditorHost);
+}
+
 chrome.storage.local.get(DEFAULTS, (stored) => {
   renderBuyStrategies(stored.priorityBuyStrategies);
   renderBuyStrategyPickers(stored.specialWallets);
   for (const [key, input] of Object.entries(featureInputs)) {
-    input.checked = stored[key] !== false;
+    input.checked = key === 'enableXxyyStyle' ? stored[key] === true : stored[key] !== false;
   }
   for (const key of Object.keys(transparencyInputs)) setTransparencyInput(key, stored[key]);
   devListInput.value = formatDevList(
@@ -321,11 +357,14 @@ chrome.storage.local.get({ monitor985SyncStateV1: null }, (stored) => {
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === 'local') {
-    for (const key of ['enableChartTrackedHoldings', 'enableFomoTrendingFooter']) {
-      if (changes[key]) featureInputs[key].checked = changes[key].newValue ?? DEFAULTS[key];
+    for (const key of Object.keys(featureInputs)) {
+      if (changes[key] && !settingEdits.has(key)) {
+        const value = changes[key].newValue ?? DEFAULTS[key];
+        featureInputs[key].checked = key === 'enableXxyyStyle' ? value === true : value;
+      }
     }
     for (const key of ['similarTokenPanelTransparency', 'fomoPanelTransparency']) {
-      if (changes[key]) setTransparencyInput(key, changes[key].newValue);
+      if (changes[key] && !settingEdits.has(key)) setTransparencyInput(key, changes[key].newValue);
     }
   }
   if (areaName === 'local' && changes.gmgnHoldingSignalSyncState) {
@@ -337,23 +376,19 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 });
 
 saveButton.addEventListener('click', async () => {
+  if (saveButton.disabled) return;
+  if (!settingEdits.size) { setStatus('没有待保存的改动'); return; }
   const parsed = parseDevList(devListInput.value);
-  if (parsed.errors.length) {
+  if (settingEdits.has('watchedDevs') && parsed.errors.length) {
     setStatus(`第 ${parsed.errors.join('、')} 行不是完整的 BSC 钱包地址`, 'error');
     return;
   }
 
   // 填了自定义 RPC 就得先拿到该域名的访问权限，拿不到要说清楚，不能默默用不了
   const rpc = flapRpcInput.value.trim();
-  if (rpc) {
-    if (!/^https:\/\//i.test(rpc)) {
-      setStatus('自定义 RPC 需要以 https:// 开头', 'error');
-      return;
-    }
-    if (!(await ensureRpcPermission(rpc))) {
-      setStatus('没有拿到该 RPC 域名的访问权限，已保留其余设置；该项请重新保存并允许', 'error');
-      flapRpcInput.value = '';
-    }
+  if (rpc && settingEdits.has('flapRpc') && !/^https:\/\//i.test(rpc)) {
+    setStatus('自定义 RPC 需要以 https:// 开头', 'error');
+    return;
   }
 
   const next = {
@@ -390,14 +425,37 @@ saveButton.addEventListener('click', async () => {
     markedHolders: markedFromText(markedListInput.value),
   };
 
-  chrome.storage.local.set(next, () => {
-    if (chrome.runtime.lastError) {
-      setStatus(`保存失败：${chrome.runtime.lastError.message}`, 'error');
-      return;
+  const edits = new Map(settingEdits);
+  saveButton.disabled = true;
+  try {
+    const denied = rpc && edits.has('flapRpc') && !(await ensureRpcPermission(rpc));
+    if (denied) {
+      edits.delete('flapRpc');
+      if (!edits.size) {
+        setStatus('未获得 RPC 访问权限，已保留原配置和草稿', 'error');
+        return;
+      }
     }
-    devListInput.value = formatDevList(parsed.entries);
-    setStatus(`已保存 ${parsed.entries.length} 个重点 Dev`, 'success');
-  });
+    const keys = [...new Set([...edits.keys()].map(path => path.split('.')[0]))];
+    const current = await chrome.storage.local.get(keys);
+    const patch = {};
+    for (const path of edits.keys()) {
+      const [key, field] = path.split('.');
+      if (field) {
+        patch[key] ||= { ...DEFAULTS[key], ...current[key] };
+        patch[key][field] = next[key][field];
+      } else patch[key] = next[key];
+    }
+    await chrome.storage.local.set(patch);
+    for (const [path, revision] of edits) {
+      if (settingEdits.get(path) === revision) settingEdits.delete(path);
+    }
+    if (edits.has('watchedDevs') && !settingEdits.has('watchedDevs')) devListInput.value = formatDevList(parsed.entries);
+    if (denied) setStatus(`已保存其他 ${edits.size} 项；未获得 RPC 访问权限，已保留原配置和草稿`, 'error');
+    else setStatus(`已保存 ${edits.size} 项改动`, 'success');
+  } catch (error) {
+    setStatus(`保存失败：${error?.message || error}`, 'error');
+  } finally { saveButton.disabled = false; }
 });
 
 function sendRuntimeMessage(message) {
@@ -598,7 +656,7 @@ initializeUpdateState();
 
 function renderBuyStrategies(raw) {
   buyStrategyConfig = raw;
-  if (!buyStrategyEditor) buyStrategyEditor = GdhBuyStrategies.createEditor(document.querySelector('#buy-strategy-editor'), raw, buyStrategyWallets);
+  if (!buyStrategyEditor) buyStrategyEditor = GdhBuyStrategies.createEditor(strategyEditorHost, raw, buyStrategyWallets);
   else buyStrategyEditor.sync(raw, buyStrategyWallets);
 }
 function renderBuyStrategyPickers(wallets) {

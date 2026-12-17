@@ -181,6 +181,13 @@
     // A single worker queue makes add/dismiss atomic across tabs. A dismissed event
     // keeps a small tombstone, so later scans cannot resurrect it.
     let queue = Promise.resolve();
+    async function siteRecords(prefix) {
+      const local = chrome.storage.local;
+      // getKeys avoids deserializing the rest of the extension (large market caches).
+      if (typeof local.getKeys !== 'function') return local.get(null);
+      const keys = (await local.getKeys()).filter(key => key.startsWith(prefix));
+      return keys.length ? local.get(keys) : {};
+    }
     chrome.runtime.onMessage.addListener((message, sender, respond) => {
       if (!['priority-push-list', 'priority-push-add', 'priority-push-dismiss', 'priority-push-clear'].includes(message?.type)) return;
       const site = sender.id === chrome.runtime.id && siteOf(sender.url);
@@ -190,7 +197,7 @@
         if (message.type === 'priority-push-clear') {
           // Same serialized queue as add/dismiss. Keep tombstones, never delete settings
           // or clear a new event queued after this operation.
-          const stored = await chrome.storage.local.get(null);
+          const stored = await siteRecords(prefix);
           const values = {}, ids = [];
           for (const [key, value] of Object.entries(stored)) {
             if (!key.startsWith(prefix) || !value || value.dismissed) continue;
@@ -201,7 +208,7 @@
           return { ok: true, ids };
         }
         if (message.type === 'priority-push-list') {
-          const stored = await chrome.storage.local.get(null);
+          const stored = await siteRecords(prefix);
           return { ok: true, records: Object.entries(stored)
             .filter(([key, value]) => key.startsWith(prefix) && value && !value.dismissed)
             .map(([, value]) => value) };
@@ -215,6 +222,14 @@
           return { ok: true };
         }
         if (old) return { ok: true, record: old };
+        // Before v128 wallet pins did not distinguish legs. Honor old records and
+        // tombstones after upgrade, without scanning unrelated settings.
+        const leg = id.lastIndexOf('|leg:');
+        if (leg > 0 && id.includes('|tx:')) {
+          const legacyKey = prefix + id.slice(0, leg);
+          const legacy = (await chrome.storage.local.get(legacyKey))[legacyKey];
+          if (legacy) return { ok: true, record: legacy };
+        }
         const data = message.record || {};
         const href = new URL(String(data.href || ''), `https://${site}`);
         if (href.origin !== `https://${site}` || !href.pathname.includes('/token/')) throw new Error('无效的代币链接');
@@ -343,6 +358,14 @@
       const records = new Map();
       const sent = new Set();
       const pending = new Set();
+      const failedCaptures = new Map();
+      const failure = (action, cause) => {
+        const message = String(cause?.message || '');
+        if (/NO_SPACE|disk full|no space left|磁盘空间/i.test(message)) return action + '：请释放系统盘空间后重试';
+        if (/quota|QUOTA_BYTES|配额/i.test(message)) return action + '：扩展存储配额不足';
+        if (/context invalidated|receiving end|message port|connection|扩展连接失效/i.test(message)) return action + '：请重新加载扩展并刷新页面';
+        return action + '，请重试';
+      };
       let root = null, box = null, wallets = new Map(), dirty = true, page = 0, walletKey = '', error = '', offsetTop = '0px';
       const strategies = globalThis.GdhBuyStrategies?.create();
       const strategyPending = new Map();
@@ -360,21 +383,30 @@
       };
       const remember = (record) => {
         if (!record?.id) return;
+        failedCaptures.delete(record.id);
         sent.add(record.id);
         if (record.dismissed) records.delete(record.id);
         else records.set(record.id, record);
         dirty = true;
       };
-      const ready = request('priority-push-list').then(({ records: list }) => {
-        for (const record of list || []) if (!sent.has(record.id)) remember(record);
-      }).catch(() => { error = '读取本地提醒失败，请重新加载扩展'; }).finally(() => { dirty = true; render(); });
+      let readFailed = false, retrying = false;
+      async function loadRecords() {
+        try {
+          const { records: list } = await request('priority-push-list');
+          for (const record of list || []) if (!sent.has(record.id)) remember(record);
+          readFailed = false; error = '';
+        } catch (cause) {
+          readFailed = true; error = failure('读取本地提醒失败', cause);
+        } finally { dirty = true; render(); }
+      }
+      let ready = loadRecords();
 
       function render() {
         if (!root?.isConnected) { box?.remove(); box = null; return; }
         if (!dirty && (!box || box.isConnected)) return;
         const active = [...records.values()].filter((record) => record.strategy ? (record.strategyGlobal ? globalActive : strategyGroups.has(record.strategyGroup || 'legacy')) : wallets.get(record.wallet)?.persistentPin === true)
           .sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
-        if (!active.length && (!error || (!walletKey && !strategyActive))) { box?.remove(); box = null; dirty = false; return; }
+        if (!active.length && ((!error && !failedCaptures.size && !readFailed) || (!walletKey && !strategyActive))) { box?.remove(); box = null; dirty = false; return; }
         if (!box?.isConnected) {
           box = document.createElement('section');
           box.className = 'gdh-priority-push';
@@ -394,24 +426,43 @@
         page = Math.min(page, lastPage);
         const header = document.createElement('header');
         const title = document.createElement('strong');
-        title.textContent = error || `重点提醒 · ${active.length} 条`;
+        title.textContent = error || (readFailed ? '读取本地提醒失败' : failedCaptures.size
+          ? `有 ${failedCaptures.size} 条重点提醒未保存` : `重点提醒 · ${active.length} 条`);
         header.appendChild(title);
+        if (readFailed || failedCaptures.size) {
+          const retry = document.createElement('button');
+          retry.type = 'button'; retry.className = 'gdh-priority-retry'; retry.textContent = '重试';
+          retry.disabled = retrying || clearing;
+          retry.addEventListener('click', async event => {
+            event.preventDefault(); event.stopPropagation();
+            if (retrying || clearing) return;
+            retrying = true; retry.disabled = true;
+            try {
+              if (readFailed) await (ready = loadRecords());
+              for (const [id, record] of [...failedCaptures]) {
+                if (!failedCaptures.has(id)) continue;
+                if (!await api.capture(id, record)) break; // Do not flood a failing storage backend.
+              }
+            } finally { retrying = false; dirty = true; render(); }
+          });
+          header.appendChild(retry);
+        }
         const hint = document.createElement('small');
         hint.textContent = '点 × 关闭';
         header.appendChild(hint);
         const clear = document.createElement('button'); clear.type = 'button';
         clear.className = 'gdh-priority-clear'; clear.textContent = clearing ? '清除中…' : '全部清除';
         clear.title = '清除本站全部已保存的重点提醒（含其他页和隐藏提醒），不删除人物或策略；新提醒仍会出现';
-        clear.disabled = clearing || !records.size;
+        clear.disabled = clearing || retrying || !records.size;
         clear.addEventListener('click', async (event) => {
-          event.preventDefault(); event.stopPropagation(); if (clearing) return;
+          event.preventDefault(); event.stopPropagation(); if (clearing || retrying) return;
           clearing = true; dirty = true; render();
           try {
             await ready;
             const result = await request('priority-push-clear');
             for (const id of result.ids || []) remember({ id, dismissed: true });
             error = ''; page = 0;
-          } catch { error = '全部清除未保存，请重试'; }
+          } catch (cause) { error = failure('全部清除未保存', cause); }
           finally { clearing = false; dirty = true; render(); }
         });
         header.appendChild(clear);
@@ -443,12 +494,17 @@
             try {
               await request('priority-push-dismiss', { id: record.id });
               remember({ id: record.id, dismissed: true }); error = '';
-            } catch { error = '关闭未保存，请重试'; }
+            } catch (cause) { error = failure('关闭未保存', cause); }
             dirty = true; render();
           });
           row.append(link, close); list.appendChild(row);
         }
+        const previousList = box.querySelector('.gdh-priority-push__list');
+        const previousTop = previousList?.scrollTop || 0;
+        const samePage = previousList?.dataset.page === String(page);
+        list.dataset.page = String(page);
         box.replaceChildren(header, list);
+        if (samePage && previousTop) list.scrollTop = previousTop;
       }
 
       chrome.storage.onChanged.addListener((changes, area) => {
@@ -496,8 +552,14 @@
             await ready;
             if (sent.has(id)) return true;
             const result = await request('priority-push-add', { id, record });
-            remember(result.record); error = ''; render(); return true;
-          } catch { error = '本地保存失败，请检查扩展存储'; dirty = true; render(); return false; }
+            // A later onChanged dismissal may have arrived while the add reply was in flight.
+            if (!sent.has(result.record?.id)) remember(result.record);
+            sent.add(id); failedCaptures.delete(id); error = ''; dirty = true; render(); return true;
+          } catch (cause) {
+            // Virtual rows disappear after scrolling. Keep failed wallet alerts available for manual retry.
+            if (!record.strategy && !sent.has(id)) failedCaptures.set(id, record);
+            error = failure('本地保存失败', cause); dirty = true; render(); return false;
+          }
           finally { pending.delete(id); }
         },
         scanBuys(rows) {
@@ -537,6 +599,7 @@
     .gdh-priority-push{position:absolute;z-index:98;left:0;right:0;max-height:48%;display:flex;flex-direction:column;background:rgb(var(--color-bg,18 18 18));color:rgb(var(--color-text-100,245 245 245));border:1px solid rgb(var(--color-line-100,36 36 36));border-radius:4px;box-shadow:0 4px 12px #0003;font-family:inherit;font-size:13px;line-height:18px;overflow:hidden}
     .gdh-priority-push>header{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:5px 8px;border-bottom:1px solid rgb(var(--color-line-100,36 36 36));flex-shrink:0}
     .gdh-priority-push>header strong{flex:1;min-width:0}.gdh-priority-push small,.gdh-priority-push time{color:rgb(var(--color-text-300,128 128 128));font-size:11px}
+    .gdh-priority-retry{cursor:pointer;color:#f5b83d;background:transparent;border:1px solid currentColor;border-radius:4px;padding:1px 6px;font:inherit}
     .gdh-priority-push__list{overflow:auto;overscroll-behavior:contain;min-height:0}
     .gdh-priority-push article{position:relative;background:rgba(250,204,21,.18);border-bottom:1px solid rgb(var(--color-line-100,36 36 36))}
     .gdh-priority-push a.gdh-priority-card{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:'who who time' 'amount token mc';align-items:center;gap:4px 6px;box-sizing:border-box;min-height:64.5px;padding:10px 28px 10px 12px;color:inherit;text-decoration:none;font-size:13px;line-height:18px}

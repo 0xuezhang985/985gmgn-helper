@@ -90,7 +90,7 @@ async function fixture(site,popup=false){
       set:(value,cb)=>{const r=hostSet(value);if(cb){r.then(()=>cb());return;}return r;},
     }},tabs:{create:()=>{}}};
   });
-  pages.push(p);await p.addStyleTag({content:read(popup?'popup.css':site==='gmgn.ai'?'styles.css':'debot-styles.css')});await p.addScriptTag({content:source});
+  pages.push(p);await p.addStyleTag({content:read(popup?'popup.css':site==='gmgn.ai'?'styles.css':'debot-styles.css')}); await p.addStyleTag({ content: read('strategy-editor.css') });await p.addScriptTag({content:source});
   if(popup){await p.addScriptTag({content:read('popup.js')});await p.waitForSelector('[data-buy=name]',{state:'attached'});await p.locator('#buy-strategy-settings').evaluate(e=>e.open=true);}
   else await p.evaluate(async()=>{
     const s=await chrome.storage.local.get({priorityBuyStrategies:{},specialWallets:[]});window.config=s.priorityBuyStrategies;
@@ -105,12 +105,12 @@ const select=(p,id)=>row(p,id).locator('button').click();
 const save=p=>p.getByRole('button',{name:'保存本组',exact:true}).click();
 try{
   const gmgn=await fixture('gmgn.ai'),debot=await fixture('debot.ai'),popup=await fixture('extension.test',true);
-  await field(gmgn,'name').fill('核心人物');await field(gmgn,'group-enabled').check();await field(gmgn,'group-wallets').fill(`${A} 甲\n${B} 乙`);await field(gmgn,'group-window').fill('60');await save(gmgn);
+  await field(gmgn,'name').fill('核心人物');await field(gmgn,'group-enabled').check();await gmgn.locator('[data-condition=group] summary').click();await field(gmgn,'group-wallets').fill(`${A} 甲\n${B} 乙`);await field(gmgn,'group-window').fill('60');await save(gmgn);
   await gmgn.waitForFunction(()=>document.querySelector('.gdh-strategy-status').textContent.includes('已保存'));
   assert.equal(stored.priorityBuyStrategies.groups[0].enabled,false);await row(gmgn,'legacy').locator('input').click();
   await debot.waitForFunction(()=>document.querySelector('[data-group-id=legacy] input').checked);
   assert.equal(await row(popup,'legacy').locator('input').isChecked(),true);
-  await gmgn.getByRole('button',{name:'+ 新增策略',exact:true}).click();await field(gmgn,'name').fill('大额提醒');await field(gmgn,'amount-enabled').check();await field(gmgn,'amount-wallets').fill(`${A} 甲`);await field(gmgn,'amount-usd').fill('2500');await save(gmgn);
+  await gmgn.getByRole('button',{name:'+ 新增策略',exact:true}).click();await field(gmgn,'name').fill('大额提醒');await field(gmgn,'amount-enabled').check();await gmgn.locator('[data-condition=amount] summary').click();await field(gmgn,'amount-wallets').fill(`${A} 甲`);await field(gmgn,'amount-usd').fill('2500');await save(gmgn);
   await gmgn.waitForFunction(()=>document.querySelector('.gdh-strategy-status').textContent.includes('已保存'));
   const second=stored.priorityBuyStrategies.groups.find(g=>g.name==='大额提醒').id;
   await row(gmgn,second).locator('input').click();await debot.waitForFunction(id=>document.querySelector(`[data-group-id="${id}"] input`).checked,second);

@@ -68,6 +68,7 @@ try {
   });
   assert.equal(await page.locator('#buy-strategy-editor [data-buy=group-window]').inputValue(),'123');
   assert.equal(await page.locator('#buy-strategy-editor [data-buy=amount-usd]').inputValue(),'4321');
+  await page.locator('#buy-strategy-editor [data-condition=group] .gdh-strategy-expand').click();
   await page.locator('#buy-strategy-editor [data-buy=group-window]').fill('456');
   await page.evaluate(()=>{savedStrategy.group.windowSeconds=789;storageListeners.forEach(f=>f({priorityBuyStrategies:{newValue:savedStrategy}},'local'));});
   assert.equal(await page.locator('#buy-strategy-editor [data-buy=group-window]').inputValue(),'456');

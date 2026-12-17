@@ -161,7 +161,8 @@ pass('配置、两路历史事件和实时流都拒绝过期请求结果');
 
 let streams = 0;
 const sse = vm.createContext({ URL, Date, AbortController, TextDecoder,
-  fomoSseAbort: null, fomoSseGeneration: 0, fomoRankSnapshot: { updatedAt: 0 }, monitor985LastEventId: '',
+  fomoSseAbort: null, fomoSseGeneration: 0, fomoSseRetryAt: 0, fomoSseRetryReady: null,
+  chrome: { storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } } }, fomoRankSnapshot: { updatedAt: 0 }, monitor985LastEventId: '',
   FOMO_SSE_URL: 'https://fixture.test/events', fomoRankCollectorAdvertised: false,
   monitor985Session: async () => ({ token: 'fixture' }), refreshMonitor985Config: async () => true,
   ensureFomoRankSnapshot: async () => {}, monitor985SessionIsCurrent: async () => true,
@@ -169,7 +170,7 @@ const sse = vm.createContext({ URL, Date, AbortController, TextDecoder,
   fetch: async (_url, options) => { streams++; return new Promise((_r, reject) => options.signal.addEventListener('abort', () => reject(Error('closed')))); },
   setTimeout: () => 0, fomoSseBackoff: 5000, fomoSseReconnectTimer: 0,
 });
-vm.runInContext(extract(background, 'connectFomoSse'), sse);
+vm.runInContext(extract(background, 'scheduleFomoSseReconnect') + extract(background, 'connectFomoSse'), sse);
 const connections = [sse.connectFomoSse(), sse.connectFomoSse(), sse.connectFomoSse()];
 await new Promise(r => setTimeout(r, 20));
 assert.equal(streams, 1);

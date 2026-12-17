@@ -269,8 +269,8 @@ try {
       feedSound: { on: true, kind: 'radar', volume: 100 } };
     window.chrome = { runtime: { getManifest: () => ({ version: '0.0.0' }), sendMessage: (m, cb) => cb?.({}) },
       storage: { local: {
-        get: (defaults, cb) => cb({ ...(typeof defaults === 'object' ? defaults : {}), ...window.stored }),
-        set: (values, cb) => { window.saved = values; cb?.(); } },
+        get: (defaults, cb) => { const result = { ...(!Array.isArray(defaults) && typeof defaults === 'object' ? defaults : {}), ...window.stored }; cb?.(result); return Promise.resolve(result); },
+        set: (values, cb) => { window.saved = values; Object.assign(window.stored, values); cb?.(); return Promise.resolve(); } },
         onChanged: { addListener: () => {} } }, tabs: { create: () => {} }, permissions: { request: (_, cb) => cb(true) } };
   ` });
   await popup.addScriptTag({ content: read('buy-strategies.js') });
@@ -300,6 +300,9 @@ try {
     document.querySelector('#feed-sound-on').checked = false;
     document.querySelector('#feed-sound-kind').value = 'chime';
     document.querySelector('#feed-sound-volume').value = '30';
+    for (const id of ['enable-genius-badge', 'enable-rh-dividend-badge', 'enable-tracker-side-color', 'feed-sound-on', 'feed-sound-kind', 'feed-sound-volume']) {
+      document.getElementById(id).dispatchEvent(new Event('change', { bubbles: true }));
+    }
     document.querySelector('#save').click();
     await new Promise(resolve => setTimeout(resolve, 50));
     const s = window.saved || {};

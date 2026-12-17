@@ -3945,8 +3945,15 @@ ${flapTooltipText(info)}
     return [...scopes];
   }
 
+  function rowWalletLink(scope) {
+    // A row can also contain a developer or counterparty link outside the maker cell.
+    const maker = scope.querySelector(TRACKER_MAKER_CELL) || scope;
+    const selector = 'a[href*="/address/"]';
+    return maker.matches(selector) ? maker : maker.querySelector(selector);
+  }
+
   function extractRowWalletAddress(scope) {
-    const link = scope.querySelector('a[href*="/address/"]');
+    const link = rowWalletLink(scope);
     const fromHref = walletAddressFromHref(link?.getAttribute('href'));
     if (fromHref) return fromHref;
     // GMGN 改版后追踪卡里的钱包名不一定还是 /address/ 链接了；page-bridge 从卡片数据
@@ -3955,7 +3962,7 @@ ${flapTooltipText(info)}
   }
 
   function extractRowWalletLabel(scope) {
-    const link = scope.querySelector('a[href*="/address/"]');
+    const link = rowWalletLink(scope);
     const text = String(link?.textContent || '').trim();
     return (text || scope.dataset?.gdhTrackNick || '').slice(0, 32);
   }
@@ -3977,16 +3984,16 @@ ${flapTooltipText(info)}
 
   function persistSpecialWallets(next, done) {
     const previous = Array.isArray(settings.specialWallets) ? settings.specialWallets : [];
-    settings.specialWallets = next;
-    rebuildSpecialWalletSet();
-    scanSpecialWallets();
+    const apply = wallets => {
+      settings.specialWallets = wallets;
+      rebuildSpecialWalletSet();
+      scanSpecialWallets();
+      document.querySelectorAll('.gdh-fomofeed[data-gdh-star-host]').forEach(syncFeedStar);
+    };
+    apply(next);
     chrome.storage.local.set({ specialWallets: next }, () => {
       const error = chrome.runtime?.lastError;
-      if (error) {
-        settings.specialWallets = previous;
-        rebuildSpecialWalletSet();
-        scanSpecialWallets();
-      }
+      if (error) apply(previous);
       done?.(!error);
     });
   }
@@ -4266,21 +4273,18 @@ ${flapTooltipText(info)}
           button.dataset.gdhStarLabel || '',
         );
       });
-      if (anchor instanceof HTMLElement && insertMode === 'after') {
-        // 钱包列表行：贴在名字链接后面（占位恒定，悬停才显形）。
-        button.classList.add('gdh-star-button--inline');
-        anchor.insertAdjacentElement('afterend', button);
-      } else if (anchor instanceof HTMLElement && insertMode === 'append') {
-        // 追踪事件卡：跟在 加仓/减仓 等动作文案末尾。
-        button.classList.add('gdh-star-button--inline');
-        anchor.appendChild(button);
-      } else {
-        // 兜底：绝对定位在卡片右侧（找不到动作容器时）。
-        host.appendChild(button);
-      }
     }
-    button.dataset.gdhStarAddr = address;
-    button.dataset.gdhStarLabel = label;
+    // A recycled row may receive its wallet link after the first scan, or replace it.
+    const inline = anchor instanceof HTMLElement && host.contains(anchor);
+    button.classList.toggle('gdh-star-button--inline', inline);
+    if (inline && insertMode === 'after') {
+      if (anchor.nextElementSibling !== button) anchor.after(button);
+    } else {
+      const parent = inline ? anchor : host;
+      if (button.parentElement !== parent) parent.appendChild(button);
+    }
+    if (button.dataset.gdhStarAddr !== address) button.dataset.gdhStarAddr = address;
+    if (button.dataset.gdhStarLabel !== label) button.dataset.gdhStarLabel = label;
     const starred = isSpecialWallet(address);
     const starColor = starred ? specialWalletColor(address) : '';
     const text = starred ? '★' : '☆';
@@ -4288,7 +4292,11 @@ ${flapTooltipText(info)}
     button.classList.toggle('is-starred', starred);
     button.classList.toggle('gdh-rainbow-text', starColor === 'rainbow');
     button.style.color = starred && starColor !== 'rainbow' ? starColor : '';
-    button.title = starred ? '取消特别关注' : '特别关注';
+    const title = starred ? '取消特别关注' : '特别关注';
+    if (button.title !== title) button.title = title;
+    if (button.getAttribute('aria-pressed') !== String(starred)) button.setAttribute('aria-pressed', String(starred));
+    const accessible = label ? title + ' · ' + label : title;
+    if (button.getAttribute('aria-label') !== accessible) button.setAttribute('aria-label', accessible);
 
     // 已关注且按钮是行内挂载时，旁边给一个当前色小色块，点开预设色浮层选色。
     let swatch = host.querySelector('.gdh-color-button');
@@ -4306,11 +4314,11 @@ ${flapTooltipText(info)}
             swatch.getBoundingClientRect(),
           );
         });
-        button.insertAdjacentElement('afterend', swatch);
       }
-      swatch.dataset.gdhStarAddr = address;
+      if (button.nextElementSibling !== swatch) button.after(swatch);
+      if (swatch.dataset.gdhStarAddr !== address) swatch.dataset.gdhStarAddr = address;
       applySwatchColor(swatch, specialWalletColor(address));
-      swatch.title = '选择高亮颜色 / 置顶';
+      if (!swatch.title) swatch.title = '选择高亮颜色 / 置顶';
     } else {
       swatch?.remove();
     }
@@ -4328,9 +4336,9 @@ ${flapTooltipText(info)}
   function applySpecialState(host, address) {
     if (isSpecialWallet(address)) {
       const color = specialWalletColor(address);
-      host.dataset.gdhSpecial = '1';
+      if (host.dataset.gdhSpecial !== '1') host.dataset.gdhSpecial = '1';
       if (color === 'rainbow') {
-        host.dataset.gdhSpRainbow = '1';
+        if (host.dataset.gdhSpRainbow !== '1') host.dataset.gdhSpRainbow = '1';
         host.style.removeProperty('--gdh-sp-bg');
         host.style.removeProperty('--gdh-sp-border');
       } else {
@@ -4359,6 +4367,28 @@ ${flapTooltipText(info)}
     return null;
   }
 
+  function syncTrackerStar(card, address, label) {
+    if (!address) {
+      if (card.dataset.gdhStarHost !== '1') return;
+      card.querySelectorAll('.gdh-star-button,.gdh-color-button').forEach(button => button.remove());
+      delete card.dataset.gdhStarHost;
+      applySpecialState(card, '');
+      return;
+    }
+    if (card.dataset.gdhStarHost !== '1') card.dataset.gdhStarHost = '1';
+    applySpecialState(card, address);
+    const link = card.classList.contains('gdh-fomofeed') ? card.querySelector('.gdh-fomofeed__name') : rowWalletLink(card);
+    const anchor = link || card.querySelector(TRACKER_MAKER_CELL) || findCardActionContainer(card);
+    const after = !!link || anchor?.matches('a,button');
+    ensureStarButton(card, address, label, anchor, after ? 'after' : 'append');
+  }
+
+  function syncFeedStar(card) {
+    // A FOMO handle alone is not a wallet. Also clear old controls on reused cards.
+    const address = settings.enableSpecialWallet === false ? '' : normalizeWalletAddress(card.dataset.gdhStrategyWallet);
+    syncTrackerStar(card, address, card.dataset.gdhStrategyNick || '');
+  }
+
   function scanSpecialWallets() {
     scanWalletFollowSettings();
     if (settings.enableSpecialWallet === false) {
@@ -4383,26 +4413,19 @@ ${flapTooltipText(info)}
     // 追踪事件卡：卡片即 <a>，钱包地址取内部 /address/ 链接。
     trackerCards().forEach((card) => {
       const address = extractRowWalletAddress(card);
+      syncTrackerStar(card, address, extractRowWalletLabel(card));
       if (!address) return;
-      if (card.dataset.gdhStarHost !== '1') card.dataset.gdhStarHost = '1';
-      applySpecialState(card, address);
       const tokenAddr = card.dataset.gdhTrackAddr || '';
       if (tokenAddr) {
         ensureTokenBlockButton(card, tokenAddr, card.dataset.gdhTrackSymbol || '');
         markBlockedHosts(card, !card.closest('[data-gdh-native-recycler="1"]') && isTokenBlocked(tokenAddr, (card.getAttribute('href') || '').match(/^\/(\w+)\/token\//)?.[1] || card.dataset.gdhTrackChain || ''));
       }
-      ensureStarButton(
-        card,
-        address,
-        extractRowWalletLabel(card),
-        findCardActionContainer(card),
-        'append',
-      );
     });
 
     // 钱包列表行：从地址链接爬到行容器。
     walletTableScopes().forEach((table) => {
       table.querySelectorAll('a[href*="/address/"]').forEach((link) => {
+        if (link.closest('[data-gdh-track-maker], [data-sentry-component="TrackingBody"], .gdh-fomofeed')) return;
         const row = findWalletTableRow(link);
         if (!(row instanceof HTMLElement)) return;
         const address = extractRowWalletAddress(row);
@@ -4951,9 +4974,14 @@ ${flapTooltipText(info)}
     // 同一笔成交反复识别成新推送。优先使用链上交易哈希；缺哈希时只组合 bridge
     // 从原始成交记录读取的绝对字段。稳定字段尚未就绪就等下一轮，不用动态 DOM 猜。
     const tx = String(card.dataset?.gdhTrackTx || '').trim().slice(0, 180);
-    if (tx) return `${address}|tx:${tx}`;
     const token = String(card.dataset?.gdhTrackAddr || '').trim().slice(0, 64);
     const side = String(card.dataset?.gdhTrackSide || '').trim().toLowerCase().slice(0, 12);
+    if (tx) {
+      const base = `${address}|tx:${tx}`;
+      const chain = String(card.dataset?.gdhTrackChain || '').trim().toLowerCase();
+      const asset = /^0x/i.test(token) ? token.toLowerCase() : token;
+      return asset && side ? `${base}|leg:${chain}:${asset}:${side}` : base;
+    }
     const ts = Number(card.dataset?.gdhTrackTs);
     if (!token || (side !== 'buy' && side !== 'sell') || !Number.isFinite(ts) || ts <= 0) return '';
     return `${address}|${token}|${side}|${Math.round(ts)}`;
@@ -5172,7 +5200,13 @@ ${flapTooltipText(info)}
     const link = node.matches('a[href]')
       ? node
       : node.querySelector('a[href]') || node.closest('a[href]');
-    const href = link?.getAttribute('href') || '';
+    let href = '';
+    try {
+      const url = new URL(link?.getAttribute('href') || '', location.origin);
+      if (url.origin === location.origin && /^\/[a-z0-9]+\/token\/[a-zA-Z0-9]+\/?$/.test(url.pathname)) {
+        href = url.pathname + url.search + url.hash;
+      }
+    } catch { /* A malformed target must not prevent the alert. */ }
     let dir = '';
     if (node.querySelector('.text-increase-100')) dir = 'up';
     else if (node.querySelector('.text-decrease-100')) dir = 'down';
@@ -5181,13 +5215,22 @@ ${flapTooltipText(info)}
       .filter((el) => el.children.length === 0)
       .map((el) => (el.textContent || '').trim())
       .filter(Boolean);
-    const labelIdx = texts.findIndex((t) => /价格|市值|price|mc|market/i.test(t) && t.length <= 8);
+    const labelIdx = texts.findIndex((t) => /价格|市值|\b(?:price|mc|market(?:\s+cap)?)\b/i.test(t) && t.length <= 20);
     const label = labelIdx >= 0 ? texts[labelIdx] : '';
     const value = labelIdx >= 0
       ? (texts.slice(labelIdx + 1).find((t) => /[\d$]/.test(t)) || '')
       : (texts.find((t) => /^[$≈]/.test(t)) || '');
     const symbol = texts.find((t) => t && t !== label && t !== value && t.length <= 24) || '';
     return { href, dir, label, value, symbol, raw: (node.textContent || '').replace(/\s+/g, ' ').trim() };
+  }
+
+  const remindToastState = new WeakMap();
+  function restoreRemindToast(node) {
+    const saved = remindToastState.get(node);
+    if (saved?.display) node.style.setProperty('display', saved.display, saved.priority);
+    else node.style.removeProperty('display');
+    delete node.dataset.gdhRemindTaken;
+    remindToastState.delete(node);
   }
 
   function showRemindCard(info) {
@@ -8098,23 +8141,29 @@ ${flapTooltipText(info)}
 
   function scanRemindToasts() {
     if (settings.enableRemindAlert === false) {
-      document.querySelectorAll('[data-gdh-remind-taken="1"]').forEach((node) => {
-        node.style.removeProperty('display');
-        delete node.dataset.gdhRemindTaken;
-      });
+      document.querySelectorAll('[data-gdh-remind-taken="1"]').forEach(restoreRemindToast);
       remindContainer?.remove();
       remindContainer = null;
       return;
     }
     document.querySelectorAll(REMIND_TOAST_SELECTOR).forEach((node) => {
-      if (node.dataset.gdhRemindTaken === '1') return;
-      node.dataset.gdhRemindTaken = '1';
+      const saved = remindToastState.get(node);
       try {
-        showRemindCard(remindInfoFromToast(node));
-        // 原生小 toast 收起，避免同一条提醒重复出现两次。
+        const info = remindInfoFromToast(node);
+        if (!info.raw || (info.label && !info.value)) {
+          if (saved) restoreRemindToast(node);
+          return;
+        }
+        const key = JSON.stringify([info.href, info.dir, info.symbol, info.label, info.value || info.raw]);
+        if (saved?.key === key) return;
+        showRemindCard(info);
+        // 原生组件会复用同一节点，只在对应提醒成功显示后收起。
+        remindToastState.set(node, { key, display: saved?.display ?? node.style.display,
+          priority: saved?.priority ?? node.style.getPropertyPriority('display') });
+        node.dataset.gdhRemindTaken = '1';
         node.style.setProperty('display', 'none', 'important');
       } catch {
-        node.style.removeProperty('display');
+        if (saved) restoreRemindToast(node);
       }
     });
   }
@@ -8713,6 +8762,7 @@ ${flapTooltipText(info)}
   const fomoFeedCards = new Map();
   const fomoFeedSeen = new Set();
   const FOMO_FEED_SEEN_MAX = 600;
+  const feedRequest = { fomo: 0, pump: 0 };
   let fomoFeedLastPollAt = 0;
   let pumpFeedLastPollAt = 0;
   let pumpDefaultWallets = new Set();
@@ -8883,14 +8933,15 @@ ${flapTooltipText(info)}
 
   function trackingFeedEventIdentity(ev) {
     const tx = trackingFeedNormalizedTx(ev?.tx);
-    if (tx) return `tx:${tx}`;
     const source = String(ev?.source || 'fomo');
     const addr = trackingFeedNormalizedAddress(ev?.addr);
-    const side = String(ev?.type || '');
+    const side = String(ev?.type || '').trim().toLowerCase();
     const principal = trackingFeedNormalizedAddress(ev?.pumpWallet || ev?.handle);
+    const chain = String(ev?.chain || '').trim().toLowerCase();
+    if (tx) return `tx:${tx}:${chain}:${addr}:${side}:${principal}`;
     const ts = Math.round((Number(ev?.ts) || 0) / 1000);
     const usd = Math.round((Number(ev?.usd) || 0) * 100);
-    if (addr && side && principal && ts) return `event:${source}:${addr}:${side}:${principal}:${ts}:${usd}`;
+    if (addr && side && principal && ts) return `event:${source}:${chain}:${addr}:${side}:${principal}:${ts}:${usd}`;
     return `key:${String(ev?.key || '')}`;
   }
 
@@ -8938,7 +8989,17 @@ ${flapTooltipText(info)}
     if (side !== 'buy' && side !== 'sell') return false;
     const tx = trackingFeedNormalizedTx(ev?.tx);
     const nativeTx = trackingFeedNormalizedTx(row?.tx);
-    if (tx && nativeTx) return tx === nativeTx;
+    if (tx && nativeTx) {
+      if (tx !== nativeTx) return false;
+      const addr = trackingFeedNormalizedAddress(ev?.addr);
+      const chain = String(ev?.chain || '').trim().toLowerCase();
+      const wallet = trackingFeedNormalizedAddress(ev?.pumpWallet);
+      if (addr && row.addr && addr !== row.addr) return false;
+      if (chain && row.chain && chain !== row.chain) return false;
+      if (row.side && side !== row.side) return false;
+      if (wallet && row.maker && wallet !== row.maker) return false;
+      return true;
+    }
     // FOMO 只有 handle，不能拿“同币 + 近额 + 近时”猜成原生钱包的交易。
     // 高频行情下大量用户会买相同金额；无法确认身份时保留推送。
     if (ev?.source !== 'pump') return false;
@@ -8998,14 +9059,15 @@ ${flapTooltipText(info)}
     if (!document.querySelector(TRACK_TAB_CELL) && !trackerCards().length
       && document.documentElement?.getAttribute('data-gdh-buy-aggregate-active') !== '1') return;
     fomoFeedLastPollAt = Date.now();
+    const request = ++feedRequest.fomo;
     try {
       chrome.runtime.sendMessage({ type: 'fomo-feed' }, (resp) => {
-        if (chrome.runtime.lastError) return;
+        if (chrome.runtime.lastError || request !== feedRequest.fomo) return;
         if (!resp?.ok) {
-          if (resp?.reason === 'not-connected') { fomoFeedEvents = []; publishBuyAggregateFeeds(['fomo']); scheduleScan(); }
+          if (['not-connected', 'session-changed'].includes(resp?.reason)) { fomoFeedEvents = []; publishBuyAggregateFeeds(['fomo']); scheduleScan(); }
           return;
         }
-        fomoFeedEvents = Array.isArray(resp.events) ? resp.events : [];
+        fomoFeedEvents = GdhMonitorFeedFilters.prepareCards(resp.events, trackingFeedEventIdentity);
         publishBuyAggregateFeeds();
         scheduleScan();
       });
@@ -9560,14 +9622,18 @@ ${flapTooltipText(info)}
 
   function fomoFeedCardFor(ev, cache = fomoFeedCards) {
     let el = cache.get(ev.key);
-    if (!el || !(el instanceof HTMLElement)) {
+    if (!(el instanceof HTMLElement) || GdhMonitorFeedFilters.cardChanged(el, ev)) {
+      const previous = el;
       el = buildFomoFeedCard(ev);
+      previous?.remove();
       cache.set(ev.key, el);
     }
+    el.gdhRenderedEvent = ev;
     globalThis.GdhBuyStrategies?.tagFeed(el, ev);
+    if (el.dataset.gdhStrategyWallet || el.dataset.gdhStarHost) syncFeedStar(el);
     applyFomoFeedTableLayout(el);
     // 相对时间只在文案变化时写，避免和 MutationObserver 互相触发
-    const timeEl = el.querySelector('.gdh-fomofeed__time');
+    const timeEl = el.querySelector('.gdh-fomofeed__time, .gdh-fomofeed__ttime');
     const next = fomoFeedRelTime(ev.ts);
     if (timeEl && timeEl.textContent !== next) timeEl.textContent = next;
     applyTrackerTokenRelation(el, ev.addr, ev.symbol, ev.chain, el.classList.contains('is-table'));
@@ -9599,14 +9665,15 @@ ${flapTooltipText(info)}
     if (!document.querySelector(TRACK_TAB_CELL) && !trackerCards().length
       && document.documentElement?.getAttribute('data-gdh-buy-aggregate-active') !== '1') return;
     pumpFeedLastPollAt = Date.now();
+    const request = ++feedRequest.pump;
     try {
       chrome.runtime.sendMessage({ type: 'pump-feed' }, (resp) => {
-        if (chrome.runtime.lastError) return;
+        if (chrome.runtime.lastError || request !== feedRequest.pump) return;
         if (!resp?.ok) {
-          if (resp?.reason === 'not-connected') { pumpFeedEvents = []; pumpDefaultWallets = new Set(); publishBuyAggregateFeeds(['pump']); scheduleScan(); }
+          if (['not-connected', 'session-changed'].includes(resp?.reason)) { pumpFeedEvents = []; pumpDefaultWallets = new Set(); publishBuyAggregateFeeds(['pump']); scheduleScan(); }
           return;
         }
-        pumpFeedEvents = Array.isArray(resp.events) ? resp.events : [];
+        pumpFeedEvents = GdhMonitorFeedFilters.prepareCards(resp.events, trackingFeedEventIdentity);
         pumpDefaultWallets = new Set(
           (Array.isArray(resp.defaultWallets) ? resp.defaultWallets : [])
             .map((item) => String(item || '')).filter(Boolean),
@@ -9837,7 +9904,8 @@ ${flapTooltipText(info)}
     for (const record of records) {
       const target = record.target instanceof Element ? record.target : record.target?.parentElement;
       if (record.attributeName === 'data-gdh-native-feed-key'
-        || (record.type === 'childList' && target?.closest('[data-gdh-native-recycler="1"]'))) {
+        || (record.type === 'childList' && target?.closest('[data-gdh-native-recycler="1"]')
+          && !target.closest('[data-gdh-xxw-view]'))) {
         scheduleNativeTrackerFeeds();
         return;
       }
@@ -10458,7 +10526,7 @@ ${flapTooltipText(info)}
 
   // 插件自己的节点每秒都在小改(fomo 卡时间文本、徽章 title 等)——这些变动
   // 不能再触发全量扫描,否则等于自己驱动自己每秒跑一遍全部扫描器。
-  const GDH_SELF_SELECTOR = '.gdh-panel-transparency-menu, .gdh-fomofeed-details, .gdh-buy-native-shell, .gdh-buy-monitor-root, .gdh-buy-monitor-tab, .gdh-sp-manage-modal, .gdh-priority-push, [data-gdh-fomo-key], [data-gdh-fomo-trending], .gdh-fomo-trending-panel, .gdh-similar-token-panel, .gdh-monitor-aggregate, .gdh-flap-row, .gdh-flap, .gdh-robinhood-row, .gdh-robinhood-chip, .gdh-robinhood-rwa-link, .gdh-robinhood-rwa-popover, .gdh-marked, .gdh-token-header-badges, .gdh-token-detail-badges, .gdh-token-marked-badges, .gdh-remind-card, .gdh-notification-launcher, .gdh-notification-panel, .gdh-fomo, .gdh-tooltip, .gdh-tokenblock';
+  const GDH_SELF_SELECTOR = '[data-gdh-xxw-view], [data-gdh-xx-part], [data-gdh-xxyy-switch], .gdh-panel-transparency-menu, .gdh-fomofeed-details, .gdh-buy-native-shell, .gdh-buy-monitor-root, .gdh-buy-monitor-tab, .gdh-sp-manage-modal, .gdh-priority-push, [data-gdh-fomo-key], [data-gdh-fomo-trending], .gdh-fomo-trending-panel, .gdh-similar-token-panel, .gdh-monitor-aggregate, .gdh-flap-row, .gdh-flap, .gdh-robinhood-row, .gdh-robinhood-chip, .gdh-robinhood-rwa-link, .gdh-robinhood-rwa-popover, .gdh-marked, .gdh-token-header-badges, .gdh-token-detail-badges, .gdh-token-marked-badges, .gdh-remind-card, .gdh-notification-launcher, .gdh-notification-panel, .gdh-fomo, .gdh-tooltip, .gdh-tokenblock';
   const observer = new MutationObserver((records) => {
     scheduleNativeTrackerFeedMutations(records);
     for (const record of records) {
@@ -10594,10 +10662,21 @@ ${flapTooltipText(info)}
         continue;
       }
       if (key === 'monitorFomoConfig') {
+        if (!change.newValue?.connected || change.oldValue?.wallet !== change.newValue.wallet) {
+          feedRequest.fomo++;
+          fomoFeedLastPollAt = 0;
+          fomoFeedEvents = [];
+        }
         loadMonitorFomoCfg(change.newValue);
         continue;
       }
       if (key === 'monitorPumpConfig') {
+        if (!change.newValue?.connected || change.oldValue?.wallet !== change.newValue.wallet) {
+          feedRequest.pump++;
+          pumpFeedLastPollAt = 0;
+          pumpFeedEvents = [];
+          pumpDefaultWallets = new Set();
+        }
         loadMonitorPumpCfg(change.newValue);
         continue;
       }

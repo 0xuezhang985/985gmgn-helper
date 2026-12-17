@@ -1,0 +1,154 @@
+/* Native-node adapters for the XXYY source contract. No GMGN data or event handlers are replaced. */
+@media (forced-colors: none) {
+  html[data-gdh-xxyy-mode="xxyy"][data-gdh-xxyy-colors="standard"] {--xx-native-up:var(--xx-up);--xx-native-down:var(--xx-down);}
+  html[data-gdh-xxyy-mode="xxyy"][data-gdh-xxyy-colors="reverse"] {--xx-native-up:var(--xx-down);--xx-native-down:var(--xx-up);}
+  @scope (html.dark[data-gdh-xxyy-wallet="xxyy"] [data-sentry-component="WalletTrack"][data-gdh-xxw-body]) {
+    :scope {
+      background: var(--xx-surface) !important; color: var(--xx-ink);
+      font-family: var(--xx-font);
+    }
+    :scope > .flex-col > .flex-col:first-child::before {
+      content: attr(data-gdh-xxyy-title); display: block; box-sizing: border-box;
+      padding-inline: 7px; height: 30px; line-height: 29px;
+      font-size: 14px; font-weight: var(--xx-title-weight); border-bottom: 1px solid var(--xx-chip);
+    }
+    .pi-tabs-nav, [data-sentry-component="TrackingHeader"] {background-color: var(--xx-surface) !important;}
+    .pi-tabs-nav-list {gap: 0 !important;}
+    .pi-tabs-tab {margin: 0 !important; padding-inline: 4px !important; background: var(--xx-panel); border-radius: 3px;}
+    .pi-tabs-tab .pi-tabs-tab-btn {color: var(--xx-muted) !important; font-size: 12px; box-shadow: none !important;}
+    .pi-tabs-tab-active {background: var(--xx-chip);}
+    .pi-tabs-tab-active .pi-tabs-tab-btn {color: var(--xx-ink) !important; font-weight: 700;}
+    .g-table-recycler-scroll {background: var(--xx-surface);}
+    /* Zoom the scrollport, not its track: the recycler still measures and scrolls
+       in native 64.5px slots. The row counter-zoom keeps text and controls 1:1. */
+    .g-table-recycler-scroll[data-gdh-xxw-legacy] {
+      zoom: calc(102 / 64.5);
+      & > div > [data-recycler-key] > a[data-sentry-component="TrackerListItem"].h-\[64\.5px\]:has([data-testid="follow-tracking-row-maker"]):has([data-testid="follow-tracking-row-symbol"]) {
+        zoom: calc(64.5 / 102); height: var(--xx-card-h) !important; box-sizing: border-box;
+        display: grid !important; grid-template-columns: auto auto minmax(0, 1fr) auto;
+        grid-template-rows: repeat(4, var(--xx-track-line)); align-content: center; align-items: center;
+        justify-content: normal; gap: var(--xx-card-gap) 4px !important; padding: var(--xx-card-y) 5px !important;
+        background: var(--xx-surface) !important; border: 0 !important; box-shadow: inset 0 -1px var(--xx-panel);
+        font: var(--xx-track-font)/var(--xx-track-line) var(--xx-font); color: var(--xx-muted);
+        &:hover {background: #18181c !important;}
+        &:focus-visible {outline: 2px solid #849fff; outline-offset: -2px;}
+        &::before {content: attr(data-gdh-xxyy-time); grid-area: 1 / 1 / 2 / 4; color: var(--xx-muted); white-space: nowrap; pointer-events: none;}
+        & > span.pointer-events-none {display: none;}
+        & > div:has([data-testid="follow-tracking-row-maker"]),
+        & > div:has([data-testid="follow-tracking-row-symbol"]),
+        & > div > div:has(> [data-testid="follow-tracking-row-maker"]),
+        & > div > div:has(> [data-testid="follow-tracking-row-amount"]) {display: contents !important;}
+        & > div:has([data-testid="follow-tracking-row-maker"]) > div:last-child:not(:has([data-testid])) {
+          grid-area: 1 / 4; justify-self: end; color: var(--xx-muted) !important; font-size: 12px;
+        }
+        & [data-testid="follow-tracking-row-maker"] {
+          grid-area: 2 / 1 / 3 / -1; min-width: 0; gap: 4px;
+          & a {color: var(--xx-ink) !important; font-size: 14px; font-weight: var(--xx-maker-weight);}
+          & a[data-sentry-component="BaseLink"]::before {content: "[ ";}
+          & a[data-sentry-component="BaseLink"]::after {content: " ]";}
+          & > div:has(> img):first-child {width: var(--xx-avatar); height: var(--xx-avatar); border-radius:50%;}
+        }
+        & div:has(> [data-testid="follow-tracking-row-side"]) {
+          grid-area: 3 / 1; margin: 0; color: var(--xx-muted); font-size: 12px; gap: 2px;
+        }
+        & [data-testid="follow-tracking-row-side"] {
+          padding-inline-start: 14px; background: radial-gradient(circle at 5px 50%, var(--xxyy-side,var(--xx-muted)) 0 4.5px, transparent 5.5px);
+        }
+        & [data-testid="follow-tracking-row-side"]::before {content: attr(data-gdh-xxyy-prefix);}
+        & [data-testid="follow-tracking-row-side"]::after {content: attr(data-gdh-xxyy-suffix);}
+        & [data-testid="follow-tracking-row-side"] {color: var(--xx-muted) !important;}
+        &:is(.bg-green-400,[data-gdh-xxyy-direction="buy"]) {--xxyy-side: var(--xx-native-up, rgb(var(--color-increase-200)));}
+        &:is(.bg-red-400,[data-gdh-xxyy-direction="sell"]) {--xxyy-side: var(--xx-native-down, rgb(var(--color-decrease-200)));}
+        & [data-testid="follow-tracking-row-amount"] {grid-area: 3 / 2; gap: 2px;}
+        & [data-testid="follow-tracking-row-amount"] > div {font-size: 12px; margin: 0; color: var(--xx-muted) !important;}
+        & [data-testid="follow-tracking-row-symbol"] {
+          grid-area: 3 / 3 / 4 / -1; min-width: 0; gap: 3px; width: fit-content; max-width: 100%;
+          overflow-x: auto !important; overflow-y: hidden; scrollbar-width: none;
+        }
+        & [data-testid="follow-tracking-row-symbol"] > span.whitespace-nowrap {
+          padding: var(--xx-symbol-padding); border-radius: 0 var(--xx-badge-radius) var(--xx-badge-radius) 0; background: var(--xx-chip);
+          overflow: hidden; text-overflow: ellipsis; flex: 0 0 auto; max-width: var(--xx-symbol-max);
+          color: var(--xx-ink) !important; font-size: var(--xx-symbol-size); font-weight: var(--xx-maker-weight);
+        }
+        /* Vue's .btn-token groups the token picture and name, not the adjacent
+           native chain/bot badges or buttons. Join only that verified pair. */
+        & [data-testid="follow-tracking-row-symbol"] > div:first-child:has(> img):has(+ span.whitespace-nowrap) {
+          width: var(--xx-badge-pic); height: var(--xx-badge-pic);
+          border-radius:var(--xx-badge-radius) 0 0 var(--xx-badge-radius); overflow:hidden; margin-inline-end:-3px;
+          background:var(--xx-chip);
+          & > img {height:100%;width:100%;object-fit:cover;border-radius:0;}
+        }
+        & [data-testid="follow-tracking-row-symbol"] > span.whitespace-nowrap {height:var(--xx-badge-pic);line-height:var(--xx-badge-pic);}
+        & > div:has([data-testid="follow-tracking-row-symbol"]) > div:last-child:not(:has([data-testid])) {
+          grid-area: 4 / 1 / 5 / -1; justify-self: start; font-size: 12px; color: var(--xx-muted) !important;
+        }
+        & > div:has([data-testid="follow-tracking-row-symbol"]) > div:last-child:not(:has([data-testid])) .text-text-100 {color: inherit !important;}
+      }
+    }
+  }
+  /* Only the detail panel with GMGN's native generated tab titles, not other
+     .pi-tabs in the wallet, global navigation, modal, or trade ticket. */
+  @scope (html.dark[data-gdh-xxyy-dashboard="xxyy"] [data-sentry-component="TokenCenter"] .pi-tabs[data-gdh-xx-themed]) {
+    :scope, :scope > .pi-tabs-content-holder {background-color: var(--xx-surface) !important;}
+    :scope > .pi-tabs-nav {
+      min-height: var(--xx-nav-h); height: auto !important; margin: 0 !important;
+      padding-inline: 3px !important; border-bottom: 1px solid var(--xx-chip) !important; background: var(--xx-surface) !important;
+    }
+    :scope > .pi-tabs-nav .pi-tabs-nav-list {gap: 0 !important; min-height: var(--xx-tab-h);}
+    :scope > .pi-tabs-nav .pi-tabs-tab {
+      margin: 0 !important; box-sizing: border-box; padding: var(--xx-tab-padding) !important; min-height: var(--xx-tab-h); height: auto !important;
+    }
+    :scope > .pi-tabs-nav .pi-tabs-tab-btn {
+      color: var(--xx-ink) !important; font: var(--xx-tab-weight) var(--xx-tab-font)/20px var(--xx-font);
+      box-shadow: none !important;
+    }
+    :scope > .pi-tabs-nav .pi-tabs-tab-active {background: var(--xx-panel); box-shadow: inset 0 -1px var(--xx-ink);}
+    :scope > .pi-tabs-nav .pi-tabs-tab-active .pi-tabs-tab-btn {color: var(--xx-ink) !important; font-weight: var(--xx-tab-current);}
+    [data-sentry-component="TableNew"], .gmgn-table-container {
+      background-color: var(--xx-surface) !important;
+      --color-bg-100: 17 17 20; --color-card-100: 17 17 20; --color-line-50: 24 24 26;
+      --color-hover-100: 27 27 32; --color-text-300: 141 143 158;
+    }
+    [data-sentry-component="TableHeader"], .gmgn-table-header {
+      background-color: var(--xx-surface) !important; color: var(--xx-muted); box-shadow: inset 0 -1px var(--xx-panel);
+    }
+    [data-sentry-component="TableHeader"] > .flex-row {
+      min-height:var(--xx-trade-hd-h);font-size:var(--xx-cell-font);
+      & [data-sentry-component="Title"] {font-size:var(--xx-cell-font);line-height:var(--xx-cell-line);color:var(--xx-muted);}
+    }
+    /* Move whole cells with their original handlers. Only the known native
+       schema qualifies: a switched/hidden column must not be relabelled. */
+    [data-sentry-component="TableNew"][data-gdh-xx-native-order] {
+      & :is([data-sentry-component="TableHeader"] > .flex-row,[data-sentry-component="ActivityItemViewNew"]) {
+        & > :nth-child(1) {order: -5;}
+        & > :nth-child(2) {order: -4;}
+        & > :nth-child(3) {order: -3;}
+        & > :nth-child(4) {order: -1;}
+        & > :nth-child(5) {order: -2;}
+      }
+    }
+    [data-sentry-component="ActivityItemViewNew"] {
+      background-color: var(--xx-surface); box-shadow: 0 1px var(--xx-panel); font-variant-numeric:normal;
+      &:hover {background-color: #1b1b20;}
+      &:has(> div > .text-increase-200):not(:has(> div > .text-decrease-200)) {--xxyy-trade-ink: var(--xx-native-up, rgb(var(--color-increase-200)));}
+      &:has(> div > .text-decrease-200):not(:has(> div > .text-increase-200)) {--xxyy-trade-ink: var(--xx-native-down, rgb(var(--color-decrease-200)));}
+      & > div:not([data-gdh-xx-split]) > :is(div,span):not([data-sentry-component="OperationCellView"]),
+      & > :first-child :is(a,.text-text-300),
+      & [data-sentry-component="MakerInfo"] :is(.text-text-100,.text-text-200).truncate,
+      & [data-sentry-component="MakerCount"] {
+        color: var(--xxyy-trade-ink, inherit) !important; font-weight: var(--xx-cell-strong) !important; font-size: var(--xx-cell-font) !important; line-height: var(--xx-cell-line) !important;
+      }
+      & [data-sentry-component="TotalCellContent"]::before {opacity: 0;}
+      & > :is(:first-child,:nth-child(2)) > div, & > :first-child :is(a,.text-text-300) {
+        font-weight:var(--xx-cell-weight) !important;
+      }
+    }
+    .gmgn-table-row > td {box-shadow: inset 0 -1px var(--xx-line);font-variant-numeric:normal;}
+    .gmgn-table-container thead th {
+      background-color:var(--xx-surface);color:var(--xx-muted);
+      font:var(--xx-holders-hd-weight) var(--xx-cell-font)/var(--xx-cell-line) var(--xx-font);
+      height:var(--xx-holders-hd-h);box-shadow:inset 0 -1px var(--xx-edge);
+    }
+    .gmgn-table-container .gmgn-table-row:hover > td {background-color:var(--xx-panel);}
+  }
+}
