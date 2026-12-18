@@ -1,6 +1,7 @@
 'use strict';
 
 importScripts('buy-strategies.js', 'priority-push.js', 'genius-fees.js');
+importScripts('monitor-feed-filters.js');
 
 const NATIVE_HOST = 'com.xuezhang985.gmgn_helper';
 const RELEASES_URL = 'https://github.com/0xuezhang985/985gmgn-helper/releases/latest';
@@ -501,10 +502,11 @@ async function requestBrewMarketsInGmgnPage(addresses) {
   return { items, failedBatches, totalBatches: batches.length };
 }
 
-async function waitForBrewGmgnTab(tabId) {
+async function waitForMarketTab(tabId) {
   for (let attempt = 0; attempt < 40; attempt += 1) {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (tab?.status === 'complete') return true;
+    if (!tab) return false;
+    if (tab.status === 'complete' && !tab.discarded && !tab.pendingUrl) return true;
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
   return false;
@@ -552,6 +554,7 @@ async function loadBrewMarketCache() {
   return brewMarketCache;
 }
 
+const temporaryMarketTabs = new Set();
 async function fetchBrewGmgnMarkets(tokens, refreshMode = 'cache') {
   const marketCache = await loadBrewMarketCache();
   const plan = brewMarketRefreshPlan(tokens, marketCache, refreshMode);
@@ -567,8 +570,9 @@ async function fetchBrewGmgnMarkets(tokens, refreshMode = 'cache') {
     if (!tab) {
       tab = await chrome.tabs.create({ url: 'https://gmgn.ai/?chain=bsc', active: false });
       temporaryTabId = tab?.id;
+      if (Number.isInteger(temporaryTabId)) temporaryMarketTabs.add(temporaryTabId);
     }
-    if (!Number.isInteger(tab?.id) || (tab.status !== 'complete' && !await waitForBrewGmgnTab(tab.id))) {
+    if (!Number.isInteger(tab?.id) || (tab.status !== 'complete' && !await waitForMarketTab(tab.id))) {
       throw new Error('GMGN 本地资源页加载超时');
     }
     const execution = await chrome.scripting.executeScript({
@@ -614,7 +618,9 @@ async function fetchBrewGmgnMarkets(tokens, refreshMode = 'cache') {
       refreshedAll: plan.full,
     };
   } finally {
-    if (Number.isInteger(temporaryTabId)) chrome.tabs.remove(temporaryTabId).catch(() => {});
+    if (Number.isInteger(temporaryTabId)) {
+      chrome.tabs.remove(temporaryTabId).catch(() => {}).finally(() => temporaryMarketTabs.delete(temporaryTabId));
+    }
   }
 }
 
@@ -3531,7 +3537,98 @@ async function setXxyyResources(sender, on) {
   }
 }
 
+// BEGIN 985 TRADE ROUTING
+function selectTradeTab(tabs, source, chain) {
+  const debotSupported = !['tron', 'blast', 'arbitrum'].includes(chain);
+  let best = null;
+  for (const tab of tabs) {
+    if (!Number.isInteger(tab.id) || tab.id === source.id || tab.incognito !== source.incognito ||
+        temporaryMarketTabs.has(tab.id)) continue;
+    const url = tab.pendingUrl || tab.url || '';
+    const gmgn = url.startsWith('https://gmgn.ai/');
+    if (!gmgn && !(debotSupported && url.startsWith('https://debot.ai/'))) continue;
+    const sameWindow = tab.windowId === source.windowId;
+    const split = sameWindow && Number.isInteger(source.splitViewId) && source.splitViewId >= 0 &&
+      tab.splitViewId === source.splitViewId;
+    const rank = (split ? 4 : sameWindow ? 2 : 0) + Number(gmgn);
+    if (!best || rank > best.rank || (rank === best.rank && (tab.lastAccessed || 0) > (best.tab.lastAccessed || 0))) {
+      best = { tab, gmgn, split, rank };
+    }
+  }
+  return best;
+}
+
+// MAIN world, top frame only. The target may predate an extension upgrade.
+// Never assign location, click trading controls, or reload on a failed route.
+async function routeTradeToken(gmgn, chain, address) {
+  if (location.origin !== (gmgn ? 'https://gmgn.ai' : 'https://debot.ai')) return false;
+  const sameAddress = value => ['sol', 'tron'].includes(chain) ? value === address : value.toLowerCase() === address.toLowerCase();
+  if (gmgn) {
+    const path = '/' + chain + '/token/';
+    if (location.pathname.startsWith(path) && sameAddress(location.pathname.slice(path.length))) return true;
+    const router = window.next?.router;
+    if (typeof router?.push !== 'function') return false;
+    const result = await router.push(path + address);
+    return result !== false && location.pathname.startsWith(path) && sameAddress(location.pathname.slice(path.length));
+  }
+  // Preserve the current DeBot invite prefix, never take one from 985.
+  const current = location.pathname.match(/^\/token\/([a-z0-9_-]+)\/([a-zA-Z0-9_-]{1,64}_)?([a-zA-Z0-9]+)\/?$/);
+  if (current?.[1] === chain && sameAddress(current[3])) return true;
+  const href = '/token/' + chain + '/' + (current?.[2] || '') + address;
+  document.dispatchEvent(new CustomEvent('gdh-debot-navigate', { detail: { href } }));
+  return location.pathname === href;
+}
+
+async function openMonitorTradeToken(sender, token) {
+  const source = await chrome.tabs.get(sender.tab.id);
+  if (!source.url || new URL(source.url).origin !== new URL(sender.url).origin) return false;
+  const { chain, address } = token;
+  const tabs = await chrome.tabs.query({ windowType: 'normal' });
+  const target = selectTradeTab(tabs, source, chain);
+  if (!target) {
+    const url = 'https://gmgn.ai/' + chain + '/token/' + address;
+    await chrome.tabs.create({ windowId: source.windowId, url, active: true });
+    return true;
+  }
+  const { tab, gmgn, split } = target;
+  const activate = async () => {
+    if (split) return; // Keep keyboard focus on 985 in split view.
+    await chrome.tabs.update(tab.id, { active: true });
+    if (tab.windowId !== source.windowId) await chrome.windows.update(tab.windowId, { focused: true });
+  };
+  const wake = tab.discarded || tab.frozen;
+  if (wake) await activate();
+  if ((tab.discarded || tab.status === 'loading' || tab.pendingUrl) && !await waitForMarketTab(tab.id)) return false;
+  let timer;
+  try {
+    const [navigation] = await Promise.race([
+      chrome.scripting.executeScript({
+        target: { tabId: tab.id }, world: 'MAIN', func: routeTradeToken, args: [gmgn, chain, address],
+      }),
+      new Promise(resolve => { timer = setTimeout(() => resolve([]), 12000); }),
+    ]);
+    if (navigation?.result !== true) return false;
+  } finally { clearTimeout(timer); }
+  if (!wake) await activate();
+  return true;
+}
+
+// Serialize clicks so the second sees the tab being opened by the first.
+let monitorTradeQueue = Promise.resolve();
+function queueMonitorTrade(message, sender) {
+  if (!quickSender(sender, QUICK_985_ORIGINS)) return Promise.resolve(false);
+  const token = GdhMonitorFeedFilters.tradeToken(message.href);
+  if (!token) return Promise.resolve(false);
+  monitorTradeQueue = monitorTradeQueue.then(() => openMonitorTradeToken(sender, token)).catch(() => false);
+  return monitorTradeQueue;
+}
+// END 985 TRADE ROUTING
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === '985-open-trade-token') {
+    queueMonitorTrade(message, sender).then(ok => sendResponse({ ok }));
+    return true;
+  }
   if (message?.type === 'gdh-xxyy-resources') {
     setXxyyResources(sender, message.on === true).then(sendResponse).catch(() => sendResponse({ ok: false }));
     return true;

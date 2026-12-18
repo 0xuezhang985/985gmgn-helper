@@ -4,6 +4,42 @@
   if (window.__gdhContentStarted) return;
   window.__gdhContentStarted = true;
 
+  // BEGIN 985 TRADE LINKS
+  if (window.top === window && ['https://985monitor.xyz', 'https://www.985monitor.xyz', 'https://985.nz', 'https://www.985.nz'].includes(location.origin)) {
+    let enabled = false;
+    chrome.storage.local.get({ enabled: true }, (prefs) => { enabled = prefs.enabled !== false; });
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes.enabled) enabled = changes.enabled.newValue !== false;
+    });
+    function reportTradeError() {
+      document.getElementById('gdh-trade-error')?.remove();
+      const node = document.createElement('div');
+      node.id = 'gdh-trade-error';
+      node.setAttribute('role', 'status');
+      node.style.cssText = 'position:fixed;bottom:48px;left:50%;transform:translateX(-50%);z-index:2147483647;pointer-events:none;padding:10px 14px;border-radius:8px;background:#211e1c;color:#fff;font:14px/1.5 sans-serif;box-shadow:0 3px 20px #0008';
+      node.textContent = document.documentElement.lang.toLowerCase().startsWith('zh')
+        ? '未能切换代币，未强制刷新。按住 Ctrl / ⌘ 点击可另开标签。'
+        : 'Could not switch tokens. No forced reload. Ctrl / ⌘ + click to open a new tab.';
+      document.body.appendChild(node);
+      setTimeout(() => node.remove(), 4500);
+    }
+    // 985 stops propagation in document capture, so intercept on window, before it.
+    window.addEventListener('click', (e) => {
+      if (!enabled || !e.isTrusted || e.defaultPrevented || e.button !== 0 ||
+          e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || !chrome.runtime?.id) return;
+      const link = e.target.closest?.('a.ca-trade-btn, a.fomo-trade-btn');
+      const href = link?.href;
+      if (!globalThis.GdhMonitorFeedFilters?.tradeToken(href)) return;
+      try {
+        const request = chrome.runtime.sendMessage({ type: '985-open-trade-token', href });
+        e.preventDefault();
+        e.stopPropagation();
+        request.then(result => { if (!result?.ok) reportTradeError(); }, reportTradeError);
+      } catch { /* Extension reloading: leave the original link alone. */ }
+    }, true);
+  }
+  // END 985 TRADE LINKS
+
   // BEGIN 985 X QUICK FOLLOW UI
   function installMonitorQuickFollowPresence() {
     if (window.top !== window || !['https://985monitor.xyz', 'https://www.985monitor.xyz', 'https://985.nz', 'https://www.985.nz'].includes(location.origin)) return;

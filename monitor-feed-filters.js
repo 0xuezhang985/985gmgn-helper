@@ -93,5 +93,16 @@
     return prev !== event && (!prev || cardFields.some(key => prev[key] !== event[key]));
   }
 
-  return { captureChannels, chainOf, allowed, typeShown, accountKey, prepareCards, cardChanged };
+  // Only accept 985's direct token buttons. Never infer a chain from a bare address.
+  function tradeToken(href) {
+    if (typeof href !== 'string') return null;
+    const match = /^https:\/\/gmgn\.ai\/(sol|bsc|eth|base|tron|blast|monad|megaeth|hyperevm|xlayer|robinhood|arc|stable|arb|arbitrum)\/token\/([a-zA-Z0-9]+)\/?$/.exec(href);
+    if (!match) return null;
+    const [, slug, address] = match;
+    const valid = slug === 'sol' ? /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
+      : slug === 'tron' ? /^T[1-9A-HJ-NP-Za-km-z]{33}$/ : /^0x[a-fA-F0-9]{40}$/;
+    return valid.test(address) ? { chain: slug === 'arb' ? 'arbitrum' : slug, address } : null;
+  }
+
+  return { captureChannels, chainOf, allowed, typeShown, accountKey, prepareCards, cardChanged, tradeToken };
 });

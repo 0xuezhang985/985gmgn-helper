@@ -166,17 +166,17 @@ footer .site-revision{width:100%;font-family:var(--mono);font-size:11px}
  <p data-zh="钱包动态、代币信息与重点提醒，直接融入 GMGN 和 DeBot。" class="tagline">Wallet activity, token context, and alerts. Right inside GMGN and DeBot.</p>
  <p data-zh="把 FOMO / Pump 买卖带进追踪流，聚合买入动向、对比相似币，让重要交易持续可见；不自动执行交易。" class="sub">Bring FOMO and Pump into tracking. Compare similar tokens. Keep important buys in view—without automatic trading.</p>
  <div class="dl">
-  <a data-zh="下载 Windows 安装器 (.exe)" class="btn btn-gold" id="dl-exe" href="dl/985gmgn-helper-setup-v0.46.132.exe" download>Download for Windows (.exe)</a>
+  <a data-zh="下载 Windows 安装器 (.exe)" class="btn btn-gold" id="dl-exe" href="dl/985gmgn-helper-setup-v0.46.133.exe" download>Download for Windows (.exe)</a>
   <a id="dl-mac" data-zh="Mac 安装说明" class="btn btn-ghost" href="#mac">Mac setup</a>
-  <a data-zh="手动安装 (.zip)" class="btn btn-ghost" id="dl-zip" href="dl/985gmgn-helper-v0.46.132.zip" download>Manual install (.zip)</a>
-  <span class="ver" id="ver"><span data-zh="最新版本">Latest release</span> <b id="release-version">v0.46.132</b></span>
+  <a data-zh="手动安装 (.zip)" class="btn btn-ghost" id="dl-zip" href="dl/985gmgn-helper-v0.46.133.zip" download>Manual install (.zip)</a>
+  <span class="ver" id="ver"><span data-zh="最新版本">Latest release</span> <b id="release-version">v0.46.133</b></span>
  </div>
  <p data-zh="Windows 安装器 · 支持 Chrome / Edge · 代码开源。插件内观点翻译需浏览器支持并下载本地语言包。" class="env">Windows installer · Chrome and Edge · Open source. In-extension translation requires a supported browser and a local language pack.</p>
 </header>
 <section class="wrap" id="features">
  <div class="sec-head rv"><span class="sec-no">01</span><h2 data-zh="不只看推送，更看懂追踪。">Your tracking, with more context.</h2></div>
  <p data-zh="以下介绍以当前公开版为准，GMGN 专属功能会单独标明；界面示意使用演示数据。" class="sec-lede rv">Features below are available in the public release. GMGN-only tools are marked; interface previews use illustrative data.</p>
-  <p class="sec-lede rv" data-zh="v0.46.132：新增 Mac 更新器支持。首次安装后，直接在插件中查看说明、更新、跳过或回退版本。">New in v0.46.132: Mac updater support. After setup, read release notes, update, skip or roll back in the extension.</p>
+  <p class="sec-lede rv" data-zh="v0.46.133：点击 985monitor 的「交易」，直接在已打开的 GMGN 或 DeBot 切换代币。支持 Chrome 拆分视图。">New in v0.46.133: Open tokens from 985monitor in an existing GMGN or DeBot tab, including Chrome Split View.</p>
 
 <div class="feat rv">
   <div><h3 data-zh="FOMO / Pump，融入原生追踪流。">One feed. Multiple sources.</h3><ul><li data-zh="在 GMGN / DeBot 钱包追踪中，按时间混排 FOMO 和 Pump 成交；来源标签与链色细条帮助区分推送。">Mix FOMO and Pump trades with wallet activity in timestamp order on GMGN and DeBot. Source labels and chain-color strips keep each event recognizable.</li>
@@ -227,7 +227,7 @@ footer .site-revision{width:100%;font-family:var(--mono);font-size:11px}
  <div class="alt rv" id="mac">
   <b data-zh="macOS · Chrome 和 Edge · Apple 芯片与 Intel">macOS · Chrome and Edge · Apple silicon and Intel</b>
   <p id="mac-pending" data-zh="本版暂未提供已公证的 Mac 安装包。可在 Mac 上从源码安装更新器，需 Go 1.22+ 和 Python 3。普通插件 ZIP 需要手动更新。">A notarized installer is not available for this release. Build the updater on your Mac with Go 1.22+ and Python 3, or install the extension ZIP without one-click updates.</p>
-  <a id="mac-source" href="https://github.com/0xuezhang985/985gmgn-helper/blob/v0.46.132/native-updater/mac/README.md" data-zh="Mac 源码安装说明">Mac setup from source</a>
+  <a id="mac-source" href="https://github.com/0xuezhang985/985gmgn-helper/blob/v0.46.133/native-updater/mac/README.md" data-zh="Mac 源码安装说明">Mac setup from source</a>
   <div id="mac-ready" hidden>
    <a id="mac-package" class="btn btn-gold" data-zh="下载 Mac 安装器 (.pkg)">Download for Mac (.pkg)</a>
    <p data-zh="运行安装包，在 chrome://extensions 或 edge://extensions 开启开发者模式，选择「加载已解压的扩展程序」。按 ⌘⇧G 粘贴下面的路径。">Run the installer. In chrome://extensions or edge://extensions, enable Developer mode and choose Load unpacked. Press ⌘⇧G and paste the path below.</p>
@@ -235,7 +235,7 @@ footer .site-revision{width:100%;font-family:var(--mono);font-size:11px}
    <p data-zh="旧版用户请先备份设置，不要卸载原扩展。切换到上述目录后，在插件中检查更新。更新会刷新交易页，请先确认没有未提交的交易。">Back up your settings before switching folders. Do not uninstall your existing extension. Check for updates in Better GMGN. Updating reloads trading tabs, so finish any pending trades first.</p>
   </div>
  </div>
- <div class="alt rv"><b data-zh="想手动安装？">Prefer manual installation?</b><p data-zh="解压 ZIP，在 chrome://extensions 或 edge://extensions 开启开发者模式，加载解压目录。仅用 ZIP 安装不包含本地一键更新器。">Extract the ZIP, open chrome://extensions or edge://extensions, enable Developer mode, and load the extracted folder. ZIP-only installation does not include the native one-click updater.</p><p class="env"><span data-zh="当前安装器文件：">Current installer file:</span> <span class="path" id="exe-name">985gmgn-helper-setup-v0.46.132.exe</span></p></div></section>
+ <div class="alt rv"><b data-zh="想手动安装？">Prefer manual installation?</b><p data-zh="解压 ZIP，在 chrome://extensions 或 edge://extensions 开启开发者模式，加载解压目录。仅用 ZIP 安装不包含本地一键更新器。">Extract the ZIP, open chrome://extensions or edge://extensions, enable Developer mode, and load the extracted folder. ZIP-only installation does not include the native one-click updater.</p><p class="env"><span data-zh="当前安装器文件：">Current installer file:</span> <span class="path" id="exe-name">985gmgn-helper-setup-v0.46.133.exe</span></p></div></section>
 <section class="wrap" id="setup"><div class="sec-head rv"><span class="sec-no">03</span><h2 data-zh="按需连接，按需开启。">Connect only what you need.</h2></div><p data-zh="各项功能独立开关；相似币浮窗、策略与声音提醒需要按需开启。" class="sec-lede rv">Most tools have separate switches. Similar-token panels, strategies and audio alerts are opt-in.</p>
 <div class="steps rv"><div class="step"><div><h4 data-zh="打开 GMGN 或 DeBot">Open GMGN or DeBot</h4><p data-zh="追踪页查看混排动态，代币页使用 FOMO 小窗；聚合监控与战壕增强为 GMGN 专属。">Use a tracking page for mixed activity, or a token page for the FOMO panel. Aggregate Monitor and trench enhancements are GMGN-specific.</p></div></div><div class="step"><div><h4 data-zh="连接 985monitor 账号">Connect your 985monitor account</h4><p data-zh="在同一浏览器配置文件中登录 985monitor，连接 FOMO/Pump 推送和账号过滤规则。账号会话失效时停止推送，不回退到公共全量源。">Sign in to 985monitor in the same browser profile to connect FOMO/Pump feeds and your account filters. If that session becomes invalid, the feeds pause rather than falling back to a public feed.</p></div></div><div class="step"><div><h4 data-zh="登录 FOMO 以使用小窗">Sign in to FOMO for its panel</h4><p data-zh="查看 FOMO 持有人和观点需登录自己的 fomo.family 账号；无法续期时，小窗会提供重新登录指引。">For FOMO holders and theses, sign in to fomo.family with your own account. The panel provides a sign-in guide when renewal is no longer possible.</p></div></div></div></section>
 <section class="wrap" id="privacy"><div class="sec-head rv"><span class="sec-no">04</span><h2 data-zh="数据边界，清楚可查。">Clear data boundaries.</h2></div><p data-zh="不索取私钥或助记词；提醒和浮窗不代用户执行交易。" class="sec-lede rv">No private keys or seed phrases are requested. Alerts and overlays do not place trades for you.</p>

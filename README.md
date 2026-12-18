@@ -4,12 +4,14 @@
 
 高亮重点 Dev、把 fomo.family 与 Pump 实时事件搬进 GMGN、持仓异动大卡片提醒、追踪流降噪。
 
-## 最新版 v0.46.132
+## 最新版 v0.46.133
+
+- **985monitor 交易入口联动**：点击代币「交易」时优先复用同组分屏，其次当前窗口，再找其他窗口；同范围优先 GMGN，其次 DeBot。站内切币不触发下单，按住 Ctrl / ⌘ 点击仍可另开。
 
 - 新增 **Mac 一键更新器**，面向 Apple 芯片及 Intel Mac 上的 Chrome、Edge。一次安装后在插件内检查、升级、跳过、恢复提醒或选择旧版回退。未提供公证安装包时，[下载页](https://www.985monitor.xyz/bgm#mac)可查看 [Mac 本机编译安装步骤](native-updater/mac/README.md)，普通扩展 ZIP 不含更新器。
 - 运行正式 Mac 安装器后，在浏览器扩展管理页开启开发者模式，选「加载已解压的扩展程序」，按 **⇧⌘G** 输入 `~/Library/Application Support/Better GMGN/Extension`。旧版用户先备份设置，不要先卸载原扩展。
 - 由后台校验当前目录并重载扩展，关闭弹窗也不会中断已发起的更新。更新前请先处理未完成的交易并保存输入。
-- [本版说明](release-notes/v0.46.132.md) · [Mac 安装、测试及打包](native-updater/mac/README.md)
+- [本版说明](release-notes/v0.46.133.md) · [Mac 安装、测试及打包](native-updater/mac/README.md)
 
 ## 上一版 v0.46.131
 

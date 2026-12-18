@@ -1,5 +1,9 @@
 # Website changelog
 
+## 2026-12-18 — v0.46.133
+
+- Updated both download links and explained how 985monitor reuses GMGN or DeBot token tabs.
+
 ## 2026-12-18 — v0.46.132
 
 - Added bilingual Mac setup instructions. A matching, explicitly enabled Mac package links to the official GitHub Release. Otherwise the page explains the manual ZIP fallback without offering an unavailable installer.
