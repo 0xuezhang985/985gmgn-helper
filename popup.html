@@ -25,9 +25,9 @@
         <ul class="gdh-howto">
           <li><b>追踪流屏蔽某个币</b>：长按 🚫 一秒，默认同步 GMGN 原生合约黑名单。</li>
           <li><b>特别关注</b>：点推送卡或钱包行上的 ☆；追踪面板头部 ★N 可管理。</li>
-          <li><b>fomo 浮窗</b>：代币页右下角点 fomo；需使用自己的 fomo 登录态。</li>
-          <li><b>Brew 战壕</b>：GMGN / DeBot 的 fomo 按钮下方点 Brew，查看新创建、热门、市值与官方底池。</li>
-          <li><b>持仓暴涨提醒</b>：先打开一次 GMGN 持仓面板，切链后也各打开一次。</li>
+          <li><b>Brew 战壕</b>：在 GMGN / DeBot 点 Brew，查看新创建、热门、市值与官方底池。</li>
+          <li><b>毕业提醒</b>：按平台开启后保存；保持 GMGN 页面打开，新毕业的币会进入推送历史。</li>
+          <li><b>持仓暴涨提醒</b>：请保持 GMGN 持仓面板打开，建议按持仓价值排序。「提醒与界面」只统计本页收到的数据，钱包按地址跨链去重，持仓按同链同币合并。</li>
         </ul>
         <a class="gdh-howto-link" href="https://www.985monitor.xyz/bgm#features" target="_blank" rel="noreferrer">完整功能说明 →</a>
       </details>
@@ -92,7 +92,7 @@
             <div class="check-grid two"><label><input id="special-wallet-default-highlight" type="checkbox" />高亮</label><label><input id="special-wallet-default-pin" type="checkbox" />置顶</label></div>
             <label class="control-row" for="special-wallet-default-color"><span>默认高亮颜色</span><input id="special-wallet-default-color" type="color" value="#f5b83d" /></label>
           </div>
-          <label class="switch-row"><span><strong>fomo 推送混排</strong><small>默认暂停；手动开启后跟随 985monitor 的链屏蔽、来源开关和「只看」买入/卖出/观点</small></span><input id="enable-fomo-feed" type="checkbox" /></label>
+          <label class="switch-row"><span><strong>FOMO 推送混排</strong><small>默认暂停。只显示 985monitor 转发的事件，沿用链屏蔽、来源开关和「只看」设置</small></span><input id="enable-fomo-feed" type="checkbox" /></label>
           <label class="switch-row"><span><strong>Pump 推送混排</strong><small>NEW：GMGN / DeBot 共用 985monitor 屏蔽规则和「只看」；网页改动后自动同步，声音静音不等于屏蔽</small><small id="monitor-985-sync-status" class="sync-status">尚未连接 985monitor 账号配置</small></span><input id="enable-pump-feed" type="checkbox" /></label>
           <label class="switch-row"><span><strong>推送只看当前链</strong><small>关闭时与原生追踪流一致，显示全链事件</small></span><input id="fomo-feed-chain-only" type="checkbox" /></label>
           <div class="sub-settings compact">
@@ -109,39 +109,30 @@
       </section>
 
       <section class="settings-section">
-        <div class="section-heading"><div><h2>代币数据</h2><small>FOMO、标注人物与底池增强</small></div></div>
+        <div class="section-heading"><div><h2>代币数据</h2><small>同名币浮窗、标注人物与底池增强</small></div></div>
         <div class="feature-list">
-          <label class="switch-row"><span><strong>fomo 持仓浮窗</strong><small>默认暂停；手动开启后显示持仓者、观点与交易。表头持仓占比由下方独立徽章开关控制</small></span><input id="enable-fomo-panel" type="checkbox" /></label>
-          <label class="switch-row"><span><strong>fomo 当前热门标签</strong><small>在 GMGN 原生热门面板新增 fomo 标签，使用自己的 fomo 登录态</small></span><input id="enable-fomo-trending" type="checkbox" /></label>
-          <label class="switch-row"><span><strong>FOMO 热门币底部横栏 <em class="new-badge">NEW</em></strong><small>默认关闭；在 GMGN 底部行情右侧显示热门币、市值和 24h 涨跌幅，横向滚动查看更多，点击无刷新跳转；沿用热门币屏蔽设置</small></span><input id="enable-fomo-trending-footer" type="checkbox" /></label>
           <label class="switch-row"><span><strong>K 线追踪持仓浮层 <em class="new-badge">NEW</em></strong><small>显示追踪人的前 5 持仓；可在浮层右上角 × 关闭，刷新和换币后保持关闭，可在这里重新开启</small></span><input id="enable-chart-tracked-holdings" type="checkbox" /></label>
           <div class="sub-settings compact control-grid">
-            <div class="option-row"><span><strong>Window transparency / 浮窗透明度 <em class="new-badge">NEW</em></strong><small>0% 不透明，80% 最通透；两类浮窗分别保存，GMGN / DeBot 共用。也可点浮窗标题栏 ◐ 实时调整并自动保存；不会让鼠标点击穿透浮窗。</small></span></div>
+            <div class="option-row"><span><strong>Window transparency / 浮窗透明度 <em class="new-badge">NEW</em></strong><small>0% 不透明，80% 最通透；同名币浮窗在 GMGN / DeBot 共用设置。也可点标题栏 ◐ 实时调整并自动保存；不会让鼠标点击穿透浮窗。</small></span></div>
             <label class="control-row" for="similar-token-panel-transparency"><span>Similar tokens / 同名币</span><span class="transparency-control"><input id="similar-token-panel-transparency" type="range" min="0" max="80" step="5" value="0" /><output>0%</output></span></label>
-            <label class="control-row" for="fomo-panel-transparency"><span>FOMO</span><span class="transparency-control"><input id="fomo-panel-transparency" type="range" min="0" max="80" step="5" value="0" /><output>0%</output></span></label>
           </div>
-          <label class="switch-row"><span><strong>fomo 内容翻译</strong><small>观点、备注及失败原因自动显示中文译文</small></span><input id="fomo-translate" type="checkbox" /></label>
           <label class="switch-row"><span><strong>标注人物持仓徽章</strong><small>显示 👤人数与这些人物的合计持仓占比</small></span><input id="enable-marked-holders" type="checkbox" /></label>
           <div class="sub-settings compact control-grid">
-            <div class="option-row"><span><strong>标签与徽章颜色</strong><small>白色主题会自动使用更深的文字色，保存后即时生效</small></span></div>
-            <label class="control-row" for="fomo-label-color"><span>Fomo 标签</span><input id="fomo-label-color" type="color" value="#6d4ed4" /></label>
-            <label class="control-row" for="rank-badge-color"><span>链上名次 / 高收益徽章</span><input id="rank-badge-color" type="color" value="#7c3aed" /></label>
+            <div class="option-row"><span><strong>标注人物徽章颜色</strong><small>白色主题会自动使用更深的文字色，保存后即时生效</small></span></div>
             <label class="control-row" for="marked-badge-color"><span>标注人物徽章</span><input id="marked-badge-color" type="color" value="#0f766e" /></label>
           </div>
           <div class="sub-settings">
             <label class="field" for="marked-list"><span>标注人物名单</span><small>每行：0x地址 备注</small></label>
             <textarea id="marked-list" rows="4" placeholder="0x地址 备注（一行一个）"></textarea>
           </div>
-          <label class="switch-row"><span><strong>fomo 持仓者链上名次</strong><small>按 GMGN 已加载持有者数据标出“链上 #N”</small></span><input id="enable-merge-fomo-holders" type="checkbox" /></label>
-          <label class="switch-row"><span><strong>fomo 持仓者 7 天盈亏 <em class="new-badge">NEW</em></strong><small>每人要单独查一次 fomo，默认关闭以免账号被风控；打开后只查持仓最大的 10 人</small></span><input id="enable-fomo-holder-pnl" type="checkbox" /></label>
           <label class="switch-row"><span><strong>底池 / 分红徽章 <em class="new-badge">NEW</em></strong><small>BSC：Flap 税收分配 / Genius Creator payout / Brew 池子税；Robinhood：底池资产与分红</small></span><input id="enable-flap-tax" type="checkbox" /></label>
           <div class="sub-settings compact">
-            <div class="option-row"><span><strong>每种徽章单独开关 <em class="new-badge">NEW</em></strong><small>fomo 占比独立保留；其余底池徽章受上方总开关控制</small></span></div>
-            <div class="check-grid"><label><input id="enable-flap-tax-badge" type="checkbox" />Flap 税收</label><label><input id="enable-genius-badge" type="checkbox" />Genius 分成</label><label><input id="enable-brew-fee-badge" type="checkbox" />Brew 池税 <em class="new-badge">NEW</em></label><label><input id="enable-rh-pool-badge" type="checkbox" />RH 底池资产</label><label><input id="enable-rh-dividend-badge" type="checkbox" />RH 持币分红</label><label><input id="enable-fomo-share-badge" type="checkbox" />fomo 占比</label><label><input id="enable-native-pool-badge" type="checkbox" />原生底池</label></div>
+            <div class="option-row"><span><strong>每种徽章单独开关 <em class="new-badge">NEW</em></strong><small>以下底池徽章受上方总开关控制</small></span></div>
+            <div class="check-grid"><label><input id="enable-flap-tax-badge" type="checkbox" />Flap 税收</label><label><input id="enable-genius-badge" type="checkbox" />Genius 分成</label><label><input id="enable-brew-fee-badge" type="checkbox" />Brew 池税 <em class="new-badge">NEW</em></label><label><input id="enable-rh-pool-badge" type="checkbox" />RH 底池资产</label><label><input id="enable-rh-dividend-badge" type="checkbox" />RH 持币分红</label><label><input id="enable-native-pool-badge" type="checkbox" />原生底池</label></div>
           </div>
           <details class="sub-settings compact"><summary><strong>Genius fee badge <em class="new-badge">NEW</em></strong></summary><small>Creator payout &gt; 0.25%: red warning; ≤ 0.25%: checkmark. Trenches show only ✓ / ⚠ beside the native tax chip; hover for on-chain details. Token pages place marked-holder share beside the fee badge. A checkmark is not a token safety rating. Uses the badge switch above.</small><details><summary>中文说明</summary><small>Creator payout 大于 0.25% 红色警示，不超过则打勾；战壕在原生税标旁只显示 ✓ / ⚠，悬停看明细，原税标未加载时显示在 Genius 平台图标旁。代币页的标注人物占比与费率徽章并排，开关独立；勾选不代表代币安全。</small></details></details>
            <label class="switch-row"><span><strong>全部底池</strong><small>在主池下补完整底池清单，按流动性排序</small></span><input id="enable-all-pools" type="checkbox" /></label>
-          <label class="switch-row"><span><strong>Brew 战壕浮窗</strong><small>在 GMGN / DeBot 的 fomo 按钮下方显示入口，不注入 Brew 页面</small></span><input id="enable-brew-panel" type="checkbox" /></label>
+          <label class="switch-row"><span><strong>Brew 战壕浮窗</strong><small>仅在 GMGN / DeBot 显示 Brew 入口，不注入 Brew 页面</small></span><input id="enable-brew-panel" type="checkbox" /></label>
           <div class="sub-settings compact"><label class="control-row text-control" for="flap-rpc"><span>自定义 BSC RPC</span><input id="flap-rpc" type="text" placeholder="留空用公共节点" /></label></div>
         </div>
       </section>
@@ -149,11 +140,40 @@
       <section class="settings-section">
         <div class="section-heading"><div><h2>提醒与界面</h2><small>价格提醒和页面显示</small></div></div>
         <div class="feature-list">
-          <label class="switch-row"><span><strong>持仓暴涨提醒</strong><small>成本收益达标、最近 5 分钟上涨且仍有持仓时提醒</small><small id="gmgn-holding-sync-status" class="sync-status">尚未同步 GMGN App 开关</small></span><input id="enable-holding-surge" type="checkbox" /></label>
+          <div class="graduation-settings">
+            <strong>毕业提醒 <em class="new-badge">NEW</em></strong>
+            <small>在 GMGN 上提醒新开盘的币，点击卡片看代币，点铃铛看历史。</small>
+            <div class="graduation-options" role="group" aria-label="毕业提醒平台">
+              <label><input id="graduate-four" type="checkbox"/><span>Four<small>BSC</small></span></label>
+              <label><input id="graduate-flap" type="checkbox"/><span>Flap<small>BSC</small></span></label>
+              <label><input id="graduate-pump" type="checkbox"/><span>Pump<small>SOL</small></span></label>
+            </div>
+            <small id="graduate-status" role="status" class="sync-status">默认关闭 · 勾选平台后保存</small>
+          </div>
+          <div class="surge-monitor">
+            <label class="switch-row"><span><strong>持仓暴涨提醒 <em class="new-badge">NEW</em></strong><small>较成本涨幅跨档且近 5 分钟上涨，仍有持仓才提醒。</small></span><input id="enable-holding-surge" type="checkbox" aria-describedby="holding-surge-health" /></label>
+            <small id="holding-surge-health" class="sync-status" role="status"></small>
+            <div id="holding-coverage" hidden>
+              <dl class="surge-totals">
+                <div title="同一个钱包地址在多条链上只计一次"><dt>已识别钱包</dt><dd id="holding-wallets"></dd></div>
+                <div title="同链同币的正余额持仓合并计算"><dt>持仓</dt><dd id="holding-positions"></dd></div>
+                <div title="已满足数据要求、可参与暴涨判断的持仓"><dt>可提醒</dt><dd id="holding-ready"></dd></div>
+              </dl>
+              <div class="surge-breakdown" tabindex="0" role="region" aria-label="分链监控范围">
+                <table aria-label="按链统计钱包、持仓与可提醒数量">
+                  <thead><tr><th>链</th><th>钱包</th><th>持仓</th><th>可提醒</th><th>状态</th></tr></thead>
+                  <tbody id="holding-chains"></tbody>
+                </table>
+              </div>
+              <small>只统计此 GMGN 页收到的数据，不额外请求持仓或行情。<br />钱包跨链去重，同链同币合并。请保持持仓面板打开。</small>
+            </div>
+          </div>
           <div class="sub-settings compact control-grid">
             <label class="control-row" for="holding-surge-threshold"><span>较成本涨幅</span><select id="holding-surge-threshold"><option value="10">+10%</option><option value="20">+20%</option><option value="30">+30%</option><option value="50">+50%</option><option value="100">+100%</option></select></label>
             <label class="control-row" for="holding-surge-cooldown"><span>再次提醒间隔</span><select id="holding-surge-cooldown"><option value="5">5 分钟</option><option value="15">15 分钟</option><option value="30">30 分钟</option><option value="60">1 小时</option><option value="180">3 小时</option><option value="360">6 小时</option><option value="1440">24 小时</option></select></label>
           </div>
+          <label class="switch-row surge-option"><span><strong>无成本时按 5 分钟涨幅提醒 <em class="new-badge">NEW</em></strong><small>仅用于缺少成本价的持仓，沿用上方涨幅门槛。</small></span><input id="holding-price-fallback" type="checkbox" /></label>
+          <label class="switch-row surge-option"><span><strong>跟随 GMGN App 分链开关 <em class="new-badge">NEW</em></strong><small id="gmgn-holding-sync-status" class="sync-status">默认独立监控，不受 App 开关影响</small></span><input id="holding-follow-app" type="checkbox" /></label>
           <label class="switch-row"><span><strong>价格提醒醒目化</strong><small>到价 / 市值提醒改为画面正中大卡片</small></span><input id="enable-remind-alert" type="checkbox" /></label>
           <label class="switch-row"><span><strong>隐藏闪电交易按钮</strong><small>隐藏 frontrun 注入的“闪电交易”按钮（默认关闭）</small></span><input id="hide-lightning-trade" type="checkbox" /></label>
         </div>

@@ -173,6 +173,36 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgba(245, 184, 61, 
 }
 
 .sub-settings.compact { padding-top: 8px; padding-bottom: 8px; }
+.graduation-settings { display:grid; gap:6px; padding:10px; border-bottom:1px solid var(--line); }
+.graduation-settings > strong { font-size:12.5px; color:#eceff3; }
+.graduation-options { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-block:2px; }
+.graduation-options label { display:flex; align-items:center; justify-content:space-between; padding:7px 8px; gap:3px; border:1px solid var(--line); border-radius:6px; background:var(--surface-2); cursor:pointer; }
+.graduation-options label:has(:checked) { background:#2c2415; border-color:#956e24; color:var(--accent); }
+.graduation-options span { display:grid; order:-1; font-weight:650; font-size:12px; }
+.graduation-options small { font-size:10px; font-weight:500; }
+.graduation-settings .sync-status.is-ok { color:var(--ok); }
+.graduation-settings .sync-status.is-warn { color:#e6b866; }
+.surge-monitor { padding-bottom: 9px; border-bottom: 1px solid var(--line); }
+.surge-monitor .switch-row { border: 0; padding-bottom: 4px; }
+.surge-monitor > small, #holding-coverage > small { display: block; margin: 0 10px; font-size: 11px; line-height: 1.5; }
+.surge-monitor .is-ok { color: var(--ok); }
+.surge-monitor .is-warn { color: #e6b866; }
+#holding-coverage { font-variant-numeric: tabular-nums; }
+.surge-totals { display: grid; grid-template-columns: repeat(3, 1fr); margin: 8px 10px 4px; padding: 6px 0; background: var(--surface-2); border-radius: 6px; text-align: center; }
+.surge-totals > div + div { border-left: 1px solid var(--line); }
+.surge-totals dt, .surge-breakdown th { color: #a8b0bd; font-size: 11px; font-weight: 500; }
+.surge-totals dd { margin: 0; font-size: 17px; font-weight: 700; }
+#holding-ready { color: var(--ok); }
+.surge-breakdown { margin: 0 10px 6px; max-height: 151px; overflow-y: auto; scrollbar-width: thin; }
+.surge-breakdown:focus-visible { outline: 1px solid var(--accent); }
+.surge-breakdown table { width: 100%; table-layout: fixed; border-spacing: 0; font-size: 11.5px; }
+.surge-breakdown :is(th, td) { padding: 4px 2px; text-align: right; overflow-wrap: anywhere; }
+.surge-breakdown thead th { position: sticky; top: 0; background: var(--surface); }
+.surge-breakdown tbody :is(th, td) { border-top: 1px solid var(--line); }
+.surge-breakdown tbody th { color: var(--text); font-weight: 650; }
+.surge-breakdown tr > :first-child { width: 23%; text-align: left; }
+.surge-breakdown tr > :last-child { width: 29%; white-space: pre-line; }
+.surge-option { background:var(--surface-2); }
 .feature-list > :last-child { border-bottom: 0; }
 .field { display: flex; flex-direction: column; margin-bottom: 6px; font-weight: 650; }
 .field small { font-weight: 400; }

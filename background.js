@@ -898,31 +898,21 @@ async function migrateSimilarPanelDefaultOn() {
 }
 migrateSimilarPanelDefaultOn().catch(() => {});
 
-// v0.46.125 起 FOMO 功能默认暂停，只保留代币页持仓占比徽章。旧用户的设置里
-// 已经写入过旧默认值，单改 DEFAULTS 不生效，所以升级时统一暂停一次；标记写入后
-// 用户若手动重新开启，不会在后续 Service Worker 唤醒时被再次关闭。
-const FOMO_DEFAULTS_PAUSED_KEY = 'fomoDefaultsPausedV1';
-async function migrateFomoDefaultsPaused() {
-  const stored = await chrome.storage.local.get({ [FOMO_DEFAULTS_PAUSED_KEY]: false });
-  if (stored[FOMO_DEFAULTS_PAUSED_KEY]) return false;
-  await chrome.storage.local.set({
-    enableFomoPanel: false,
-    enableFomoTrending: false,
-    enableFomoTrendingFooter: false,
-    fomoTranslate: false,
-    mergeFomoHolders: false,
-    enableFomoHolderPnl: false,
-    enableFomoFeed: false,
-    fomoPanelOpen: false,
-    debotFomoPanelOpen: false,
-    enableFomoShareBadge: true,
-    [FOMO_DEFAULTS_PAUSED_KEY]: true,
-  });
-  return true;
+// 直连已退役。不打开、查找或关闭用户的 FOMO 标签；保留独立的 985 会话、卡片与屏蔽偏好。
+async function retireDirectFomo() {
+  await Promise.allSettled([
+    chrome.alarms.clear('985gmgn-fomo-keepalive'),
+    chrome.alarms.clear('985gmgn-fomo-expiry'),
+    chrome.storage.session.remove('fomoKeeperTabsV1'),
+    chrome.storage.local.remove([
+      'fomoToken', 'fomoPage', 'fomoAuthLog', 'fomoSessionRecoveryV1',
+      'fomoRequestBudgetV1', 'fomoRateLimitStateV1',
+    ]),
+  ]);
 }
-migrateFomoDefaultsPaused().catch(() => {});
+retireDirectFomo().catch(() => {});
 
-// 清除旧版公开收益榜的授权、快照和任务记录；不读取它们的内容，不影响交易、热门或会话。
+// 清除已退役的榜单采集状态，不改变 985 推送配置。
 async function clearRetiredBoardState() {
   const marker = 'retiredBoardsClearedV1';
   if ((await chrome.storage.local.get(marker))[marker]) return;
@@ -930,7 +920,6 @@ async function clearRetiredBoardState() {
     'enableFomoRankContribution', 'fomoRankCollectorConsentV1', 'fomoRankSnapshotV1',
     'fomoRankCollectorLastLeaseV1', 'fomoRankCollectorStatusV1',
   ]);
-  // 仅清理旧版榜单专用闹钟，不触碰会话保活、过期续期和 985 同步。
   const alarms = await chrome.alarms.getAll();
   await Promise.all(alarms
     .filter(({ name }) => /^(?:985gmgn[-_])?fomo[-_]?(?:rank|leaderboard)(?:[-_]|collector|contribut|$)/i.test(name))
@@ -950,390 +939,19 @@ chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create(UPDATE_ALARM, { periodInMinutes: CHECK_INTERVAL_MINUTES });
   chrome.alarms.create(MONITOR985_SYNC_ALARM, { periodInMinutes: 5 });
   checkForUpdate();
-  // 浏览器关着的时间不跑任何代码，开机时令牌多半已经过期，先补一次
-  fomoKeepAlive(true);
   refreshMonitor985Config(true).then(() => restartFomoSse());
 });
 
-// Privy 会话只由 FOMO 页面自己的 SDK 续期。心跳只能证明脚本存活，不能证明 SDK 已加载。
-const FOMO_KEEPALIVE_ALARM = '985gmgn-fomo-keepalive';
-const FOMO_EXPIRY_ALARM = '985gmgn-fomo-expiry';
-// 先 get 再 create；同名闹钟若直接重建，会重置计时。
-// 之前直接在模块顶层 create——service worker 每次休眠/唤醒都重跑一遍模块，
-// 闹钟被反复重建、计时永远归零，10 分钟的周期实际从来没走到过。
-chrome.alarms.get(FOMO_KEEPALIVE_ALARM).then((existing) => {
-  if (!existing) chrome.alarms.create(FOMO_KEEPALIVE_ALARM, { periodInMinutes: 5 });
-}).catch(() => {});
 chrome.alarms.get(MONITOR985_SYNC_ALARM).then((existing) => {
   if (!existing) chrome.alarms.create(MONITOR985_SYNC_ALARM, { periodInMinutes: 5 });
 }).catch(() => {});
 
-// 令牌实测寿命整 60 分钟（iat→exp 恰好 3600 秒）。SW 会被浏览器随时挂起，
-// 挂起期间不跑任何代码，所以剩 20 分钟就确保页面 owner 已存在且不可丢弃；
-// 真正的轮换时机仍由页面 Privy SDK 自己决定。
-const FOMO_REFRESH_AHEAD_MS = 20 * 60000;
-const FOMO_KEEPER_URL = 'https://fomo.family/token?gdh_keeper=1';
-const FOMO_REFRESH_RETRY_MS = 5 * 60000;
-const FOMO_KEEPER_STATE_KEY = 'fomoKeeperTabsV1';
-let fomoOwnerInFlight = null;
-let fomoKeepAliveAt = 0;
-
-async function fomoScheduleExpiry() {
-  const { fomoToken } = await chrome.storage.local.get('fomoToken');
-  const exp = Number(fomoToken?.exp) || 0;
-  if (!fomoToken?.token || exp <= Date.now()) { await chrome.alarms.clear(FOMO_EXPIRY_ALARM); return; }
-  const when = Math.max(Date.now() + 30000, exp - 30000);
-  const prior = await chrome.alarms.get(FOMO_EXPIRY_ALARM);
-  if (!prior || Math.abs(prior.scheduledTime - when) > 2000) await chrome.alarms.create(FOMO_EXPIRY_ALARM, { when });
-}
-fomoScheduleExpiry().catch(() => {});
-
-function fomoTabUrl(tab) {
-  try {
-    const url = new URL(tab.pendingUrl || tab.url);
-    return url.origin === 'https://fomo.family' ? url : null;
-  } catch { return null; }
-}
-
-/** 包含尚未完成的 FOMO 导航；查询失败必须抛出，不能误当成没有页面再创建。 */
-async function fomoOpenTabs() {
-  return (await chrome.tabs.query({})).filter(tab => fomoTabUrl(tab));
-}
-
-/** 在页面 MAIN world 调用已经加载的官方 SDK；不加载远程代码、不读取钱包或签名。 */
-async function fomoPageSdkAccess(renew = false) {
-  if (location.hostname !== 'fomo.family') return { status: 'wrong-origin' };
-  const nodes = [document.body, ...document.querySelectorAll('body > *, #root > *, #app > *, header, main')].slice(0, 24);
-  const seen = new Set();
-  for (const node of nodes) {
-    let fiber = Object.entries(node || {}).find(([key]) => key.startsWith('__reactFiber$'))?.[1];
-    for (let i = 0; fiber && i < 120; i += 1, fiber = fiber.return) {
-      if (seen.has(fiber)) break;
-      seen.add(fiber);
-      const sdk = fiber.memoizedProps?.value;
-      if (!sdk || typeof sdk.getAccessToken !== 'function' || typeof sdk.login !== 'function'
-        || typeof sdk.logout !== 'function' || typeof sdk.ready !== 'boolean') continue;
-      if (!sdk.ready) return { status: 'not-ready' };
-      if (!sdk.authenticated) return { status: 'signed-out' };
-      if (!renew) return { status: 'ready' };
-      try {
-        const token = await sdk.getAccessToken();
-        const payload = JSON.parse(atob(String(token).split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-        const exp = Number(payload.exp) * 1000;
-        // 只返回状态与有效期，不把令牌放到 DOM、postMessage 或诊断信息中。
-        return { status: exp > Date.now() ? 'renewed' : 'expired', exp };
-      } catch { return { status: 'sdk-error' }; }
-    }
-  }
-  return { status: 'sdk-missing' };
-}
-
-async function fomoSdkAccess(tabId, renew = false) {
-  let timer;
-  try {
-    const result = await Promise.race([
-      chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: fomoPageSdkAccess, args: [renew] }),
-      new Promise(resolve => { timer = setTimeout(() => resolve([{ result: { status: 'sdk-timeout' } }]), 15000); }),
-    ]);
-    return result?.[0]?.result || { status: 'sdk-missing' };
-  } catch { return { status: 'page-unavailable' }; }
-  finally { clearTimeout(timer); }
-}
-
-/** 升级前的 keeper 经 SPA 跳转会丢查询参数；初始导航仍可证明其来源。只返回布尔值。 */
-function fomoPageWasKeeper() {
-  try {
-    const url = new URL(performance.getEntriesByType('navigation')[0]?.name);
-    return url.origin === 'https://fomo.family' && url.searchParams.get('gdh_keeper') === '1';
-  } catch { return false; }
-}
-
-async function fomoRecoverKeeper(tabId) {
-  let timer;
-  try {
-    const result = await Promise.race([
-      chrome.scripting.executeScript({ target: { tabId }, func: fomoPageWasKeeper }),
-      new Promise(resolve => { timer = setTimeout(() => resolve(null), 5000); }),
-    ]);
-    return typeof result?.[0]?.result === 'boolean' ? result[0].result : null;
-  } catch { return null; }
-  finally { clearTimeout(timer); }
-}
-
-async function fomoSelectSdkOwner() {
-  const tabs = await fomoOpenTabs();
-  // session 跨 SW 休眠保留，但不跨浏览器会话，避免旧 tab ID 被重用后误关用户页。
-  const saved = (await chrome.storage.session.get(FOMO_KEEPER_STATE_KEY))[FOMO_KEEPER_STATE_KEY] || {};
-  const liveIds = new Set(tabs.map(tab => tab.id));
-  const checked = new Set((saved.checked || []).filter(id => liveIds.has(id)));
-  const owned = new Set((saved.owned || []).filter(id => tabs.some(tab => tab.id === id && tab.pinned)));
-  for (const tab of tabs) {
-    // 取消固定视为用户接管；之后即使重新固定也不再自动认领。
-    if (owned.has(tab.id)) { checked.add(tab.id); continue; }
-    if (checked.has(tab.id)) continue;
-    if (!tab.pinned) { checked.add(tab.id); continue; }
-    const marker = fomoTabUrl(tab).searchParams.get('gdh_keeper') === '1';
-    const wasKeeper = marker || (!tab.discarded && await fomoRecoverKeeper(tab.id));
-    if (wasKeeper === null) continue;
-    checked.add(tab.id);
-    if (wasKeeper) owned.add(tab.id);
-  }
-  const save = () => chrome.storage.session.set({ [FOMO_KEEPER_STATE_KEY]: { ...saved, owned: [...owned], checked: [...checked] } });
-  await save();
-  const isApp = tab => /^\/(token|tokens|profile)(?:\/|$)/.test(fomoTabUrl(tab)?.pathname || '');
-  const keepers = tabs.filter(tab => owned.has(tab.id));
-  const candidates = tabs.filter(tab => !owned.has(tab.id) && isApp(tab))
-    .sort((a, b) => Number(b.active) - Number(a.active));
-  let owner, ready = false;
-  for (const tab of candidates.filter(tab => !tab.discarded).slice(0, 3)) {
-    if ((await fomoSdkAccess(tab.id)).status === 'ready') { owner = tab; ready = true; break; }
-  }
-  // 页面加载中/未登录也复用等待；不是每次 SDK 不可用就再开一个。
-  if (!owner) owner = keepers.find(tab => !tab.discarded) || keepers[0]
-    || candidates.find(tab => !tab.discarded) || candidates[0];
-  if (!owner) {
-    owner = await chrome.tabs.create({ url: FOMO_KEEPER_URL, active: false, pinned: true });
-    owned.add(owner.id); checked.add(owner.id);
-    await save(); // 在任何异步探测前记录 ID，SPA 改 URL 不丢身份。
-    await fomoAuthNote('keeper-created');
-  }
-  owner = await chrome.tabs.get(owner.id);
-  if (!fomoTabUrl(owner)) return null;
-  const discarded = !!owner.discarded;
-  // 仅迁移旧营销首页，绝不把已打开的 /tokens 详情页重置到 /token。
-  const migrate = owned.has(owner.id) && owner.pinned && fomoTabUrl(owner).pathname === '/';
-  owner = await chrome.tabs.update(owner.id, { autoDiscardable: false, ...(migrate ? { url: FOMO_KEEPER_URL } : {}) });
-  if (discarded && !migrate) await chrome.tabs.reload(owner.id);
-  if (!ready && !discarded && !migrate) ready = (await fomoSdkAccess(owner.id)).status === 'ready';
-  if (ready && isApp(owner)) {
-    for (const tab of keepers) {
-      if (tab.id === owner.id) continue;
-      try {
-        const currentOwner = await chrome.tabs.get(owner.id);
-        if (!isApp(currentOwner) || currentOwner.discarded) break;
-        const extra = await chrome.tabs.get(tab.id);
-        if (!extra.pinned || !fomoTabUrl(extra)) { owned.delete(tab.id); continue; }
-        if (extra.active) continue; // 含其他窗口正在看的页面。
-        await chrome.tabs.remove(tab.id);
-        owned.delete(tab.id); checked.delete(tab.id);
-      } catch { /* 关闭/切换竞态或清理失败不影响续期，也不另开页面重试。 */ }
-    }
-    await save();
-  }
-  return owner;
-}
-
-/**
- * keeper 页可能停在 Cloudflare 验证页、或水合失败的空壳：executeScript 跑得通，
- * 但页面里根本没有 React 应用，SDK 永远探不到。旧逻辑只在标签被 Chrome 丢弃时
- * reload，其余一律原样复用——于是一个坏掉的 keeper 会被每 5 分钟重试一次、
- * 永远好不了（实测日志 01:39→02:49 连续 sdk-missing，全靠用户自己开的页兜底）。
- * 这里给它自愈：先重载一次，仍然没有 SDK 就关掉换一个。
- * 只处理我们自己开的 keeper，绝不动用户自己打开的 FOMO 页。
- */
-async function fomoKeeperHealth(tabId, status) {
-  // 只有「页面本身是坏的」才回收；signed-out / not-ready 是正常状态，换页也没用
-  const dead = status === 'sdk-missing' || status === 'sdk-timeout' || status === 'page-unavailable';
-  const saved = (await chrome.storage.session.get(FOMO_KEEPER_STATE_KEY))[FOMO_KEEPER_STATE_KEY] || {};
-  const sick = { ...(saved.sick || {}) };
-  const write = (values) => chrome.storage.session.set({ [FOMO_KEEPER_STATE_KEY]: values });
-  if (!dead) {
-    if (sick[tabId] === undefined) return;
-    delete sick[tabId];
-    await write({ ...saved, sick });
-    return;
-  }
-  if (!(saved.owned || []).includes(tabId)) return;
-  if (!sick[tabId]) {
-    sick[tabId] = 1;
-    await write({ ...saved, sick });
-    try { await chrome.tabs.reload(tabId); } catch { /* 已关闭：下一轮重新选 owner */ }
-    await fomoAuthNote('keeper-reloaded', { status });
-    return;
-  }
-  delete sick[tabId];
-  await write({
-    owned: (saved.owned || []).filter((id) => id !== tabId),
-    checked: (saved.checked || []).filter((id) => id !== tabId),
-    sick,
-  });
-  try { await chrome.tabs.remove(tabId); } catch { /* 已关闭 */ }
-  await fomoAuthNote('keeper-recycled', { status });
-}
-
-async function fomoEnsureSdkOwner() {
-  if (fomoOwnerInFlight) return fomoOwnerInFlight;
-  fomoOwnerInFlight = fomoSelectSdkOwner().catch(async () => { await fomoAuthNote('keeper-failed'); return null; });
-  try { return await fomoOwnerInFlight; } finally { fomoOwnerInFlight = null; }
-}
-
-/** 等页面把它续出来的新令牌镜像过来（content.js 每 5 秒同步一次）。 */
-async function fomoWaitMirror(prevToken, timeoutMs = 35000) {
-  const attempts = Math.max(1, Math.ceil(timeoutMs / 1000));
-  for (let i = 0; i < attempts; i += 1) {
-    await new Promise((r) => setTimeout(r, 1000));
-    const { fomoToken } = await chrome.storage.local.get('fomoToken');
-    if (fomoToken?.token && fomoToken.token !== prevToken) return fomoToken;
-  }
-  return null;
-}
-
-async function fomoKeepAlive(force) {
-  try {
-    if (!force && Date.now() - fomoKeepAliveAt < 60000) return;
-    fomoKeepAliveAt = Date.now();
-    const { fomoToken } = await chrome.storage.local.get('fomoToken');
-    if (!fomoToken?.token) return;
-    if (Number(fomoToken.exp) - Date.now() > FOMO_REFRESH_AHEAD_MS) return;
-    await fomoRefreshSession();
-  } catch { /* 下一次闹钟或用户请求再检查；不另建续期 owner。 */ }
-}
-
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === UPDATE_ALARM) checkForUpdate();
-  if (alarm.name === FOMO_KEEPALIVE_ALARM || alarm.name === FOMO_EXPIRY_ALARM) fomoKeepAlive(true);
   if (alarm.name === MONITOR985_SYNC_ALARM) {
     refreshMonitor985Config(true).then(() => restartFomoSse());
   }
 });
-
-// ---- fomo 代币数据（在后台取，避开页面 CORS/CSP；令牌由 fomo.family 上的脚本捕获）----
-const FOMO_API = 'https://prod-api.fomo.family';
-// fomo 自己每个请求都带这个头（少了它 /hodlers/top 会返回空）：eth,bnb,monad,robinhood,arc,base,solana
-const FOMO_CHAINS = '1,56,143,4663,5042,8453,1399811149';
-const FOMO_CACHE_MS = 90 * 1000;
-const FOMO_CACHE_MAX = 60;
-const fomoCache = new Map();
-const fomoTokenPending = new Map();
-// Fomo 首次打开持仓者页时还会补每个用户的 7 天 PnL。旧版由 GMGN/DeBot
-// 各自并发发送，请求会瞬间堆到官方 API，命中 Cloudflare 429 后又被 30 秒轮询
-// 持续续打，导致限流一直无法自行解除。所有 Fomo API 请求统一走这条串行闸门。
-const FOMO_REQUEST_GAP_MS = 3000;
-// 固定间隔太像脚本：每次再随机多等 0–1.5 秒。
-const FOMO_REQUEST_JITTER_MS = 1500;
-const FOMO_429_BASE_MS = 5 * 60 * 1000;
-const FOMO_429_MAX_MS = 30 * 60 * 1000;
-const FOMO_RATE_LIMIT_KEY = 'fomoRateLimitStateV1';
-// 每小时总量上限（滑动窗口），兜住多标签页、异常重试等意外情况。刷新间隔不变时单页停留
-// 最多约 120 次/小时（占比 30 + 浮窗 30 + 热门榜 60），240 给翻币留出余量。
-// 时间戳落盘：Service Worker 休眠或浏览器重启都不会把窗口清零。
-const FOMO_HOURLY_BUDGET = 240;
-const FOMO_BUDGET_WINDOW_MS = 60 * 60 * 1000;
-const FOMO_BUDGET_KEY = 'fomoRequestBudgetV1';
-let fomoBudgetStamps = [];
-let fomoBudgetReady = null;
-let fomoRequestTail = Promise.resolve();
-let fomoNextRequestAt = 0;
-let fomoRateLimitUntil = 0;
-let fomoRateLimitLevel = 0;
-let fomoRateLimitLastAt = 0;
-let fomoRateLimitReady = null;
-
-async function fomoLoadRateLimit() {
-  if (fomoRateLimitReady) return fomoRateLimitReady;
-  fomoRateLimitReady = chrome.storage.local.get(FOMO_RATE_LIMIT_KEY).then((stored) => {
-    const state = stored?.[FOMO_RATE_LIMIT_KEY];
-    const now = Date.now();
-    const until = Number(state?.until) || 0;
-    if (until > now) fomoRateLimitUntil = Math.min(until, now + FOMO_429_MAX_MS);
-    fomoRateLimitLevel = Math.max(0, Math.min(4, Math.trunc(Number(state?.level) || 0)));
-    fomoRateLimitLastAt = Math.max(0, Number(state?.lastAt) || 0);
-  }).catch(() => {});
-  return fomoRateLimitReady;
-}
-
-function fomoRetryAfterMs(response, now = Date.now()) {
-  const raw = String(response?.headers?.get?.('Retry-After') || '').trim();
-  let serverDelay = 0;
-  if (/^\d+$/.test(raw)) serverDelay = Number(raw) * 1000;
-  else if (raw) {
-    const at = Date.parse(raw);
-    if (Number.isFinite(at)) serverDelay = Math.max(0, at - now);
-  }
-  const exponential = FOMO_429_BASE_MS * (2 ** Math.max(0, fomoRateLimitLevel - 1));
-  return Math.min(FOMO_429_MAX_MS, Math.max(FOMO_429_BASE_MS, serverDelay, exponential));
-}
-
-function fomoBackoffResponse(now = Date.now()) {
-  const seconds = Math.max(1, Math.ceil((fomoRateLimitUntil - now) / 1000));
-  return new Response(JSON.stringify({ error: 'rate_limited' }), {
-    status: 429,
-    headers: {
-      'Content-Type': 'application/json',
-      'Retry-After': String(seconds),
-      'X-GDH-Fomo-Backoff': '1',
-    },
-  });
-}
-
-async function fomoLoadBudget() {
-  if (fomoBudgetReady) return fomoBudgetReady;
-  fomoBudgetReady = chrome.storage.local.get(FOMO_BUDGET_KEY).then((stored) => {
-    const now = Date.now();
-    const saved = Array.isArray(stored?.[FOMO_BUDGET_KEY]) ? stored[FOMO_BUDGET_KEY] : [];
-    fomoBudgetStamps = saved.map(Number)
-      .filter((at) => at > now - FOMO_BUDGET_WINDOW_MS && at <= now)
-      .sort((a, b) => a - b)
-      .slice(-FOMO_HOURLY_BUDGET);
-  }).catch(() => {});
-  return fomoBudgetReady;
-}
-
-/** 本小时还有余量返回 0，否则返回窗口里腾出一个名额还要等多久。 */
-function fomoBudgetWaitMs(now = Date.now()) {
-  while (fomoBudgetStamps.length && fomoBudgetStamps[0] <= now - FOMO_BUDGET_WINDOW_MS) fomoBudgetStamps.shift();
-  if (fomoBudgetStamps.length < FOMO_HOURLY_BUDGET) return 0;
-  return Math.max(1000, fomoBudgetStamps[0] + FOMO_BUDGET_WINDOW_MS - now);
-}
-
-function fomoBudgetResponse(now = Date.now()) {
-  return new Response(JSON.stringify({ error: 'budget_exhausted' }), {
-    status: 429,
-    headers: {
-      'Content-Type': 'application/json',
-      'Retry-After': String(Math.ceil(fomoBudgetWaitMs(now) / 1000)),
-      'X-GDH-Fomo-Budget': '1',
-    },
-  });
-}
-
-async function fomoQueuedFetch(run) {
-  await fomoLoadRateLimit();
-  await fomoLoadBudget();
-  const task = fomoRequestTail.then(async () => {
-    let now = Date.now();
-    if (now < fomoRateLimitUntil) return fomoBackoffResponse(now);
-    if (fomoBudgetWaitMs(now)) return fomoBudgetResponse(now);
-    const wait = Math.max(0, fomoNextRequestAt - now);
-    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
-    now = Date.now();
-    if (now < fomoRateLimitUntil) return fomoBackoffResponse(now);
-    if (fomoBudgetWaitMs(now)) return fomoBudgetResponse(now);
-    // 先记账再发：请求失败也算一次，宁可少发不多发。
-    fomoBudgetStamps.push(now);
-    chrome.storage.local.set({ [FOMO_BUDGET_KEY]: fomoBudgetStamps }).catch(() => {});
-
-    const response = await run();
-    fomoNextRequestAt = Date.now() + FOMO_REQUEST_GAP_MS + Math.floor(Math.random() * FOMO_REQUEST_JITTER_MS);
-    if (response?.status === 429) {
-      const hitAt = Date.now();
-      if (hitAt - fomoRateLimitLastAt > FOMO_429_MAX_MS) fomoRateLimitLevel = 0;
-      fomoRateLimitLevel = Math.min(4, fomoRateLimitLevel + 1);
-      fomoRateLimitLastAt = hitAt;
-      fomoRateLimitUntil = hitAt + fomoRetryAfterMs(response, hitAt);
-      await chrome.storage.local.set({
-        [FOMO_RATE_LIMIT_KEY]: {
-          until: fomoRateLimitUntil,
-          level: fomoRateLimitLevel,
-          lastAt: fomoRateLimitLastAt,
-        },
-      }).catch(() => {});
-    }
-    return response;
-  });
-  fomoRequestTail = task.catch(() => {});
-  return task;
-}
 
 function setBoundedMap(map, key, value, max) {
   if (map.has(key)) map.delete(key);
@@ -1465,303 +1083,6 @@ async function fetchStonkfunRwaCatalog() {
   return stonkfunRwaCatalogPending;
 }
 
-/** 递归找出响应里第一个「对象数组」，避开各层包装字段名的不确定性。 */
-function firstObjectArray(value, depth) {
-  if (!value || typeof value !== 'object' || depth > 4) return null;
-  if (Array.isArray(value)) {
-    if (value.length && typeof value[0] === 'object' && value[0] !== null && !Array.isArray(value[0])) {
-      // 数组元素本身还套着一层（如 [{hodlers:[...]}]）时继续往里找
-      const inner = firstObjectArray(value[0], depth + 1);
-      const keys = Object.keys(value[0]);
-      if (inner && inner.length && keys.length <= 4) return inner;
-      return value;
-    }
-    return null;
-  }
-  for (const key of Object.keys(value).slice(0, 30)) {
-    const hit = firstObjectArray(value[key], depth + 1);
-    if (hit && hit.length) return hit;
-  }
-  return null;
-}
-
-// ---- 令牌自动续期 ----
-// fomo 用 Privy 登录，访问令牌约一小时过期。扩展只镜像页面 SDK 续出的令牌；
-// 不再自己轮换 refresh_token，避免缺页面上下文的 403 与双 owner 分叉。
-let fomoRefreshInFlight = null;
-
-// 登录态出问题时只能靠猜，太被动：留一份最近 20 条的续期流水，面板上能看。
-async function fomoAuthNote(what, extra) {
-  try {
-    const { fomoAuthLog } = await chrome.storage.local.get('fomoAuthLog');
-    const log = Array.isArray(fomoAuthLog) ? fomoAuthLog : [];
-    log.unshift({ at: Date.now(), what, ...(extra || {}) });
-    await chrome.storage.local.set({ fomoAuthLog: log.slice(0, 20) });
-  } catch {
-    // 存不下就算了，诊断不该影响主流程
-  }
-}
-
-function jwtExpMs(token) {
-  try {
-    const payload = JSON.parse(atob(String(token).split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-    return Number(payload.exp) > 0 ? Number(payload.exp) * 1000 : 0;
-  } catch {
-    return 0;
-  }
-}
-
-async function fomoRefreshSession() {
-  if (fomoRefreshInFlight) return fomoRefreshInFlight;
-  fomoRefreshInFlight = (async () => {
-    const { enabled, fomoToken, fomoSessionRecoveryV1: prior } = await chrome.storage.local.get(['enabled', 'fomoToken', 'fomoSessionRecoveryV1']);
-    if (enabled === false || !fomoToken?.token) return null;
-    const usable = value => value?.token && Number(value.exp) > Date.now() ? value : null;
-    if (prior?.tokenExp === fomoToken.exp && prior.retryAt > Date.now()) return usable(fomoToken);
-    // 先落盘预约，SW 重启/多个面板同时失败也不会形成开页循环。
-    const attemptAt = Date.now();
-    const state = { tokenExp: fomoToken.exp, attemptAt, retryAt: attemptAt + FOMO_REFRESH_RETRY_MS, status: 'waiting-sdk' };
-    await chrome.storage.local.set({ fomoSessionRecoveryV1: state });
-    const owner = await fomoEnsureSdkOwner();
-    let result = { status: 'page-unavailable' };
-    if (owner) {
-      // 等待新应用页水合，但每次恢复只调用一次 SDK getAccessToken。
-      for (let i = 0; i < 12; i += 1) {
-        result = await fomoSdkAccess(owner.id);
-        if (result.status === 'ready') { result = await fomoSdkAccess(owner.id, true); break; }
-        if (result.status === 'signed-out') break;
-        await new Promise(resolve => setTimeout(resolve, 2000));
-      }
-      if (result.status === 'renewed') {
-        // 更新扩展后旧 FOMO 页的 content script 已失效；只重注入登录镜像，不刷新用户页。
-        try {
-          await chrome.scripting.executeScript({ target: { tabId: owner.id }, files: ['fomo-early.js'] });
-          await chrome.tabs.sendMessage(owner.id, { type: 'fomo-sync-now' });
-        } catch { /* 页面关闭时使用已镜像状态。 */ }
-      }
-      // 探不到 SDK 说明这张 keeper 页坏了，别再原样复用到天荒地老。
-      // 这是维护动作，出错绝不能拖垮续期本身（和 fomoAuthNote 同理）。
-      await fomoKeeperHealth(owner.id, result.status).catch(() => {});
-    }
-    let latest = (await chrome.storage.local.get('fomoToken')).fomoToken || null;
-    if (result.status === 'renewed' && (!usable(latest) || Number(latest.exp) < result.exp)) {
-      latest = await fomoWaitMirror(fomoToken.token, 7000) || latest;
-    }
-    const ok = usable(latest);
-    await chrome.storage.local.set({ fomoSessionRecoveryV1: { ...state, retryAt: ok ? Math.min(state.retryAt, Number(ok.exp) - 60000) : state.retryAt, status: ok ? 'ready' : result.status } });
-    await fomoAuthNote(ok ? 'sdk-session-ready' : 'sdk-session-unavailable', { status: result.status });
-    return ok;
-  })().catch(() => null);
-  try { return await fomoRefreshInFlight; } finally { fomoRefreshInFlight = null; }
-}
-
-function fomoBodyUnauthed(body) {
-  const inner = Number(body?.statusCode);
-  const error = String(body?.error || body?.message || '').trim();
-  return inner === 401 || inner === 403 || /\bunauthori[sz]ed\b|\bunauthenticated\b/i.test(error);
-}
-
-async function fomoResponseUnauthed(response) {
-  if (response?.status === 401) return true;
-  const probe = await response?.clone?.().json().catch(() => null);
-  return fomoBodyUnauthed(probe);
-}
-
-/** 带令牌打 fomo 接口：快过期先交给页面 SDK 续，被拒再等待镜像并重试。 */
-async function fomoAuthedFetch(path, init = {}) {
-  let stored = (await chrome.storage.local.get('fomoToken')).fomoToken || null;
-  // 剩不到 10 秒才等待页面续期；更早等待只会让一次正常请求白卡 35 秒。
-  if (stored?.token && stored.exp && stored.exp - Date.now() < 10000) {
-    // 续期失败要区分两种：privy 把会话作废了（存储已被清空，应引导重新登录）
-    // 还是只是这次没成（旧令牌还留着，照旧拿它试一把）
-    stored = (await fomoRefreshSession())
-      || (await chrome.storage.local.get('fomoToken')).fomoToken
-      || null;
-  }
-  const send = (token) => {
-    const headers = {
-      Accept: 'application/json',
-      'X-Supported-Chains': FOMO_CHAINS,
-      ...(init.headers || {}),
-    };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    return fomoQueuedFetch(() => fetch(`${FOMO_API}${path}`, {
-      ...init,
-      headers,
-      credentials: 'include',
-    }));
-  };
-  let res = stored?.token && stored.exp && stored.exp <= Date.now()
-    ? new Response(JSON.stringify({ statusCode: 401, success: false }), { status: 401, headers: { 'Content-Type': 'application/json' } })
-    : await send(stored?.token);
-  let renewed = false;
-  let unauthed = await fomoResponseUnauthed(res);
-  if (unauthed && stored?.token) {
-    const next = await fomoRefreshSession();
-    if (next?.token && next.token !== stored?.token) {
-      renewed = true;
-      stored = next;
-      res = await send(next.token);
-      unauthed = await fomoResponseUnauthed(res);
-    } else if (!(await chrome.storage.local.get('fomoToken')).fomoToken) {
-      stored = null; // 会话已被 privy 作废，按「没有令牌」上报，引导重新登录
-    }
-  }
-  return { res, stored, renewed, unauthed };
-}
-
-async function fomoFetchToken({ tokenAddress, networkId, kind }) {
-  const key = `${kind}|${networkId}|${tokenAddress}`;
-  const hit = fomoCache.get(key);
-  if (hit && Date.now() - hit.at < FOMO_CACHE_MS) return hit.data;
-
-  let token;
-
-  let path;
-  if (kind === 'thesis') {
-    path = `/feed/token/thesis?tokenAddress=${tokenAddress}&networkId=${networkId}&threshold=0&limit=50`;
-  } else if (kind === 'holders') {
-    // fomo 内部拼写是 hodlers；tokens 是 URL 编码后的 JSON 数组
-    const tokens = encodeURIComponent(JSON.stringify([{ address: tokenAddress, networkId }]));
-    path = `/hodlers/top?tokens=${tokens}`;
-  } else {
-    path = `/feed/token?tokenAddress=${tokenAddress}&networkId=${networkId}&excludeThesis=true&limit=50`;
-  }
-  try {
-    // 复用浏览器里的 fomo 登录态（cookie）+ Bearer；过期时等待页面 SDK 续期并镜像。
-    // credentials:'include' 同时让请求更像正常浏览器请求（fomo 在 Cloudflare 后面）。
-    const { res, stored, renewed, unauthed } = await fomoAuthedFetch(path);
-    token = stored?.token;
-    if (!res.ok && unauthed && !token) {
-      return { ok: false, reason: 'no-token', status: res.status, tokenAt: 0 };
-    }
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      const blocked = /cloudflare|cf-ray|<!DOCTYPE html/i.test(text);
-      const rateLimited = res.status === 429;
-      // 插件自己的每小时上限（不是 fomo 限流），提示要分开说
-      const budgetLimited = rateLimited && res.headers.get('X-GDH-Fomo-Budget') === '1';
-      return {
-        ok: false,
-        reason: budgetLimited ? 'budget-limited' : rateLimited ? 'rate-limited'
-          : unauthed ? (token ? 'expired' : 'no-token')
-          : (blocked ? 'blocked' : `http-${res.status}`),
-        status: res.status,
-        retryAfterMs: budgetLimited ? fomoBudgetWaitMs()
-          : rateLimited ? Math.max(1000, fomoRateLimitUntil - Date.now()) : 0,
-        tokenAt: stored?.at || 0,
-        renewed,
-      };
-    }
-    const body = await res.json().catch(() => null);
-    // fomo 失败时照样回 HTTP 200，真正的结果在 body.success / body.statusCode 里。
-    // 不看这两个字段就会把「登录过期」当成「没有数据」渲染成空列表。
-    const inner = Number(body?.statusCode);
-    if (body?.success === false || (Number.isFinite(inner) && inner !== 200)) {
-      const unauth = inner === 401 || inner === 403;
-      return {
-        ok: false,
-        reason: unauth ? (token ? 'expired' : 'no-token') : `api-${inner || 'error'}`,
-        status: inner || res.status,
-        message: String(body?.message || '').slice(0, 120),
-        tokenAt: stored?.at || 0,
-        renewed,
-      };
-    }
-    const ro = body?.responseObject;
-    // 字段名取自 fomo 前端自己的取数代码：
-    //   /hodlers/top -> responseObject[0] = { totalHolders, topHolders: [...] }
-    //   /feed/token* -> responseObject   = { items: [...], hasNextPage, count }
-    let items;
-    let total;
-    if (kind === 'holders') {
-      const box = Array.isArray(ro) ? ro[0] : ro;
-      items = box?.topHolders;
-      total = Number(box?.totalHolders);
-    } else {
-      items = Array.isArray(ro) ? ro : ro?.items;
-    }
-    // fomo 改结构时的兜底：递归找出第一个对象数组
-    if (!Array.isArray(items)) items = firstObjectArray(ro, 0) || [];
-    const data = { ok: true, items, count: items.length };
-    if (Number.isFinite(total)) data.total = total;
-    setBoundedMap(fomoCache, key, { at: Date.now(), data }, FOMO_CACHE_MAX);
-    return data;
-  } catch (error) {
-    return {
-      ok: false,
-      reason: 'network',
-      message: String(error?.message || '').slice(0, 80),
-    };
-  }
-}
-
-function fomoFetchTokenShared(payload) {
-  const key = `${String(payload?.kind || '')}|${Number(payload?.networkId) || 0}|${String(payload?.tokenAddress || '')}`;
-  const existing = fomoTokenPending.get(key);
-  if (existing) return existing;
-  const request = fomoFetchToken(payload || {});
-  fomoTokenPending.set(key, request);
-  return request.finally(() => {
-    if (fomoTokenPending.get(key) === request) fomoTokenPending.delete(key);
-  });
-}
-
-// ---- 单个用户的 7 天盈亏（给持仓者打标记用）----
-// fomo 悬浮卡是「实时余额算的累计 PnL − 7 天前快照的 PnL」，要两个请求。
-// 这里用同一条快照序列的首末差，一个请求就够，代价是最多滞后一小时——打标记足够了。
-// 快照本来就是逐小时一份，1 小时内重查拿到的是同一份数据，所以缓存 1 小时。
-const FOMO_PNL_TTL = 60 * 60 * 1000;
-const FOMO_PNL_CACHE_MAX = 500;
-const fomoPnlCache = new Map();
-
-async function fomoUserPnl7d({ userId }) {
-  if (!userId) return { ok: false, reason: 'no-user' };
-  const hit = fomoPnlCache.get(userId);
-  if (hit && Date.now() - hit.at < FOMO_PNL_TTL) return hit.data;
-
-  const since = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
-  const path = `/v2/userTokens/aggregatedSnapshot?userId=${encodeURIComponent(userId)}&timestamp=${encodeURIComponent(since)}`;
-  try {
-    const { res, unauthed } = await fomoAuthedFetch(path);
-    const budgetLimited = res.status === 429 && res.headers.get('X-GDH-Fomo-Budget') === '1';
-    if (!res.ok) return {
-      ok: false,
-      reason: budgetLimited ? 'budget-limited'
-        : res.status === 429 ? 'rate-limited' : (unauthed ? 'expired' : `http-${res.status}`),
-      status: res.status,
-      retryAfterMs: budgetLimited ? fomoBudgetWaitMs()
-        : res.status === 429 ? Math.max(1000, fomoRateLimitUntil - Date.now()) : 0,
-    };
-    const body = await res.json().catch(() => null);
-    const inner = Number(body?.statusCode);
-    if (body?.success === false || (Number.isFinite(inner) && inner !== 200)) {
-      return { ok: false, reason: inner === 401 ? 'expired' : `api-${inner || 'error'}` };
-    }
-    // 快照项：{ snapshotId, equity, pnl }，pnl 是「截至该时刻的累计盈亏」
-    const rows = (Array.isArray(body?.responseObject) ? body.responseObject : [])
-      .filter((r) => r && Number.isFinite(Number(r.pnl)))
-      .sort((a, b) => Number(a.snapshotId) - Number(b.snapshotId));
-    if (rows.length < 2) {
-      const data = { ok: true, pnl: null, equity: Number(rows[0]?.equity) || 0, points: rows.length };
-      setBoundedMap(fomoPnlCache, userId, { at: Date.now(), data }, FOMO_PNL_CACHE_MAX);
-      return data;
-    }
-    const first = rows[0];
-    const last = rows[rows.length - 1];
-    const data = {
-      ok: true,
-      pnl: Number(last.pnl) - Number(first.pnl),
-      equity: Number(last.equity) || 0,
-      points: rows.length,
-    };
-    setBoundedMap(fomoPnlCache, userId, { at: Date.now(), data }, FOMO_PNL_CACHE_MAX);
-    return data;
-  } catch (error) {
-    return { ok: false, reason: 'network', message: String(error?.message || '').slice(0, 80) };
-  }
-}
-
 // ---- Flap 代币税收信息（全部从公开 BSC RPC 直读，不依赖任何第三方服务）----
 // 契约实测自链上已验证源码：
 //   代币 FlapTaxTokenV3 —— getPoolStateData() / taxRate() / taxProcessor()
@@ -1788,12 +1109,6 @@ const FLAP_RPCS = [
 ];
 
 // 各链公共 RPC（端点逐个实测过能读 totalSupply/decimals）。
-// 供应量只用于算 fomo 持仓占比，读失败就不显示占比，不影响其它。
-const SUPPLY_RPCS = {
-  bsc: [...FLAP_RPCS, 'https://bsc-rpc.publicnode.com'],
-  eth: ['https://ethereum-rpc.publicnode.com'],
-  base: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com'],
-};
 const FLAP_TTL = 60000;
 const FLAP_CACHE_MAX = 400;
 const FLAP_SYMBOL_CACHE_MAX = 600;
@@ -2276,83 +1591,6 @@ async function tokenFeeInfo({ token, rpc }) {
   return flap || flapTokenInfo({ token: address, rpc });
 }
 
-// 代币总供应量（人类可读口径，和 fomo 的 humanAmount 对齐），用于算 fomo 持仓占比。
-// 供应量基本不变，长缓存；只支持 EVM 链（沿用 Flap 那条 RPC 通道）。
-const supplyCache = new Map();
-const SUPPLY_CACHE_MAX = 500;
-
-// GMGN 自己的代币信息接口:所有链通用(sol/robinhood/evm 都返回 total_supply,
-// 已是人类可读单位、不用再按 decimals 换算)。实测 Solana CATE 9.64 亿、
-// Robinhood HOOD10 10 亿。参数与登录态对齐页面自身请求,否则被 Cloudflare 挡。
-async function gmgnTokenSupply(chain, address, apiQuery) {
-  if (!apiQuery) return 0;
-  try {
-    const res = await fetch(`https://gmgn.ai/api/v1/mutil_window_token_info?${apiQuery}`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chain, addresses: [address] }),
-    });
-    if (!res.ok) return 0;
-    const body = await res.json().catch(() => null);
-    const item = body?.data?.[0];
-    const raw = item?.total_supply ?? item?.max_supply ?? item?.circulating_supply;
-    const supply = Number(raw);
-    return Number.isFinite(supply) && supply > 0 ? supply : 0;
-  } catch {
-    return 0;
-  }
-}
-
-async function tokenSupply({ chain, address, rpc, apiQuery }) {
-  // 前缀也放宽大小写：校验和地址本身就是混合大小写，没必要在这里卡人
-  const chainKey = String(chain || '').toLowerCase();
-  const chainRpcs = SUPPLY_RPCS[chainKey];
-  // 地址格式:EVM 是 0x40 位,Solana 是 base58 32~44 位
-  const looksEvm = /^0x[a-fA-F0-9]{40}$/i.test(address || '');
-  const looksSol = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address || '');
-  if (!chainKey || (!looksEvm && !looksSol)) {
-    return { ok: false, reason: 'unsupported-chain' };
-  }
-  // 缓存按链隔离：不同链上可能有同名地址
-  const normalizedAddress = looksEvm ? String(address).toLowerCase() : String(address);
-  const key = `${chainKey}:${normalizedAddress}`;
-  if (supplyCache.has(key)) return { ok: true, supply: supplyCache.get(key) };
-
-  // 先问 GMGN 接口：所有链通用（Solana / Robinhood 只有这条路走得通）
-  const viaGmgn = await gmgnTokenSupply(chain, address, apiQuery);
-  if (viaGmgn > 0) {
-    setBoundedMap(supplyCache, key, viaGmgn, SUPPLY_CACHE_MAX);
-    return { ok: true, supply: viaGmgn };
-  }
-
-  // 兜底：EVM 链直读链上（GMGN 接口挂了/没带上页面参数时仍能出数）
-  if (!chainRpcs || !looksEvm) return { ok: false, reason: 'unsupported-chain' };
-  // flapRpc 只打单个节点，节点回退在调用方——这里同样要逐个试，
-  // 否则一个节点抽风整项就没了。用户自定义 RPC 只对 BSC 生效。
-  const endpoints = [chain === 'bsc' ? rpc : '', ...chainRpcs].filter(Boolean);
-  let lastError = '';
-  for (const endpoint of endpoints) {
-    try {
-      const [rawSupply, rawDec] = await flapRpc(endpoint, [
-        { to: address, data: FLAP_SEL.totalSupply },
-        { to: address, data: FLAP_SEL.decimals },
-      ]);
-      const raw = BigInt(rawSupply || '0x0');
-      const dec = Number(BigInt(rawDec || '0x12'));
-      if (!raw || !Number.isFinite(dec) || dec > 36) return { ok: false, reason: 'bad-data' };
-      const supply = Number(raw) / Math.pow(10, dec);
-      if (!Number.isFinite(supply) || supply <= 0) return { ok: false, reason: 'bad-data' };
-      setBoundedMap(supplyCache, key, supply, SUPPLY_CACHE_MAX);
-      return { ok: true, supply };
-    } catch (error) {
-      lastError = String(error?.message || '').slice(0, 80);
-    }
-  }
-  return { ok: false, reason: 'rpc', message: lastError };
-}
-
-
 // ---- 985monitor 账号会话 / FOMO + Pump 事件源 ----
 // 扩展只保存服务端签发的只读会话。网页钱包主令牌不会进入 chrome.storage，
 // 也不会被后台拿来调用其它 985monitor 接口。
@@ -2510,99 +1748,6 @@ const FOMO_CHAIN_SLUG = {
   // FOMO 实际推送使用 chain5042；必须在卡片和聚合缓存消费之前转成站内链名。
   arc: 'arc', chain5042: 'arc', 'chain 5042': 'arc',
 };
-const FOMO_TRENDING_CACHE_MS = 60 * 1000;
-let fomoTrendingCache = null;
-let fomoTrendingPending = null;
-
-function compactFomoTrendingItems(value) {
-  const chainByNetwork = new Map([
-    [1, 'eth'], [56, 'bsc'], [143, 'monad'], [4663, 'robinhood'],
-    [5042, 'arc'], [8453, 'base'], [1399811149, 'sol'],
-  ]);
-  const numeric = (input) => input !== null && input !== undefined && input !== ''
-    && Number.isFinite(Number(input)) ? Number(input) : null;
-  return (Array.isArray(value) ? value : []).slice(0, 50).map((item) => {
-    const networkId = Number(item?.token?.networkId);
-    const chain = chainByNetwork.get(networkId) || '';
-    const address = String(item?.token?.address || '').trim();
-    const evm = /^0x[a-fA-F0-9]{40}$/.test(address);
-    const sol = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address);
-    const image = String(item?.token?.info?.imageSmallUrl
-      || item?.token?.info?.imageThumbUrl || '').trim();
-    return {
-      chain,
-      networkId,
-      address: evm ? address.toLowerCase() : address,
-      symbol: String(item?.token?.symbol || '').replace(/[\r\n\t]/g, '').slice(0, 24),
-      name: String(item?.token?.name || '').replace(/[\r\n\t]/g, ' ').slice(0, 80),
-      image: /^https:\/\//i.test(image) ? image.slice(0, 500) : '',
-      priceUsd: numeric(item?.priceUSD),
-      marketCapUsd: numeric(item?.marketCap),
-      change24Ratio: numeric(item?.change24),
-      holders: numeric(item?.holders),
-      liquidityUsd: numeric(item?.liquidity),
-      volume24Usd: numeric(item?.volume24),
-      createdAt: numeric(item?.createdAt),
-      valid: Boolean(chain && ((networkId === 1399811149 && sol)
-        || (networkId !== 1399811149 && evm))),
-    };
-  }).filter((item) => item.valid && item.symbol).map(({ valid, ...item }) => item);
-}
-
-async function fomoFetchTrending() {
-  if (fomoTrendingCache && Date.now() - fomoTrendingCache.at < FOMO_TRENDING_CACHE_MS) {
-    return fomoTrendingCache.data;
-  }
-  if (fomoTrendingPending) return fomoTrendingPending;
-  fomoTrendingPending = (async () => {
-    try {
-      const { res, stored, renewed, unauthed } = await fomoAuthedFetch(
-        '/proxy/trendingTokens',
-        { method: 'POST' },
-      );
-      const token = stored?.token;
-      if (!res.ok && unauthed && !token) {
-        return { ok: false, reason: 'no-token', status: res.status, tokenAt: 0 };
-      }
-      if (!res.ok) {
-        const rateLimited = res.status === 429;
-        const budgetLimited = rateLimited && res.headers.get('X-GDH-Fomo-Budget') === '1';
-        return {
-          ok: false,
-          reason: budgetLimited ? 'budget-limited' : rateLimited ? 'rate-limited'
-            : (unauthed ? (token ? 'expired' : 'no-token') : `http-${res.status}`),
-          status: res.status,
-          retryAfterMs: budgetLimited ? fomoBudgetWaitMs()
-            : rateLimited ? Math.max(1000, fomoRateLimitUntil - Date.now()) : 0,
-          tokenAt: stored?.at || 0,
-          renewed,
-        };
-      }
-      const body = await res.json().catch(() => null);
-      const inner = Number(body?.statusCode);
-      if (body?.success === false || (Number.isFinite(inner) && inner !== 200)) {
-        const unauth = inner === 401 || inner === 403;
-        return {
-          ok: false,
-          reason: unauth ? (token ? 'expired' : 'no-token') : `api-${inner || 'error'}`,
-          status: inner || res.status,
-          message: String(body?.message || '').slice(0, 120),
-          tokenAt: stored?.at || 0,
-          renewed,
-        };
-      }
-      const items = compactFomoTrendingItems(body?.responseObject);
-      const data = { ok: true, items, count: items.length, at: Date.now() };
-      fomoTrendingCache = { at: Date.now(), data };
-      return data;
-    } catch (error) {
-      return { ok: false, reason: 'network', message: String(error?.message || '').slice(0, 80) };
-    } finally {
-      fomoTrendingPending = null;
-    }
-  })();
-  return fomoTrendingPending;
-}
 
 function slimFomoEvent(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -2716,7 +1861,12 @@ function monitorFeedImageUrl(raw, avatar = false) {
     : value.startsWith('/api/trade-icon?'))) {
     return `https://www.985monitor.xyz${value}`.slice(0, 400);
   }
-  return /^https:\/\//i.test(value) ? value.slice(0, 1024) : '';
+  if (!/^https:\/\//i.test(value)) return '';
+  try {
+    // A forwarded media URL must not silently reintroduce direct FOMO traffic.
+    const src = value.slice(0, 1024);
+    return /(?:^|\.)fomo\.family\.?$/i.test(new URL(src).hostname) ? '' : src;
+  } catch { return ''; }
 }
 
 function pumpFeedChainSlug(trade) {
@@ -3090,7 +2240,6 @@ async function connectFomoSse() {
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
-  if (changes.fomoToken) fomoScheduleExpiry().catch(() => {});
   if (!changes.monitor985SessionV1) return;
   resetMonitor985EventCaches();
   monitor985LastEventId = '';
@@ -3255,6 +2404,92 @@ function mergeNotificationHistory(current, incoming) {
   }).slice(0, NOTIFICATION_HISTORY_MAX);
 }
 
+// Graduation events come from several GMGN tabs / sources. Persist deduplication
+// and the history entry together, under the same queue as read/clear operations.
+const GRAD_KEYS = { four: 'graduateFour', flap: 'graduateFlap', pump: 'graduatePump' };
+const GRAD_NAMES = { four: 'Four.meme', flap: 'Flap', pump: 'Pump.fun' };
+const GRAD_SEEN = 'graduationSeenV1';
+let nextGraduationPollAt = 0;
+
+function claimGraduationPoll(now) {
+  if (now < nextGraduationPollAt) return false;
+  nextGraduationPollAt = now + 12500;
+  return true;
+}
+
+function acceptGraduations(rows, sender) {
+  notificationHistoryWriteQueue = notificationHistoryWriteQueue.catch(() => {}).then(async () => {
+    if (!Array.isArray(rows) || !rows.length) return { ok: false };
+    const stored = await chrome.storage.local.get([...Object.values(GRAD_KEYS), GRAD_SEEN, NOTIFICATION_HISTORY_KEY]);
+    const now = Date.now();
+    const seen = new Map(Object.entries(stored[GRAD_SEEN] || {}).filter(([, at]) => Number(at) > now - 86400000));
+    const fresh = [];
+    let history = stored[NOTIFICATION_HISTORY_KEY];
+    for (const raw of rows.slice(0, 60)) {
+      const platform = raw?.platform;
+      if (!Object.hasOwn(GRAD_KEYS, platform) || stored[GRAD_KEYS[platform]] !== true) continue;
+      const chain = platform === 'pump' ? 'sol' : 'bsc';
+      const address = String(raw.address || '');
+      const age = now - Number(raw.opened);
+      if (raw.chain !== chain || !Number.isFinite(age) || age < -5000 || age > 120000) continue;
+      if (chain === 'sol' ? !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address) : !/^0x[\da-f]{40}$/i.test(address)) continue;
+      const ca = chain === 'bsc' ? address.toLowerCase() : address;
+      const id = chain + ':' + ca;
+      if (seen.has(id)) continue;
+      seen.set(id, now);
+      const item = {
+        id: 'grad:' + id, at: now, tag: '毕业提醒', bell: '🎓',
+        label: GRAD_NAMES[platform] + ' · ' + chain.toUpperCase(), value: '已开盘',
+        symbol: cleanNotificationText(raw.symbol, 32) || ca.slice(0, 6) + '…' + ca.slice(-4),
+        href: '/' + chain + '/token/' + ca,
+      };
+      history = mergeNotificationHistory(history, item);
+      fresh.push(item);
+    }
+    if (fresh.length) {
+      await chrome.storage.local.set({ [GRAD_SEEN]: Object.fromEntries([...seen].slice(-2000)), [NOTIFICATION_HISTORY_KEY]: history });
+      // A hidden trench tab may receive the push first. Prefer the active GMGN
+      // tab instead of spending the popup's lifetime on an invisible page.
+      let target = sender.tab;
+      try {
+        const tabs = await chrome.tabs.query({ active: true, url: 'https://gmgn.ai/*' });
+        target = tabs.find(t => t.windowId === sender.tab.windowId) || tabs[0] || target;
+        await chrome.tabs.sendMessage(target.id, { type: 'graduation-show', items: fresh.slice(-3) }, { frameId: 0 });
+      } catch {
+        if (target.id !== sender.tab.id) {
+          try { await chrome.tabs.sendMessage(sender.tab.id, { type: 'graduation-show', items: fresh.slice(-3) }, { frameId: 0 }); } catch {}
+        }
+      }
+    }
+    return { ok: true, count: fresh.length };
+  });
+  return notificationHistoryWriteQueue;
+}
+
+// Store only the last notification time for each coin, never the user's wallets.
+function acceptHoldingAlert(raw) {
+  notificationHistoryWriteQueue = notificationHistoryWriteQueue.catch(() => {}).then(async () => {
+    const item = normalizeNotificationHistoryItem(raw);
+    if (item?.tag !== '持仓暴涨' || !/^\/[a-z0-9]{2,20}\/token\/(?:0x[\da-f]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/.test(item.href)) return { accepted: false };
+    const stored = await chrome.storage.local.get(['enableHoldingSurge', 'holdingSurgeCooldown', NOTIFICATION_HISTORY_KEY]);
+    if (stored.enableHoldingSurge === false) return { accepted: false };
+    const now = Date.now();
+    const cooldown = Math.max(1, Number(stored.holdingSurgeCooldown) || 60) * 60000;
+    const session = await chrome.storage.session.get({ holdingSurgeTimes: {} });
+    const times = new Map(Object.entries(session.holdingSurgeTimes).filter(([, at]) => now - at < 86400000));
+    if (times.has(item.href) && now - times.get(item.href) < cooldown) return { accepted: false };
+    times.delete(item.href);
+    times.set(item.href, now);
+    const history = mergeNotificationHistory(stored[NOTIFICATION_HISTORY_KEY], {
+      ...item, id: 'holding:' + item.href + ':' + now, at: now,
+    });
+    await chrome.storage.local.set({ [NOTIFICATION_HISTORY_KEY]: history });
+    await chrome.storage.session.set({ holdingSurgeTimes: Object.fromEntries([...times].slice(-2000)) });
+    return { accepted: true };
+  });
+  return notificationHistoryWriteQueue;
+}
+
 function appendNotificationHistory(payload) {
   notificationHistoryWriteQueue = notificationHistoryWriteQueue.catch(() => {}).then(async () => {
     const stored = await chrome.storage.local.get({ [NOTIFICATION_HISTORY_KEY]: [] });
@@ -3288,21 +2523,6 @@ function clearNotificationHistory() {
     return { ok: true, readAt };
   });
   return notificationHistoryWriteQueue;
-}
-
-async function recordFomoPageHeartbeat(message, sender) {
-  try {
-    const tabId = Number(sender?.tab?.id);
-    const pageUrl = new URL(String(sender?.tab?.url || ''));
-    if (!Number.isInteger(tabId) || !(pageUrl.hostname === 'fomo.family' || pageUrl.hostname.endsWith('.fomo.family'))) return;
-    const keeper = message?.keeper === true || pageUrl.searchParams.has('gdh_keeper');
-    await chrome.storage.local.set({
-      fomoPage: { at: Date.now(), visible: message?.visible === true, tabId, keeper },
-    });
-    // 心跳不代表 Privy SDK 可用，也不能作为关闭 keeper 的依据。
-  } catch {
-    // 标签页在异步查询期间关闭，下一次心跳/闹钟会收敛
-  }
 }
 
 // BEGIN 985 GMGN FOLLOW BACKGROUND
@@ -3538,6 +2758,133 @@ async function setXxyyResources(sender, on) {
 }
 
 // BEGIN 985 TRADE ROUTING
+// BEGIN 985 TRACKED TOKEN INDEX
+// storage.session is memory-only and not exposed to site scripts. Do not use
+// storage.local: this is a short-lived projection, not a watchlist.
+const trackWorkers = new Map();
+function updateTrackedTokens(message, sender) {
+  const write = message.type === '985-track-publish';
+  if (!quickSender(sender, write ? ['https://gmgn.ai'] : QUICK_985_ORIGINS)) return Promise.resolve([]);
+  const key = 'gdhTrackedTokensV1:' + (sender.tab.incognito ? 'private' : 'regular');
+  const next = (trackWorkers.get(key) || Promise.resolve()).then(async () => {
+    const now = Date.now(), prev = (await chrome.storage.session.get(key))[key] || [];
+    const byId = new Map();
+    const id = row => row.chain + ':' + row.address;
+    for (const row of prev) if (row.until > now) byId.set(id(row),row);
+    if (!write) return [...byId.values()];
+    if (!Array.isArray(message.tokens)) return [];
+    let changed = prev.length !== byId.size;
+    const text = (s,n) => typeof s === 'string' && s.length <= n &&
+      !/[\x00-\x1f\u202a-\u202e\u2066-\u2069<>]/.test(s) ? s.trim() : '';
+    for (const item of message.tokens.slice(0,300)) {
+      let chain = text(item?.chain,18).toLowerCase(), address = text(item?.address,64);
+      if (chain === 'solana') chain = 'sol';
+      if (chain === 'bnb') chain = 'bsc';
+      if (chain === 'ethereum') chain = 'eth';
+      if (/^0x/i.test(address)) address = address.toLowerCase();
+      if (!/^[a-z0-9]+$/.test(chain)) continue;
+      const route = GdhMonitorFeedFilters.tradeToken('https://gmgn.ai/'+chain+'/token/'+address);
+      if (!route) continue;
+      const k = id(route), old = byId.get(k);
+      const name = text(item.name,64) || old?.name || '';
+      const symbol = text(item.symbol,32) || old?.symbol || '';
+      if (!name && !symbol) continue;
+      if (old?.name !== name || old?.symbol !== symbol) changed = true;
+      byId.delete(k);
+      byId.set(k,{...route,name,symbol,until:now+3600000});
+    }
+    const tokens = [...byId.values()].slice(-300);
+    if (!changed && prev.every(r=>r.until > now+3300000)) return [];
+    await chrome.storage.session.set({[key]:tokens});
+    const tabs = await chrome.tabs.query({url:QUICK_985_ORIGINS.map(origin=>origin+'/*')});
+    for (const tab of tabs) {
+      if (tab.incognito !== sender.tab.incognito || tab.discarded) continue;
+      chrome.tabs.sendMessage(tab.id, {type:'985-track-index',tokens}, {frameId:0}).catch(()=>{});
+    }
+    return [];
+  });
+  trackWorkers.set(key, next.catch(()=>{}));
+  return next;
+}
+// END 985 TRACKED TOKEN INDEX
+// BEGIN 985 ADDRESS LOOKUP
+// Executed in the isolated world of a live GMGN tab. Never export raw results,
+// account data, authentication headers, or page-derived request parameters.
+async function searchMonitorAddress(address) {
+  if (location.origin !== 'https://gmgn.ai' || !/^0x[a-f0-9]{40}$/.test(address)) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3200);
+  try {
+    const res = await fetch('/vas/api/v1/search_v3?q=' + address, {
+      credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      headers: { Accept: 'application/json' }, signal: controller.signal,
+    });
+    if ([401, 403, 429].includes(res.status)) return { pause: true };
+    if (!res.ok) return null;
+    const json = await res.json();
+    const data = json?.data;
+    if (json?.code !== 0 || !Array.isArray(data?.coins)) return null;
+    const exact = row => typeof row?.address === 'string' && row.address.toLowerCase() === address;
+    const coins = data.coins.filter(exact);
+    // GMGN supplies empty wallet rows even for token contracts. Fuzzy coin
+    // suggestions can have the full query as their SYMBOL, not their address.
+    const wallets = !coins.length && Array.isArray(data.wallets)
+      ? data.wallets.filter(row => exact(row) && Number(row.last_active_time) > 0)
+          .sort((a, b) => b.last_active_time - a.last_active_time) : [];
+    const chains = rows => [...new Set(rows.map(r => r.chain))].slice(0, 24);
+    return { tokens: chains(coins), wallets: chains(wallets) };
+  } catch { return null; }
+  finally { clearTimeout(timer); }
+}
+
+const addressLookups = new Map(), addressCache = new Map();
+let addressPauseUntil = 0, addressNextAt = 0;
+async function lookupMonitorAddress(message, sender) {
+  if (!quickSender(sender, QUICK_985_ORIGINS) || typeof message.address !== 'string' ||
+      !/^0x[a-fA-F0-9]{40}$/.test(message.address)) return null;
+  const address = message.address.toLowerCase();
+  const source = sender.tab;
+  const key = Number(!!source.incognito) + ':' + address;
+  if (addressLookups.has(key)) return addressLookups.get(key);
+  const now = Date.now(), cached = addressCache.get(key);
+  if (cached && cached.until > now) return cached.result;
+  if (addressPauseUntil > now || addressLookups.size >= 3 || addressNextAt > now) return null;
+  addressNextAt = now + 450;
+  const task = (async () => {
+    const tabs = await chrome.tabs.query({ windowType: 'normal', url: 'https://gmgn.ai/*' });
+    const live = tabs.filter(t => !t.discarded && !t.frozen && !t.pendingUrl && t.status === 'complete');
+    const target = selectTradeTab(live, source, 'eth');
+    if (!target?.gmgn) return null;
+    let timer, hit;
+    try {
+      [hit] = await Promise.race([
+        chrome.scripting.executeScript({ target: { tabId: target.tab.id }, world: 'ISOLATED',
+          func: searchMonitorAddress, args: [address] }),
+        new Promise(resolve => { timer = setTimeout(() => resolve([]), 4000); }),
+      ]);
+    } finally { clearTimeout(timer); }
+    const data = hit?.result;
+    if (!data || data.pause) {
+      addressPauseUntil = Date.now() + (data?.pause ? 60000 : 5000);
+      return null;
+    }
+    const type = data.tokens.length ? 'token' : 'address';
+    const raw = data.tokens.length ? data.tokens : data.wallets;
+    const chains = [...new Set(raw.map(chain => GdhMonitorFeedFilters.tradeToken(
+      'https://gmgn.ai/' + chain + '/token/' + address)?.chain).filter(Boolean))];
+    // Never silently drop one side of an ambiguous token match.
+    const result = chains.length && (type !== 'token' || chains.length === raw.length) ? { type, chains } : null;
+    if (addressCache.size >= 400) addressCache.delete(addressCache.keys().next().value);
+    addressCache.set(key, { result, until: Date.now() + (type === 'token' && result ? 300000 : 20000) });
+    return result;
+  })();
+  addressLookups.set(key, task);
+  try { return await task; }
+  finally { addressLookups.delete(key); }
+}
+// END 985 ADDRESS LOOKUP
+
+
 function selectTradeTab(tabs, source, chain) {
   const debotSupported = !['tron', 'blast', 'arbitrum'].includes(chain);
   let best = null;
@@ -3625,6 +2972,14 @@ function queueMonitorTrade(message, sender) {
 // END 985 TRADE ROUTING
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === '985-track-publish' || message?.type === '985-track-read') {
+    updateTrackedTokens(message, sender).then(sendResponse, () => sendResponse([]));
+    return true;
+  }
+  if (message?.type === '985-lookup-address') {
+    lookupMonitorAddress(message, sender).then(sendResponse, () => sendResponse(null));
+    return true;
+  }
   if (message?.type === '985-open-trade-token') {
     queueMonitorTrade(message, sender).then(ok => sendResponse({ ok }));
     return true;
@@ -3657,28 +3012,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch(() => sendResponse({ ok: false }));
     return true;
   }
-  if (message?.type === 'fomo-page-heartbeat') {
-    recordFomoPageHeartbeat(message, sender)
-      .then(() => sendResponse({ ok: true }))
-      .catch(() => sendResponse({ ok: false }));
-    return true;
-  }
-  // 每次页面来消息都顺手看一眼要不要续期。用户在用 GMGN 就一定有消息流（fomo 拉取、
-  // 徽章、混排…），比只靠 alarms 可靠得多——SW 被唤醒执行消息时闹钟可能还没到点。
-  fomoKeepAlive();
-
-  // 面板遇到 expired 时主动求续一次，续上就不用打扰用户重新登录
-  if (message?.type === 'fomo-force-refresh') {
-    fomoKeepAlive(true)
-      .then(() => chrome.storage.local.get('fomoToken'))
-      .then(({ fomoToken }) => {
-        const exp = Number(fomoToken?.exp) || 0;
-        sendResponse({ ok: !!fomoToken?.token && exp > Date.now(), exp });
-      })
-      .catch(() => sendResponse({ ok: false }));
-    return true;
-  }
-
   if (message?.type === 'marked-holdings') {
     fetchMarkedFeed()
       .then(sendResponse)
@@ -3686,10 +3019,40 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message?.type === 'holding-native-alert') {
+    if (!sender.tab || sender.frameId !== 0 || !sender.url?.startsWith('https://gmgn.ai/')) return false;
+    acceptHoldingAlert(message.item).then(async result => {
+      // 后台页先命中时，只转送给同一窗口的可见 GMGN 页面，不新开标签、不重复写历史。
+      if (result.accepted && message.hidden === true) {
+        try {
+          const [tab] = await chrome.tabs.query({ active: true, windowId: sender.tab.windowId, url: 'https://gmgn.ai/*' });
+          if (tab && tab.id !== sender.tab.id) {
+            const display = await chrome.tabs.sendMessage(tab.id, {
+              type: 'holding-native-show', item: normalizeNotificationHistoryItem(message.item),
+            }, { frameId: 0 });
+            if (display?.shown) return sendResponse({ ...result, forwarded: true });
+          }
+        } catch { /* 没有可用的前台页，历史仍保留 */ }
+      }
+      sendResponse(result);
+    }).catch(() => sendResponse({ accepted: false }));
+    return true;
+  }
+
   if (message?.type === 'holding-watch-update') {
     updateHoldingWatchList(message.payload || {})
       .then(sendResponse)
       .catch((error) => sendResponse({ ok: false, reason: 'error', message: String(error?.message || '') }));
+    return true;
+  }
+
+  if (message?.type === 'graduation-events' || message?.type === 'graduation-poll') {
+    if (!sender.tab || sender.frameId !== 0 || !sender.url?.startsWith('https://gmgn.ai/')) return false;
+    if (message.type === 'graduation-poll') {
+      sendResponse({ ok: claimGraduationPoll(Date.now()) });
+      return false;
+    }
+    acceptGraduations(message.rows, sender).then(sendResponse).catch(() => sendResponse({ ok: false }));
     return true;
   }
 
@@ -3725,13 +3088,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'pump-feed') {
     connectFomoSse(); // fomo 与 Pump 共用 985monitor 的同一条 SSE
     fetchPumpFeed()
-      .then(sendResponse)
-      .catch((error) => sendResponse({ ok: false, reason: 'error', message: String(error?.message || '') }));
-    return true;
-  }
-
-  if (message?.type === 'token-supply') {
-    tokenSupply(message.payload || {})
       .then(sendResponse)
       .catch((error) => sendResponse({ ok: false, reason: 'error', message: String(error?.message || '') }));
     return true;
@@ -3775,27 +3131,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'brew-trenches') {
     fetchBrewTrenches(['cache', 'fast', 'full'].includes(message.refreshMode)
       ? message.refreshMode : message.force === true ? 'full' : 'cache')
-      .then(sendResponse)
-      .catch((error) => sendResponse({ ok: false, reason: 'error', message: String(error?.message || '') }));
-    return true;
-  }
-
-  if (message?.type === 'fomo-user-pnl') {
-    fomoUserPnl7d(message.payload || {})
-      .then(sendResponse)
-      .catch((error) => sendResponse({ ok: false, reason: 'error', message: String(error?.message || '') }));
-    return true;
-  }
-
-  if (message?.type === 'fomo-token-feed') {
-    fomoFetchTokenShared(message.payload || {})
-      .then(sendResponse)
-      .catch((error) => sendResponse({ ok: false, reason: 'error', message: String(error?.message || '') }));
-    return true;
-  }
-
-  if (message?.type === 'fomo-trending') {
-    fomoFetchTrending()
       .then(sendResponse)
       .catch((error) => sendResponse({ ok: false, reason: 'error', message: String(error?.message || '') }));
     return true;

@@ -5,7 +5,7 @@ const source=fs.readFileSync(new URL('../background.js',import.meta.url),'utf8')
 const audit=fs.readFileSync(new URL('./verify-audit-fixes.mjs',import.meta.url),'utf8');
 const extract=vm.runInNewContext(audit.slice(audit.indexOf('function extractFunction('),audit.indexOf('function evaluate('))+';extractFunction',{assert});
 let checks=0;const pass=n=>console.log(`PASS ${++checks}: ${n}`);
-const d=vm.createContext({TRACKING_FEED_BURST_MS:20000});
+const d=vm.createContext({URL,TRACKING_FEED_BURST_MS:20000});
 for(const name of ['trackingFeedComparableId','trackingFeedNormalizedAddress','trackingFeedBurstDuplicate','trackingFeedDuplicate','dedupeTrackingFeedEvents','pumpFeedChainSlug','monitorFeedImageUrl','slimPumpEvent'])vm.runInContext(extract(source,name),d);
 const a={key:'event-1',source:'pump',chain:'bsc',type:'buy',tx:'0x'+'a'.repeat(64),addr:'0x'+'b'.repeat(40),pumpWallet:'0x'+'c'.repeat(40),ts:1700000000000,usd:1000};
 for(const patch of [{addr:'0x'+'d'.repeat(40)},{pumpWallet:'0x'+'e'.repeat(40)},{type:'sell'},{chain:'eth'},{source:'fomo'}])assert.equal(d.dedupeTrackingFeedEvents([a,{...a,...patch}]).length,2);
@@ -56,6 +56,7 @@ const trade = {side:'sell',chain:'sol',mint,wallet:a.pumpWallet,tx:a.tx,avatar:'
 const pump = (image, tokenImage) => d.slimPumpEvent({eventType:'PUMP_TRADE',ts:a.ts,tokenImage,content:{pumpTrade:{...trade,image}}});
 assert.equal(pump(picture).img,origin+picture);
 assert.equal(pump('',picture).img,origin+picture);
+assert.equal(pump('https://cdn.fomo.family/coin.png',picture).img,origin+picture);
 assert.equal(pump('https://cdn.test/coin.png',picture).img,'https://cdn.test/coin.png');
 assert.equal(pump(picture).avatar,origin+'/pump-avatars/person.png');
 for (const path of ['//bad.test/p.png','/api/unrelated','/media-cache/../admin','/pump-avatars/user.png','javascript:alert(1)']) {

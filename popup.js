@@ -16,18 +16,16 @@ const DEFAULTS = {
   priorityBuyStrategies: { group: { enabled: false, wallets: [], windowSeconds: 300 }, amount: { enabled: false, wallets: [], minUsd: 1000 } },
   disableTrackerPersonNavigation: false,
   enableRemindAlert: true,
-  enableFomoPanel: false,
-  enableFomoTrending: false,
-  enableFomoTrendingFooter: false,
   enableChartTrackedHoldings: true,
   similarTokenPanelTransparency: 0,
-  fomoPanelTransparency: 0,
-  fomoTranslate: false,
+  graduateFour: false,
+  graduateFlap: false,
+  graduatePump: false,
+  holdingSurgeFollowApp: false,
+  holdingSurgePriceFallback: false,
   enableHoldingSurge: true,
   holdingSurgeThreshold: 20,
   holdingSurgeCooldown: 60,
-  mergeFomoHolders: false,
-  enableFomoHolderPnl: false,
   enableMarkedHolders: true,
   enableFlapTax: true,
   enableFlapTaxBadge: true,
@@ -35,7 +33,6 @@ const DEFAULTS = {
   enableBrewFeeBadge: true,
   enableRhPoolBadge: true,
   enableRhDividendBadge: true,
-  enableFomoShareBadge: true,
   enableNativePoolBadge: true,
   enableTrackerSideColor: true,
   feedSound: { on: false, kind: 'beep', volume: 70 },
@@ -67,8 +64,6 @@ const DEFAULTS = {
   watchedDevs: [],
   highlightColor: '#f5b83d',
   badgeColors: {
-    fomo: '#6d4ed4',
-    rank: '#7c3aed',
     marked: '#0f766e',
   },
 };
@@ -84,14 +79,13 @@ const featureInputs = {
   enableSpecialWallet: document.querySelector('#enable-special-wallet'),
   disableTrackerPersonNavigation: document.querySelector('#disable-tracker-person-navigation'),
   enableRemindAlert: document.querySelector('#enable-remind-alert'),
-  enableFomoPanel: document.querySelector('#enable-fomo-panel'),
-  enableFomoTrending: document.querySelector('#enable-fomo-trending'),
-  enableFomoTrendingFooter: document.querySelector('#enable-fomo-trending-footer'),
   enableChartTrackedHoldings: document.querySelector('#enable-chart-tracked-holdings'),
-  fomoTranslate: document.querySelector('#fomo-translate'),
+  graduateFour: document.querySelector('#graduate-four'),
+  graduateFlap: document.querySelector('#graduate-flap'),
+  graduatePump: document.querySelector('#graduate-pump'),
+  holdingSurgeFollowApp: document.querySelector('#holding-follow-app'),
+  holdingSurgePriceFallback: document.querySelector('#holding-price-fallback'),
   enableHoldingSurge: document.querySelector('#enable-holding-surge'),
-  mergeFomoHolders: document.querySelector('#enable-merge-fomo-holders'),
-  enableFomoHolderPnl: document.querySelector('#enable-fomo-holder-pnl'),
   enableMarkedHolders: document.querySelector('#enable-marked-holders'),
   enableFlapTax: document.querySelector('#enable-flap-tax'),
   enableFlapTaxBadge: document.querySelector('#enable-flap-tax-badge'),
@@ -99,7 +93,6 @@ const featureInputs = {
   enableBrewFeeBadge: document.querySelector('#enable-brew-fee-badge'),
   enableRhPoolBadge: document.querySelector('#enable-rh-pool-badge'),
   enableRhDividendBadge: document.querySelector('#enable-rh-dividend-badge'),
-  enableFomoShareBadge: document.querySelector('#enable-fomo-share-badge'),
   enableNativePoolBadge: document.querySelector('#enable-native-pool-badge'),
   enableTrackerSideColor: document.querySelector('#enable-tracker-side-color'),
   enableAllPools: document.querySelector('#enable-all-pools'),
@@ -119,8 +112,6 @@ const featureInputs = {
 const devListInput = document.querySelector('#dev-list');
 const colorInput = document.querySelector('#highlight-color');
 const badgeColorInputs = {
-  fomo: document.querySelector('#fomo-label-color'),
-  rank: document.querySelector('#rank-badge-color'),
   marked: document.querySelector('#marked-badge-color'),
 };
 const surgeThresholdInput = document.querySelector('#holding-surge-threshold');
@@ -128,7 +119,6 @@ const surgeCooldownInput = document.querySelector('#holding-surge-cooldown');
 const similarTokenCacheInput = document.querySelector('#similar-token-cache-minutes');
 const transparencyInputs = {
   similarTokenPanelTransparency: document.querySelector('#similar-token-panel-transparency'),
-  fomoPanelTransparency: document.querySelector('#fomo-panel-transparency'),
 };
 function setTransparencyInput(key, value) {
   const input = transparencyInputs[key];
@@ -220,7 +210,98 @@ function setStatus(message, type = '') {
   status.className = type;
 }
 
+let lastHoldingAppState;
+function isAlertSetting(key) {
+  return /^(graduate|holdingSurge|enableHoldingSurge)/.test(key);
+}
+
+function holdingChainStatus(row) {
+  if (row.muted) return 'App 已静音';
+  if (row.stale) return '数据已过期';
+  if (row.partial) return '仅部分数据';
+  if (!row.watched) return '无持仓';
+  const waiting = row.watched - row.priceReady - (row.missingCost || 0);
+  const reasons = [];
+  if (row.missingCost > 0) reasons.push('缺成本 ' + row.missingCost);
+  if (waiting > 0) reasons.push('待行情 ' + waiting);
+  return reasons.join('\n') || '就绪';
+}
+
+function renderHoldingCoverage(data) {
+  const panel = document.querySelector('#holding-coverage');
+  // Older tabs only return a hint. Never convert a missing report into a zero count.
+  panel.hidden = !Array.isArray(data?.chains) || data.status === 'off'
+    || ![data.wallets, data.watched, data.priceReady].every(Number.isInteger);
+  if (panel.hidden) return;
+  document.querySelector('#holding-wallets').textContent = data.wallets;
+  document.querySelector('#holding-positions').textContent = data.watched;
+  document.querySelector('#holding-ready').textContent = data.priceReady;
+  const tbody = document.querySelector('#holding-chains');
+  tbody.closest('.surge-breakdown').hidden = !data.chains.length;
+  const rows = data.chains.map(row => {
+    const tr = document.createElement('tr');
+    const name = document.createElement('th');
+    name.scope = 'row';
+    name.textContent = row.chain.toUpperCase();
+    tr.appendChild(name);
+    for (const value of [row.wallets, row.watched, row.priceReady]) tr.insertCell().textContent = value;
+    const state = tr.insertCell();
+    state.textContent = holdingChainStatus(row);
+    if (state.textContent !== '无持仓') state.className = state.textContent === '就绪' ? 'is-ok' : 'is-warn';
+    return tr;
+  });
+  tbody.replaceChildren(...rows);
+}
+
+let healthRequest = 0;
+async function refreshAlertHealth() {
+  const id = ++healthRequest;
+  const graduate = document.querySelector('#graduate-status');
+  const holding = document.querySelector('#holding-surge-health');
+  const selected = ['graduateFour', 'graduateFlap', 'graduatePump'].some(key => featureInputs[key].checked);
+  const gradDirty = [...settingEdits.keys()].some(key => key.startsWith('graduate'));
+  const holdDirty = [...settingEdits.keys()].some(key => key.startsWith('holdingSurge') || key === 'enableHoldingSurge');
+  function status(el, text, state = '') {
+    if (el.textContent !== text) el.textContent = text;
+    el.className = 'sync-status ' + state;
+  }
+  const showGrad = selected && !gradDirty;
+  const showHold = featureInputs.enableHoldingSurge.checked && !settingEdits.has('enableHoldingSurge');
+  if (!showGrad) status(graduate, gradDirty ? '保存后应用提醒设置' : '未开启 · 勾选平台后保存');
+  if (!showHold) {
+    renderHoldingCoverage(null);
+    status(holding, holdDirty ? '保存后应用提醒设置' : '监控已关闭');
+  }
+  if (!showGrad && !showHold) return;
+  let tab;
+  try {
+    const tabs = await chrome.tabs.query({ url: 'https://gmgn.ai/*', currentWindow: true });
+    tab = tabs?.find(t => t.active && !t.discarded) || tabs?.find(t => !t.discarded);
+  } catch {}
+  if (id !== healthRequest) return;
+  async function ask(type, el) {
+    let res;
+    if (tab?.id != null) {
+      try { res = await chrome.tabs.sendMessage(tab.id, { type }); } catch {}
+    }
+    if (id !== healthRequest) return;
+    if (el === holding) renderHoldingCoverage(res?.ok ? res : null);
+    if (tab?.id == null) return status(el, '请打开 GMGN 页面查看监控状态');
+    if (!res?.ok || !res.hint) return status(el, 'GMGN 页面未连接，请刷新该页后再试', 'is-warn');
+    const scope = !tab.active ? '后台 GMGN 页 · ' : '';
+    const draft = el === holding && holdDirty ? '（按已保存设置统计）' : '';
+    status(el, scope + res.hint + draft, res.status === 'ready' && !res.partial ? 'is-ok' : 'is-warn');
+  }
+  await Promise.all([showGrad && ask('graduation-health', graduate), showHold && ask('holding-surge-health', holding)]);
+}
+
 function renderGmgnHoldingSyncState(state) {
+  lastHoldingAppState = state;
+  if (!featureInputs.holdingSurgeFollowApp.checked) {
+    gmgnHoldingSyncStatus.textContent = '独立监控，不受 App 开关影响';
+    gmgnHoldingSyncStatus.className = 'sync-status';
+    return;
+  }
   if (!state?.synced) {
     gmgnHoldingSyncStatus.textContent = state?.reason === 'login-required'
       ? '未同步：请先在 GMGN 网页登录同一账号'
@@ -299,6 +380,14 @@ for (const [path, input] of Object.entries(settingControls)) {
   for (const event of ['input', 'change']) input.addEventListener(event, () => settingEdits.set(path, ++settingEditRevision));
 }
 
+for (const [key, input] of Object.entries(settingControls)) {
+  if (isAlertSetting(key)) input.addEventListener('change', () => {
+    renderGmgnHoldingSyncState(lastHoldingAppState);
+    refreshAlertHealth();
+  });
+}
+window.setInterval(() => { if (!document.hidden) refreshAlertHealth(); }, 6000);
+
 // Keep the general save bar in normal flow while the independent strategy editor is in view.
 const strategyEditorHost = document.querySelector('#buy-strategy-editor');
 if (strategyEditorHost && typeof IntersectionObserver !== 'undefined') {
@@ -312,8 +401,10 @@ chrome.storage.local.get(DEFAULTS, (stored) => {
   renderBuyStrategies(stored.priorityBuyStrategies);
   renderBuyStrategyPickers(stored.specialWallets);
   for (const [key, input] of Object.entries(featureInputs)) {
-    input.checked = key === 'enableXxyyStyle' ? stored[key] === true : stored[key] !== false;
+    input.checked = DEFAULTS[key] === false ? stored[key] === true : stored[key] !== false;
   }
+  renderGmgnHoldingSyncState(lastHoldingAppState);
+  refreshAlertHealth();
   for (const key of Object.keys(transparencyInputs)) setTransparencyInput(key, stored[key]);
   devListInput.value = formatDevList(
     Array.isArray(stored.watchedDevs) ? stored.watchedDevs : [],
@@ -368,8 +459,13 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
         featureInputs[key].checked = key === 'enableXxyyStyle' ? value === true : value;
       }
     }
-    for (const key of ['similarTokenPanelTransparency', 'fomoPanelTransparency']) {
-      if (changes[key] && !settingEdits.has(key)) setTransparencyInput(key, changes[key].newValue);
+    if ((changes.enableHoldingSurge && !settingEdits.has('enableHoldingSurge'))
+      || (changes.holdingSurgeFollowApp && !settingEdits.has('holdingSurgeFollowApp'))) {
+      renderGmgnHoldingSyncState(lastHoldingAppState);
+      refreshAlertHealth();
+    }
+    if (changes.similarTokenPanelTransparency && !settingEdits.has('similarTokenPanelTransparency')) {
+      setTransparencyInput('similarTokenPanelTransparency', changes.similarTokenPanelTransparency.newValue);
     }
   }
   if (areaName === 'local' && changes.gmgnHoldingSignalSyncState) {
@@ -452,6 +548,7 @@ saveButton.addEventListener('click', async () => {
       } else patch[key] = next[key];
     }
     await chrome.storage.local.set(patch);
+    if ([...edits.keys()].some(isAlertSetting)) window.setTimeout(refreshAlertHealth, 250);
     for (const [path, revision] of edits) {
       if (settingEdits.get(path) === revision) settingEdits.delete(path);
     }

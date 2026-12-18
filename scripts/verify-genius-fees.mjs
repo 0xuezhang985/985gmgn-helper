@@ -70,7 +70,7 @@ assert.equal(peak, 1); assert.equal(queued.filter(x => x.reason === 'busy').leng
 
 // Flap routing remains available; Genius failures are never reinterpreted as a non-Genius token.
 const background = read('background.js');
-const router = background.slice(background.indexOf('let geniusFeeReader;'), background.indexOf('// 代币总供应量（人类可读口径'));
+const router = background.slice(background.indexOf('let geniusFeeReader;'), background.indexOf('// ---- 985monitor 账号会话'));
 let flapCalls = 0, geniusCalls = 0, brewCalls = 0, response = sample, brewResponse = { ok: false, reason: 'not-brew' };
 const context = vm.createContext({ FLAP_RPCS: [], GDHGeniusFees: { createReader: () => ({ get: async () => { geniusCalls++; return response; } }) },
   brewTokenInfo: async () => { brewCalls++; return brewResponse; },

@@ -5,10 +5,8 @@
 
   const DEFAULTS = {
     enabled: true,
-    enableFomoPanel: false,
     enableFomoFeed: false,
     enablePumpFeed: true,
-    fomoTranslate: false,
     fomoFeedChainOnly: false,
     fomoFeedTypes: {
       buy: true, sell: true, swap: true, thesis: true, transferIn: true, refund: true,
@@ -20,17 +18,9 @@
     specialWallets: [],
     priorityBuyStrategies: {},
     blockedTokens: [],
-    debotFomoPanelOpen: false,
-    debotFomoPanelFolded: false,
-    debotFomoPanelPos: null,
-    // 持仓者 7 天盈亏：每人要单独打一次 fomo，默认关闭以免账号被风控
-    enableFomoHolderPnl: false,
   };
   const FOMO_NETWORK_ID = {
     bsc: 56, eth: 1, base: 8453, sol: 1399811149, robinhood: 4663, monad: 143,
-  };
-  const FOMO_CHAIN_SLUG = {
-    bsc: 'bnb', eth: 'eth', base: 'base', sol: 'sol', robinhood: 'robinhood', monad: 'monad',
   };
   const FEED_TAGS = {
     buy: { label: '买入', cls: 'is-buy' },
@@ -50,7 +40,6 @@
   const FEED_VISIBLE_CAP = 12;
   const FEED_HEAD_CAP = 6;
   const SIDEBAR_FEED_HEAD_CAP = 3;
-  const PANEL_REFRESH_MS = 2 * 60 * 1000;
   const SPECIAL_COLOR_PALETTE = [
     '#f5b83d', '#ef5350', '#43c07a', '#4c9ffe', '#b48ae0', '#ed6ba4', '#3ec6c6',
   ];
@@ -90,25 +79,6 @@
   let specialPinBaselineDone = false;
   const specialPinSeen = new Set();
 
-  let panel = null;
-  let panelLauncher = null;
-  let panelTab = 'holders';
-  let panelLoadedKey = '';
-  let panelLoading = false;
-  let panelTimer = 0;
-  let panelItems = [];
-  let panelStats = { key: '', holders: null, thesisCount: null, supply: 0 };
-  let pnlObserver = null;
-  let pnlActive = 0;
-  const pnlQueue = [];
-  const pnlCache = new Map();
-  const translationCache = new Map();
-  const debotSupplyCache = new Map();
-  const translators = new Map();
-  const translationPendingLangs = new Set();
-  let translationDetector = null;
-  let translationNeedsGesture = false;
-  let translationGesture = false;
   let debotRwaCatalog = new Map();
   let debotRwaCatalogReady = false;
   let debotRwaCatalogLoading = false;
@@ -159,13 +129,6 @@
         : abs >= 1e3 ? `${(abs / 1e3).toFixed(1)}K`
           : abs.toFixed(abs >= 10 ? 0 : 2);
     return `${n < 0 ? '-' : ''}$${number}`;
-  }
-
-  function fomoPrice(value) {
-    const n = Number(value);
-    if (!Number.isFinite(n) || n <= 0) return '';
-    if (n >= 1) return `$${n.toFixed(2)}`;
-    return `$${n.toPrecision(3).replace(/0+$/, '').replace(/\.$/, '')}`;
   }
 
   function relativeTime(ts) {
@@ -1677,749 +1640,8 @@
     scheduleFeedLayout();
   }
 
-  function deepPick(object, keyPattern, kind, depth = 0, seen = new Set()) {
-    if (!object || typeof object !== 'object' || depth > 3 || seen.has(object)) return undefined;
-    seen.add(object);
-    const accept = (value) => {
-      if (kind === 'number') {
-        const number = Number(value);
-        return Number.isFinite(number) && value !== '' && value !== true && value !== false ? number : undefined;
-      }
-      if (kind === 'url') return validImageUrl(value) || undefined;
-      const text = typeof value === 'string' ? safeText(value, 500) : '';
-      return text && !/^https?:\/\//.test(text) ? text : undefined;
-    };
-    for (const [key, value] of Object.entries(object)) {
-      if (!keyPattern.test(key)) continue;
-      const accepted = accept(value);
-      if (accepted !== undefined) return accepted;
-    }
-    for (const value of Object.values(object)) {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
-      const hit = deepPick(value, keyPattern, kind, depth + 1, seen);
-      if (hit !== undefined) return hit;
-    }
-    return undefined;
-  }
-
-  function fomoUser(item) {
-    return item && typeof item.user === 'object' ? item.user : item || {};
-  }
-
-  function userName(item) {
-    const user = fomoUser(item);
-    return safeText(user.userHandle || user.displayName
-      || deepPick(item, /(username|handle|displayname|nickname)/i, 'string') || '匿名', 60);
-  }
-
-  function userAvatar(item) {
-    const user = fomoUser(item);
-    return validImageUrl(user.profilePictureLink || item?.profilePictureLink)
-      || deepPick(item, /(profilepic|profileimage|avatar|picture|image|photo)/i, 'url') || '';
-  }
-
-  function holderAmount(item) {
-    const direct = Number(item?.humanAmount);
-    if (direct > 0) return direct;
-    const found = deepPick(item, /^(human_?amount|token_?amount|amount|balance|quantity|qty|size)$/i, 'number');
-    if (Number(found) > 0) return Number(found);
-    const usd = Number(item?.value ?? deepPick(item, /(position|value|balance)(usd)?$/i, 'number'));
-    const price = Number(item?.priceUsd ?? item?.price ?? deepPick(item, /^(price|price_?usd|token_?price)$/i, 'number'));
-    return usd > 0 && price > 0 ? usd / price : 0;
-  }
-
-  function panelHeader(item) {
-    const head = document.createElement('div');
-    head.className = 'gdh-debot-fomo__item-head';
-    const avatarUrl = userAvatar(item);
-    if (avatarUrl) {
-      const image = document.createElement('img');
-      image.className = 'gdh-debot-fomo__avatar';
-      image.src = avatarUrl;
-      image.alt = '';
-      image.loading = 'lazy';
-      image.referrerPolicy = 'no-referrer';
-      head.appendChild(image);
-    }
-    const name = document.createElement('strong');
-    name.textContent = userName(item);
-    head.appendChild(name);
-    return head;
-  }
-
-  function paintPnlTag(element, response) {
-    const pnl = Number(response?.pnl);
-    element.className = 'gdh-debot-fomo__pnl-tag';
-    if (!response?.ok || !Number.isFinite(pnl)) {
-      element.textContent = '—';
-      return;
-    }
-    element.classList.add(pnl >= 0 ? 'is-up' : 'is-down');
-    element.textContent = `${pnl >= 0 ? '+' : ''}${fomoUsd(pnl) || '$0'}`;
-    element.title = '7 天盈亏';
-  }
-
-  function pumpPnlQueue() {
-    while (pnlActive < 3 && pnlQueue.length) {
-      const job = pnlQueue.shift();
-      if (!job.element.isConnected) continue;
-      const cached = pnlCache.get(job.userId);
-      // 快照逐小时一份：成功缓存 1 小时，失败只压 2 分钟
-      if (cached && Date.now() - cached.at < (cached.data?.ok ? 60 * 60 * 1000 : 2 * 60 * 1000)) {
-        paintPnlTag(job.element, cached.data);
-        continue;
-      }
-      pnlActive += 1;
-      runtimeMessage({ type: 'fomo-user-pnl', payload: { userId: job.userId } })
-        .then((response) => {
-          pnlCache.set(job.userId, { at: Date.now(), data: response });
-          while (pnlCache.size > 300) pnlCache.delete(pnlCache.keys().next().value);
-          if (job.element.isConnected) paintPnlTag(job.element, response);
-        }).finally(() => { pnlActive -= 1; pumpPnlQueue(); });
-    }
-  }
-
-  /** 持仓金额最大的前 10 人（自己排序，不依赖接口返回顺序）。 */
-  function fomoPnlTopUids(items) {
-    return new Set(items
-      .map((item) => ({
-        uid: fomoUser(item)?.id,
-        value: Number(item?.value ?? deepPick(item, /(position|value|balance)(usd)?$/i, 'number')) || 0,
-      }))
-      .filter((row) => row.uid)
-      .sort((a, b) => b.value - a.value)
-      .slice(0, 10)
-      .map((row) => String(row.uid)));
-  }
-
-  function watchPnl(element, userId, root) {
-    if (!userId || !('IntersectionObserver' in window)) return;
-    if (!pnlObserver) {
-      pnlObserver = new IntersectionObserver((entries, observer) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          observer.unobserve(entry.target);
-          pnlQueue.push({ element: entry.target, userId: entry.target.dataset.gdhUid });
-        }
-        pumpPnlQueue();
-      }, { root, rootMargin: '100px' });
-    }
-    element.dataset.gdhUid = String(userId);
-    pnlObserver.observe(element);
-  }
-
-  function translationForeignProbe(text) {
-    return String(text || '')
-      .replace(/https?:[/][/]\S+/gi, ' ')
-      .replace(/\b0x[a-f\d]+\b/gi, ' ')
-      .replace(/[一-鿿豈-﫿]+/g, ' ')
-      .replace(/[^A-Za-zÀ-ɏ\u0370-\u052f\u0590-\u06ff\u0900-\u097f\u3040-\u30ff\uac00-\ud7af\s\u0027-]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  function translationFallbackLang(text) {
-    if (/[\u3040-\u30ff]/.test(text)) return 'ja';
-    if (/[\uac00-\ud7af]/.test(text)) return 'ko';
-    return /[A-Za-z]/.test(text) ? 'en' : '';
-  }
-
-  async function detectTranslationLanguage(text) {
-    const probe = translationForeignProbe(text);
-    if (!probe) return 'zh';
-    const fallback = translationFallbackLang(probe);
-    const api = globalThis.LanguageDetector;
-    if (!api) return fallback;
-    try {
-      if (!translationDetector) translationDetector = await api.create();
-      const list = await translationDetector.detect(probe);
-      const detected = (Array.isArray(list) ? list : []).find((item) => {
-        const lang = String(item?.detectedLanguage || '').split('-')[0];
-        return lang && lang !== 'zh' && Number(item?.confidence) > 0;
-      });
-      return String(detected?.detectedLanguage || '').split('-')[0] || fallback;
-    } catch {
-      return fallback;
-    }
-  }
-
-  function syncTranslationButton() {
-    const button = panel?.querySelector('.gdh-debot-fomo__translate');
-    if (!button) return;
-    const supported = !!globalThis.Translator;
-    button.classList.toggle('is-active', supported && settings.fomoTranslate && !translationNeedsGesture);
-    button.classList.toggle('is-wait', supported && settings.fomoTranslate && translationNeedsGesture);
-    button.title = !supported
-      ? '当前浏览器不支持内置本地翻译'
-      : translationNeedsGesture
-        ? '点一下下载中文语言包，之后自动翻译全部观点'
-        : settings.fomoTranslate ? '关闭中文翻译' : '开启中文翻译';
-  }
-
-  async function translatorFor(lang) {
-    if (!lang || lang === 'zh' || !globalThis.Translator) return null;
-    if (translators.has(lang)) return translators.get(lang);
-    const api = globalThis.Translator;
-    let availability = 'available';
-    try {
-      if (typeof api.availability === 'function') {
-        availability = String(await api.availability({ sourceLanguage: lang, targetLanguage: 'zh' }) || 'available');
-      }
-    } catch {
-      availability = 'available';
-    }
-    if (availability === 'unavailable') return null;
-    if (availability !== 'available' && !translationGesture) {
-      translationPendingLangs.add(lang);
-      translationNeedsGesture = true;
-      syncTranslationButton();
-      return null;
-    }
-    let instance;
-    try {
-      instance = await api.create({ sourceLanguage: lang, targetLanguage: 'zh' });
-    } catch {
-      translationPendingLangs.add(lang);
-      translationNeedsGesture = true;
-      syncTranslationButton();
-      return null;
-    }
-    translators.set(lang, instance);
-    translationPendingLangs.delete(lang);
-    translationNeedsGesture = false;
-    syncTranslationButton();
-    return instance;
-  }
-
-  /** 首次语言包下载要求真实点击手势，所以 create() 不能等异步语言检测之后才调用。 */
-  function primeTranslatorFromGesture(lang) {
-    const api = globalThis.Translator;
-    if (!api || !lang || lang === 'zh' || translators.has(lang)) return;
-    try {
-      const pending = api.create({ sourceLanguage: lang, targetLanguage: 'zh' })
-        .then((instance) => {
-          translators.set(lang, instance);
-          translationPendingLangs.delete(lang);
-          translationNeedsGesture = false;
-          syncTranslationButton();
-          return instance;
-        })
-        .catch(() => {
-          translators.delete(lang);
-          translationPendingLangs.add(lang);
-          translationNeedsGesture = true;
-          syncTranslationButton();
-          return null;
-        });
-      translators.set(lang, pending);
-    } catch {
-      translationPendingLangs.add(lang);
-      translationNeedsGesture = true;
-      syncTranslationButton();
-    }
-  }
-
-  function primeVisibleTranslators(root) {
-    const langs = new Set(['en', ...translationPendingLangs]);
-    root?.querySelectorAll('.gdh-debot-fomo__text').forEach((node) => {
-      const lang = translationFallbackLang(translationForeignProbe(node.textContent));
-      if (lang) langs.add(lang);
-    });
-    langs.forEach(primeTranslatorFromGesture);
-  }
-
-  function paintTranslatedText(element, translated) {
-    if (!translated || !element?.parentNode) return;
-    let zh = element.nextElementSibling;
-    if (!zh || !zh.classList.contains('gdh-debot-fomo__zh')) {
-      zh = document.createElement('div');
-      zh.className = 'gdh-debot-fomo__zh';
-      element.after(zh);
-    }
-    zh.textContent = translated;
-  }
-
-  async function translateText(element, text) {
-    const raw = safeText(text, 1500);
-    if (!settings.fomoTranslate || !raw || !translationForeignProbe(raw) || !globalThis.Translator) return;
-    try {
-      let translated = translationCache.get(raw);
-      if (!translated) {
-        const lang = await detectTranslationLanguage(raw);
-        const translator = await translatorFor(lang);
-        if (!translator) return;
-        translated = safeText(await translator.translate(raw), 1500);
-        if (translated) {
-          translationCache.set(raw, translated);
-          while (translationCache.size > 300) translationCache.delete(translationCache.keys().next().value);
-        }
-      }
-      paintTranslatedText(element, translated);
-    } catch {
-      // 浏览器没有语言包或要求用户手势时保留原文。
-    }
-  }
-
-  function renderHolders(list, items) {
-    list.replaceChildren();
-    pnlObserver?.disconnect();
-    pnlObserver = null;
-    if (!items.length) {
-      const empty = document.createElement('div');
-      empty.className = 'gdh-debot-fomo__empty';
-      empty.textContent = '暂无持仓者';
-      return void list.appendChild(empty);
-    }
-    const shown = items.slice(0, 60);
-    // 7 天盈亏每人要单独打一次 fomo：默认关闭，打开后也只查持仓最大的 10 人
-    const pnlUids = settings.enableFomoHolderPnl === true ? fomoPnlTopUids(shown) : new Set();
-    for (const item of shown) {
-      const row = document.createElement('article');
-      row.className = 'gdh-debot-fomo__holder';
-      const head = panelHeader(item);
-      const userId = fomoUser(item)?.id;
-      if (userId && pnlUids.has(String(userId))) {
-        const tag = document.createElement('span');
-        tag.className = 'gdh-debot-fomo__pnl-tag is-loading';
-        tag.textContent = '…';
-        head.appendChild(tag);
-        watchPnl(tag, userId, list);
-      }
-      row.appendChild(head);
-
-      const numbers = document.createElement('div');
-      numbers.className = 'gdh-debot-fomo__numbers';
-      const value = Number(item?.value ?? deepPick(item, /(position|value|balance)(usd)?$/i, 'number'));
-      const pnl = Number(item?.pnl ?? item?.realizedPnl ?? deepPick(item, /(pnl|profit)(usd)?$/i, 'number'));
-      const basis = Number(item?.costBasis);
-      const entry = Number(item?.averageEntryPrice ?? deepPick(item, /(entry|average).*(price)/i, 'number'));
-      const position = document.createElement('strong');
-      position.textContent = value > 0 ? fomoUsd(value) : '—';
-      const profit = document.createElement('span');
-      profit.className = pnl >= 0 ? 'is-up' : 'is-down';
-      const rate = basis > 0 ? pnl / basis * 100 : NaN;
-      profit.textContent = Number.isFinite(pnl) && pnl !== 0
-        ? `${pnl >= 0 ? '+' : ''}${fomoUsd(pnl)}${Number.isFinite(rate) ? ` (${rate > 0 ? '+' : ''}${rate.toFixed(1)}%)` : ''}` : '—';
-      const average = document.createElement('span');
-      average.textContent = fomoPrice(entry) || '—';
-      numbers.append(position, profit, average);
-      row.appendChild(numbers);
-
-      const thesis = safeText(item?.comment?.comment
-        || deepPick(item, /(thesis|content|message|note|comment)/i, 'string'), 1500);
-      if (thesis) {
-        const text = document.createElement('p');
-        text.className = 'gdh-debot-fomo__text';
-        text.textContent = thesis;
-        row.appendChild(text);
-        translateText(text, thesis);
-      }
-      list.appendChild(row);
-    }
-  }
-
-  function renderItems(list, items, kind) {
-    if (kind === 'holders') return renderHolders(list, items);
-    list.replaceChildren();
-    if (!items.length) {
-      const empty = document.createElement('div');
-      empty.className = 'gdh-debot-fomo__empty';
-      empty.textContent = kind === 'thesis' ? '还没有人发表观点' : '暂无交易';
-      return void list.appendChild(empty);
-    }
-    for (const item of items.slice(0, 50)) {
-      const row = document.createElement('article');
-      row.className = 'gdh-debot-fomo__item';
-      const head = panelHeader(item);
-      const trade = item?.authorTrade;
-      const pnl = Number(trade
-        ? (trade.closedAt ? trade.realizedPnlUsd : Number(trade.realizedPnlUsd || 0) + Number(trade.unrealizedPnlUsd || 0))
-        : (item?.pnlChange ?? deepPick(item, /(pnl|profit)(usd)?$/i, 'number')));
-      if (Number.isFinite(pnl) && pnl !== 0) {
-        const value = document.createElement('span');
-        value.className = `gdh-debot-fomo__pnl ${pnl >= 0 ? 'is-up' : 'is-down'}`;
-        value.textContent = `${pnl >= 0 ? '+' : ''}${fomoUsd(pnl)}`;
-        head.appendChild(value);
-      }
-      const timeValue = item?.createdAt || item?.timestamp || item?.createdTime || item?.time;
-      const timeMs = Number(new Date(timeValue));
-      const time = document.createElement('time');
-      time.textContent = Number.isFinite(timeMs) ? relativeTime(timeMs) : '';
-      head.appendChild(time);
-      row.appendChild(head);
-      const textValue = safeText(item?.comment?.comment
-        || deepPick(item, /(thesis|content|text|body|message|note)/i, 'string'), 1500);
-      if (textValue) {
-        const text = document.createElement('p');
-        text.className = 'gdh-debot-fomo__text';
-        text.textContent = textValue;
-        row.appendChild(text);
-        translateText(text, textValue);
-      }
-      list.appendChild(row);
-    }
-  }
-
-  function renderPanelStats() {
-    if (!panel) return;
-    const container = panel.querySelector('.gdh-debot-fomo__stats');
-    const holders = panelStats.holders;
-    container.replaceChildren();
-    if (!holders) return;
-    const total = Number(holders.total) > 0 ? Number(holders.total) : holders.items.length;
-    const sumUsd = holders.items.reduce((sum, item) => sum + (Number(item?.value) || 0), 0);
-    const sumAmount = holders.items.reduce((sum, item) => sum + holderAmount(item), 0);
-    const share = panelStats.supply > 0 ? sumAmount / panelStats.supply * 100 : NaN;
-    const values = [
-      ['Fomo 持有人数', String(total), `已加载 ${holders.items.length}`],
-      ['Fomo 持仓占比', Number.isFinite(share) ? `≥${share.toFixed(1)}%` : '—', `合计 ${fomoUsd(sumUsd) || '$0'}`],
-    ];
-    for (const [label, value, sub] of values) {
-      const block = document.createElement('div');
-      block.className = 'gdh-debot-fomo__stat';
-      const labelNode = document.createElement('span');
-      labelNode.textContent = label;
-      const valueNode = document.createElement('strong');
-      valueNode.textContent = value;
-      const subNode = document.createElement('small');
-      subNode.textContent = sub;
-      block.append(labelNode, valueNode, subNode);
-      container.appendChild(block);
-    }
-  }
-
-  async function loadDebotTokenSupply(route) {
-    const key = `${route.chain}|${route.address}`;
-    const cached = debotSupplyCache.get(key);
-    if (cached && Date.now() - cached.savedAt < 10 * 60 * 1000) return cached.supply;
-    try {
-      const url = new URL('/api/dashboard/token/detail', location.origin);
-      url.searchParams.set('chain', route.chain);
-      url.searchParams.set('token', route.address);
-      url.searchParams.set('request_id', `gdh_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
-      const response = await fetch(url, {
-        credentials: 'include',
-        headers: { Accept: 'application/json' },
-      });
-      if (!response.ok) return 0;
-      const body = await response.json();
-      if (body?.code !== 0 && body?.code !== 200) return 0;
-      const pair = body?.data?.pair;
-      const responseAddress = normalizeAddress(pair?.tokenAddress);
-      if (responseAddress && responseAddress !== normalizeAddress(route.address)) return 0;
-      const supply = Number(pair?.totalSupply);
-      if (!Number.isFinite(supply) || supply <= 0) return 0;
-      debotSupplyCache.set(key, { savedAt: Date.now(), supply });
-      if (debotSupplyCache.size > 80) debotSupplyCache.delete(debotSupplyCache.keys().next().value);
-      return supply;
-    } catch {
-      return 0;
-    }
-  }
-
-  async function loadPanelStats(route, folded = false) {
-    const key = `${route.chain}|${route.address}`;
-    if (panelStats.key === key && panelStats.holders) return;
-    panelStats = { key, holders: null, thesisCount: null, supply: 0 };
-    const [holders, thesis, debotSupply, fallbackSupply] = await Promise.all([
-      runtimeMessage({ type: 'fomo-token-feed', payload: { tokenAddress: route.address, networkId: route.networkId, kind: 'holders' } }),
-      // 折叠态只看持有人数 / 占比，不为观点条数单独打一次 fomo
-      folded ? null : runtimeMessage({ type: 'fomo-token-feed', payload: { tokenAddress: route.address, networkId: route.networkId, kind: 'thesis' } }),
-      loadDebotTokenSupply(route),
-      runtimeMessage({ type: 'token-supply', payload: { chain: route.chain, address: route.address } }),
-    ]);
-    if (!panel || panelStats.key !== key) return;
-    if (holders?.ok) panelStats.holders = { items: holders.items || [], total: Number(holders.total) };
-    if (thesis?.ok) panelStats.thesisCount = (thesis.items || []).length;
-    if (Number(debotSupply) > 0) panelStats.supply = Number(debotSupply);
-    else if (fallbackSupply?.ok && Number(fallbackSupply.supply) > 0) panelStats.supply = Number(fallbackSupply.supply);
-    renderPanelStats();
-  }
-
-  function loginGuide(list, response) {
-    list.replaceChildren();
-    const box = document.createElement('div');
-    box.className = 'gdh-debot-fomo__guide';
-    const title = document.createElement('strong');
-    title.className = 'gdh-debot-fomo__guide-title';
-    const reason = String(response?.reason || 'unknown');
-    const needsLogin = reason === 'no-token' || reason === 'expired';
-    title.textContent = reason === 'no-token'
-      ? '需要登录 fomo'
-      : reason === 'expired'
-        ? 'fomo 登录已失效'
-        : reason === 'rate-limited'
-          ? 'fomo 暂时限流，插件已停止请求'
-          : reason === 'budget-limited'
-            ? '本小时访问 fomo 的次数已到上限'
-            : `加载失败（${safeText(reason, 40)}）`;
-    const note = document.createElement('p');
-    note.textContent = reason === 'no-token'
-      ? '持仓者、观点和交易数据需要登录后读取；插件尚未拿到浏览器里的 fomo 登录态。'
-      : reason === 'expired'
-        ? '尚未取得页面 SDK 的新令牌；请打开 FOMO 应用页确认登录，插件会自动重新同步。'
-        : reason === 'rate-limited'
-          ? `约 ${Math.max(1, Math.ceil(Number(response?.retryAfterMs || 0) / 60000))} 分钟后自动恢复；冷却期间不会继续访问 fomo。`
-          : reason === 'budget-limited'
-            ? `插件给每小时的 fomo 请求设了上限，免得账号被风控；约 ${Math.max(1, Math.ceil(Number(response?.retryAfterMs || 0) / 60000))} 分钟后自动恢复，期间不会访问 fomo。`
-            : safeText(response?.message || '请稍后重试', 120);
-    box.append(title, note);
-    if (needsLogin) {
-      const steps = document.createElement('ol');
-      steps.className = 'gdh-debot-fomo__guide-steps';
-      [
-        ['打开 fomo', '点击下方按钮，会在新标签页打开'],
-        ['确认已登录', '未登录就完成登录；已经登录则刷新一次页面'],
-        ['返回 DeBot', '插件会自动同步，不需要复制任何令牌'],
-      ].forEach(([main, sub]) => {
-        const item = document.createElement('li');
-        const label = document.createElement('b');
-        const detail = document.createElement('span');
-        label.textContent = main;
-        detail.textContent = sub;
-        item.append(label, detail);
-        steps.appendChild(item);
-      });
-      box.appendChild(steps);
-      const actions = document.createElement('div');
-      actions.className = 'gdh-debot-fomo__guide-actions';
-      const open = document.createElement('a');
-      open.className = 'gdh-debot-fomo__guide-open';
-      open.href = 'https://fomo.family/';
-      open.target = '_blank';
-      open.rel = 'noreferrer';
-      open.textContent = '打开 fomo 并登录 →';
-      open.addEventListener('click', (event) => {
-        event.preventDefault();
-        window.open('https://fomo.family/r/Unipioneer', '_blank', 'noopener,noreferrer');
-      });
-      actions.appendChild(open);
-      box.appendChild(actions);
-    }
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.className = 'gdh-debot-fomo__guide-retry';
-    retry.textContent = '重试';
-    retry.addEventListener('click', () => { panelLoadedKey = ''; loadPanel(true); });
-    const actions = box.querySelector('.gdh-debot-fomo__guide-actions');
-    if (actions) actions.appendChild(retry);
-    else box.appendChild(retry);
-    list.appendChild(box);
-  }
-
-  async function loadPanel(force = false) {
-    const route = debotTokenRoute();
-    if (!route || !panel || panelLoading) return;
-    // 折叠态只显示持有人数 / 持仓占比：只拉持仓者，不再定时拉观点或交易列表。
-    // 看面板自己的 class 而不是设置值——别的标签页切换折叠时，本页面板不会跟着变。
-    const folded = panel.classList.contains('is-folded');
-    const kind = folded ? 'holders' : panelTab;
-    const key = `${kind}|${route.chain}|${route.address}`;
-    if (!force && panelLoadedKey === key) return;
-    panelLoading = true;
-    const list = panel.querySelector('.gdh-debot-fomo__list');
-    list.replaceChildren();
-    const loading = document.createElement('div');
-    loading.className = 'gdh-debot-fomo__empty';
-    loading.textContent = '加载中…';
-    list.appendChild(loading);
-    const response = await runtimeMessage({
-      type: 'fomo-token-feed',
-      payload: { tokenAddress: route.address, networkId: route.networkId, kind },
-    });
-    panelLoading = false;
-    if (!panel || debotTokenRoute()?.address !== route.address) return;
-    if (!response?.ok) return void loginGuide(list, response);
-    panelLoadedKey = key;
-    const items = Array.isArray(response.items) ? response.items : [];
-    if (kind === 'holders') panelStats.holders = { items, total: Number(response.total) };
-    if (kind === 'thesis') panelStats.thesisCount = items.length;
-    renderPanelStats();
-    if (folded) {
-      // 列表收起时不渲染行，也不覆盖当前页签的数据；展开时按页签重拉
-      list.replaceChildren();
-    } else {
-      panelItems = items;
-      renderItems(list, panelItems, panelTab);
-    }
-    loadPanelStats(route, folded);
-  }
-
-  function positionPanel() {
-    const position = settings.debotFomoPanelPos;
-    if (position && Number.isFinite(position.x) && Number.isFinite(position.y)) {
-      panel.style.left = `${Math.max(0, Math.min(window.innerWidth - 160, position.x))}px`;
-      panel.style.top = `${Math.max(0, Math.min(window.innerHeight - 60, position.y))}px`;
-      panel.style.right = 'auto';
-    } else {
-      panel.style.right = '16px';
-      panel.style.top = '96px';
-      panel.style.left = 'auto';
-    }
-  }
-
-  function makePanelDraggable(handle) {
-    let dragging = false; let startX = 0; let startY = 0; let originX = 0; let originY = 0;
-    handle.addEventListener('pointerdown', (event) => {
-      if (event.target.closest('button, a')) return;
-      const rect = panel.getBoundingClientRect();
-      dragging = true; startX = event.clientX; startY = event.clientY; originX = rect.left; originY = rect.top;
-      handle.setPointerCapture(event.pointerId);
-      event.preventDefault();
-    });
-    handle.addEventListener('pointermove', (event) => {
-      if (!dragging) return;
-      panel.style.left = `${Math.max(0, Math.min(window.innerWidth - 160, originX + event.clientX - startX))}px`;
-      panel.style.top = `${Math.max(0, Math.min(window.innerHeight - 60, originY + event.clientY - startY))}px`;
-      panel.style.right = 'auto';
-    });
-    handle.addEventListener('pointerup', () => {
-      if (!dragging) return;
-      dragging = false;
-      const rect = panel.getBoundingClientRect();
-      settings.debotFomoPanelPos = { x: Math.round(rect.left), y: Math.round(rect.top) };
-      chrome.storage.local.set({ debotFomoPanelPos: settings.debotFomoPanelPos });
-    });
-  }
-
-  function buildPanel() {
-    const root = document.createElement('section');
-    root.className = 'gdh-debot-fomo';
-    const bar = document.createElement('header');
-    bar.className = 'gdh-debot-fomo__bar';
-    const title = document.createElement('strong');
-    title.className = 'gdh-debot-fomo__title';
-    title.textContent = 'fomo';
-    const tabs = document.createElement('nav');
-    tabs.className = 'gdh-debot-fomo__tabs';
-    for (const [id, label] of [['holders', '持仓者'], ['thesis', '观点'], ['swaps', '交易']]) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.dataset.tab = id;
-      button.textContent = label;
-      button.classList.toggle('is-active', panelTab === id);
-      button.addEventListener('click', () => {
-        panelTab = id;
-        root.querySelectorAll('.gdh-debot-fomo__tabs button').forEach((tab) => {
-          tab.classList.toggle('is-active', tab.dataset.tab === id);
-        });
-        panelLoadedKey = '';
-        loadPanel(true);
-      });
-      tabs.appendChild(button);
-    }
-    const translate = document.createElement('button');
-    translate.type = 'button';
-    translate.className = 'gdh-debot-fomo__translate';
-    translate.textContent = '译';
-    translate.addEventListener('click', () => {
-      if (settings.fomoTranslate && translationNeedsGesture) {
-        translationGesture = true;
-        translationNeedsGesture = false;
-        translators.clear();
-        primeVisibleTranslators(root);
-        syncTranslationButton();
-        renderItems(root.querySelector('.gdh-debot-fomo__list'), panelItems, panelTab);
-        return;
-      }
-      settings.fomoTranslate = !settings.fomoTranslate;
-      if (settings.fomoTranslate) {
-        translationGesture = true;
-        primeVisibleTranslators(root);
-      }
-      chrome.storage.local.set({ fomoTranslate: settings.fomoTranslate });
-      syncTranslationButton();
-      renderItems(root.querySelector('.gdh-debot-fomo__list'), panelItems, panelTab);
-    });
-    const external = document.createElement('a');
-    external.className = 'gdh-debot-fomo__external';
-    external.target = '_blank';
-    external.rel = 'noreferrer';
-    external.textContent = '↗';
-    external.title = '在 fomo.family 打开';
-    const fold = document.createElement('button');
-    fold.type = 'button';
-    fold.className = 'gdh-debot-fomo__fold';
-    fold.textContent = settings.debotFomoPanelFolded ? '▣' : '▤';
-    fold.addEventListener('click', () => {
-      settings.debotFomoPanelFolded = !settings.debotFomoPanelFolded;
-      root.classList.toggle('is-folded', settings.debotFomoPanelFolded);
-      fold.textContent = settings.debotFomoPanelFolded ? '▣' : '▤';
-      chrome.storage.local.set({ debotFomoPanelFolded: settings.debotFomoPanelFolded });
-      // 折叠期间只拉了持仓者；展开时按当前页签把列表补回来
-      if (!settings.debotFomoPanelFolded) { panelLoadedKey = ''; loadPanel(true); }
-    });
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'gdh-debot-fomo__close';
-    close.textContent = '×';
-    close.addEventListener('click', () => {
-      settings.debotFomoPanelOpen = false;
-      chrome.storage.local.set({ debotFomoPanelOpen: false });
-      syncPanel();
-    });
-    bar.append(title, tabs, translate, external, fold, close);
-    globalThis.GDHPanelTransparency?.attach(root, bar, 'fomo', fold);
-    const stats = document.createElement('div');
-    stats.className = 'gdh-debot-fomo__stats';
-    const list = document.createElement('div');
-    list.className = 'gdh-debot-fomo__list';
-    root.append(bar, stats, list);
-    root.classList.toggle('is-folded', settings.debotFomoPanelFolded === true);
-    makePanelDraggable(bar);
-    queueMicrotask(syncTranslationButton);
-    return root;
-  }
-
-  function syncPanel() {
-    const route = debotTokenRoute();
-    if (settings.enableFomoPanel === false || !route) {
-      panelLauncher?.remove(); panelLauncher = null;
-      globalThis.GDHPanelTransparency?.detach(panel);
-      panel?.remove(); panel = null;
-      if (panelTimer) window.clearInterval(panelTimer);
-      panelTimer = 0; panelLoadedKey = '';
-      return;
-    }
-    if (!panelLauncher) {
-      panelLauncher = document.createElement('button');
-      panelLauncher.type = 'button';
-      panelLauncher.className = 'gdh-debot-fomo-launcher';
-      panelLauncher.textContent = 'fomo';
-      panelLauncher.title = '查看该代币在 fomo 的持仓者、观点与交易';
-      panelLauncher.addEventListener('click', () => {
-        settings.debotFomoPanelOpen = !settings.debotFomoPanelOpen;
-        chrome.storage.local.set({ debotFomoPanelOpen: settings.debotFomoPanelOpen });
-        syncPanel();
-      });
-      document.body.appendChild(panelLauncher);
-    }
-    panelLauncher.classList.toggle('is-active', settings.debotFomoPanelOpen === true);
-    if (!settings.debotFomoPanelOpen) {
-      globalThis.GDHPanelTransparency?.detach(panel);
-      panel?.remove(); panel = null; panelLoadedKey = '';
-      if (panelTimer) window.clearInterval(panelTimer);
-      panelTimer = 0;
-      return;
-    }
-    if (!panel) {
-      panel = buildPanel();
-      document.body.appendChild(panel);
-      positionPanel();
-      panelLoadedKey = '';
-    }
-    const external = panel.querySelector('.gdh-debot-fomo__external');
-    external.href = `https://fomo.family/tokens/${FOMO_CHAIN_SLUG[route.chain] || route.chain}/${encodeURIComponent(route.address)}`;
-    loadPanel(false);
-    if (!panelTimer) {
-      panelTimer = window.setInterval(() => {
-        if (document.visibilityState === 'visible') { panelLoadedKey = ''; loadPanel(true); }
-      }, PANEL_REFRESH_MS);
-    }
-  }
-
   // ---- DeBot 同名 / 相似币：页面内存缓存，复用原生追踪市值 ----
-  // 追踪卡片和同名币共用 DeBot 链表，不扩展 FOMO 持仓网络。
+  // 追踪卡片和同名币共用 DeBot 链表。
   const SIDEBAR_FEED_VISIBLE_CAP = 8;
   const CHAIN_COLORS = {
     sol: '#7b44f2', bsc: '#eab204', base: '#3073ff', eth: '#4d84f7', robinhood: '#9fc700',
@@ -3027,7 +2249,6 @@
 
   function syncRoute() {
     scheduleDebotSimilarScan();
-    syncPanel();
     scheduleDebotRwaPoolScan();
     if (isTrackShellPage()) {
       pollFomo();
@@ -3040,6 +2261,11 @@
   }
 
   function start() {
+    // Hot reload can leave the old direct FOMO panel behind. Keep 985 feed cards.
+    document.querySelectorAll('.gdh-debot-fomo, .gdh-debot-fomo-launcher').forEach(node => {
+      globalThis.GDHPanelTransparency?.detach(node);
+      node.remove();
+    });
     chrome.storage.local.get(DEFAULTS, (stored) => {
       settings = { ...DEFAULTS, ...stored };
       rebuildSpecialWalletMap();
@@ -3053,9 +2279,9 @@
     });
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local') return;
-      changes = Object.fromEntries(Object.entries(changes).filter(([key]) => !key.startsWith('gdhPriorityPushV1:')
-        && key !== 'retiredBoardsClearedV1'
-        && key !== 'fomoSessionRecoveryV1' && key !== 'fomoDefaultsPausedV1'));
+      // Only live settings and 985 feed updates can trigger a rescan.
+      changes = Object.fromEntries(Object.entries(changes).filter(([key]) => Object.hasOwn(DEFAULTS, key)
+        || key === 'monitor985ChannelPrefsV1' || key === 'monitorFomoConfig' || key === 'monitorPumpConfig'));
       if (!Object.keys(changes).length) return;
       for (const [key, change] of Object.entries(changes)) {
         if (key === 'monitor985ChannelPrefsV1') monitor985ChannelPrefs = change.newValue || null;
@@ -3076,15 +2302,9 @@
           }
           loadMonitorPump(change.newValue);
         }
-        else if (key === 'fomoToken') panelLoadedKey = '';
         else settings[key] = change.newValue;
       }
       if (changes.specialWallets) rebuildSpecialWalletMap();
-      // 7 天盈亏开关：用已加载的持仓者重绘，不额外请求
-      if (changes.enableFomoHolderPnl && panel && panelLoadedKey.startsWith('holders|')
-        && panelTab === 'holders' && !panel.classList.contains('is-folded')) {
-        renderItems(panel.querySelector('.gdh-debot-fomo__list'), panelItems, 'holders');
-      }
       syncRoute();
     });
     chrome.runtime.onMessage.addListener((message) => {
@@ -3113,15 +2333,14 @@
     }, true);
     feedObserver = new MutationObserver((records) => {
       const isOwnedNode = (node) => node instanceof Element
-        && (node.matches('[data-gdh-debot-fomo-key], .gdh-debot-feed__fallback, .gdh-debot-sidefeed__row, .gdh-debot-fomo, .gdh-debot-fomo-launcher, .gdh-debot-special-manage-button, .gdh-debot-special-manage, .gdh-debot-special-star, .gdh-debot-special-swatch, .gdh-priority-push, .gdh-debot-special-pin-strip, .gdh-debot-rwa-link, .gdh-debot-rwa-popover, .gdh-debot-similar-token-panel')
-          || node.closest('[data-gdh-debot-fomo-key], .gdh-debot-feed__fallback, .gdh-debot-sidefeed__row, .gdh-debot-fomo, .gdh-debot-special-manage, .gdh-priority-push, .gdh-debot-special-pin-strip, .gdh-debot-rwa-popover, .gdh-debot-similar-token-panel'));
+        && (node.matches('[data-gdh-debot-fomo-key], .gdh-debot-feed__fallback, .gdh-debot-sidefeed__row, .gdh-debot-special-manage-button, .gdh-debot-special-manage, .gdh-debot-special-star, .gdh-debot-special-swatch, .gdh-priority-push, .gdh-debot-special-pin-strip, .gdh-debot-rwa-link, .gdh-debot-rwa-popover, .gdh-debot-similar-token-panel')
+          || node.closest('[data-gdh-debot-fomo-key], .gdh-debot-feed__fallback, .gdh-debot-sidefeed__row, .gdh-debot-special-manage, .gdh-priority-push, .gdh-debot-special-pin-strip, .gdh-debot-rwa-popover, .gdh-debot-similar-token-panel'));
       if (records.some((record) => {
         const target = record.target instanceof Element ? record.target : record.target?.parentElement;
-        if (target?.closest('.gdh-panel-transparency-menu, .gdh-debot-fomo, [data-gdh-debot-fomo-key], .gdh-debot-feed__fallback, .gdh-debot-sidefeed__row, .gdh-debot-special-manage, .gdh-priority-push, .gdh-debot-special-pin-strip, .gdh-debot-rwa-popover, .gdh-debot-similar-token-panel')) return false;
+        if (target?.closest('.gdh-panel-transparency-menu, [data-gdh-debot-fomo-key], .gdh-debot-feed__fallback, .gdh-debot-sidefeed__row, .gdh-debot-special-manage, .gdh-priority-push, .gdh-debot-special-pin-strip, .gdh-debot-rwa-popover, .gdh-debot-similar-token-panel')) return false;
         const changed = [...record.addedNodes, ...record.removedNodes];
         return changed.some((node) => node.nodeType !== Node.TEXT_NODE && !isOwnedNode(node));
       })) {
-        syncPanel();
         scheduleFeedLayout();
         scheduleDebotRwaPoolScan();
         scheduleDebotSimilarScan();

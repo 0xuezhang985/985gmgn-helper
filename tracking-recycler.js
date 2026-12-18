@@ -143,7 +143,7 @@
       wrapped.add(type);
     }
 
-    function scan(root = document) {
+    function scan(root = document, onRows) {
       for (const element of containers.keys()) if (!element.isConnected) containers.delete(element);
       for (const element of root.querySelectorAll('.g-table-recycler-scroll')) {
         let handled = false;
@@ -165,6 +165,7 @@
             trackingRenderItems.add(props.renderItem);
           }
           if (!supported(props)) continue;
+          onRows?.(props.data);
           wrap(fiber.type);
           const hostKey = Object.keys(element).find(name => name.startsWith('__reactProps$'));
           if (typeof element[hostKey]?.onScroll !== 'function') break;

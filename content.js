@@ -7,9 +7,325 @@
   // BEGIN 985 TRADE LINKS
   if (window.top === window && ['https://985monitor.xyz', 'https://www.985monitor.xyz', 'https://985.nz', 'https://www.985.nz'].includes(location.origin)) {
     let enabled = false;
-    chrome.storage.local.get({ enabled: true }, (prefs) => { enabled = prefs.enabled !== false; });
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === 'local' && changes.enabled) enabled = changes.enabled.newValue !== false;
+    // Only public post text and quotes. Never send message text, private feeds,
+    // balances or a page-provided URL to the lookup worker.
+    const caSelector = 'a.ca-trade-btn[data-ca]';
+    const results = new WeakMap(), pending = new Map(), visible = new Set();
+    // BEGIN 985 TRACKED HIGHLIGHTS
+    const messageText = '.body,.em-body,.wechat-text,.tweet-text,.dex-tweet-text,.card-text,.fomo-comment,.fomo-post,.fomo-trans,.translation';
+    const trackText = new Set(), decorated = new Map(), repaint = new Set();
+    let tracked = [], aliases = new Map(), matcher, style, ranges, paintTimer, expireTimer, indexVersion = 0;
+    const canon = s => s.replace(/^\$/,'').toLowerCase();
+    const decorateKey = 'gdh-track-mention';
+    function clearMention(el) {
+      const old = decorated.get(el);
+      if (!old) return;
+      for (const range of old.ranges) ranges?.delete(range);
+      old.row.remove();
+      decorated.delete(el);
+    }
+    function mentionRow(el, hits) {
+      const row = document.createElement('div');
+      row.className = 'gdh-track-links';
+      row.setAttribute('translate','no');
+      for (const t of hits.values()) {
+        const line = document.createElement('div');
+        const token = document.createElement('b');
+        token.textContent = t.symbol ? '$'+t.symbol.replace(/^\$/,'') : t.name;
+        token.title = t.name || token.textContent;
+        const ca = document.createElement('button');
+        ca.className = 'token-ca-highlight';
+        ca.type = 'button';
+        ca.dataset.ca = t.address;
+        ca.title = (zh() ? '复制完整 CA：' : 'Copy full CA: ') + t.address;
+        ca.textContent = t.address.slice(0,6)+'…'+t.address.slice(-4);
+        const trade = document.createElement('a');
+        trade.className = 'ca-trade-btn';
+        trade.href = urlFor('token',t.chain,t.address);
+        trade.target = '_blank';
+        trade.rel = 'noopener noreferrer';
+        trade.textContent = '↗ '+(zh() ? '交易' : 'Trade');
+        const chain = document.createElement('small');
+        chain.textContent = t.chain==='robinhood' ? 'RH' : labels[t.chain] || t.chain.toUpperCase();
+        chain.title = labels[t.chain] || t.chain;
+        line.append(token,chain,ca,trade);
+        row.append(line);
+      }
+      if (row.childElementCount) el.after(row);
+      return row;
+    }
+    // A dollar sign is explicit. Short/common bare English tokens need
+    // uppercase. Do not turn everyday words like "the" and "on" into ads.
+    function intentional(raw, key) {
+      if (raw.startsWith('$')) return true;
+      if ([...key].length < 2 || /^\d+$/.test(key)) return false;
+      const common = /^(this|that|with|from|will|have|your|just|more|time|when|what|they|long|short|news|base|pump|coin|moon|token|trade|buy|sell|open|live|free|only|safe|good|best|real|love|like|first|world|here|into|about|chain|crypto|money|based)$/.test(key);
+      return (!common && key.length > 3) || raw===raw.toUpperCase();
+    }
+    function markMentions(el) {
+      clearMention(el);
+      if (!enabled || !matcher || !ranges || !el.isConnected || !el.closest('.card') || el.closest('a,[contenteditable=true]')) return;
+      const hits = new Map(), selected = [], spans = [];
+      const walker = document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node=walker.nextNode()) && hits.size < 12 && spans.length < 50) {
+        const parent = node.parentElement;
+        if (parent.closest('a,button,script,style,code,textarea,.token-ca-highlight,.ca-token-meta,.gdh-track-links') ||
+            !node.data.trim()) continue;
+        for (const m of node.data.matchAll(matcher)) {
+          const raw = m[0], key = canon(raw);
+          const entries = aliases.get(key);
+          if (!entries || !intentional(raw,key)) continue;
+          if (/(?:https?:\/\/|www\.)[^\s]*$/i.test(node.data.slice(Math.max(0,m.index-250),m.index))) continue;
+          for (const t of entries) {
+            hits.set(t.chain+':'+t.address,t);
+            if (hits.size>=12) break;
+          }
+          spans.push([node,m.index,m.index+raw.length]);
+          if (hits.size>=12 || spans.length>=50) break;
+        }
+      }
+      if (!hits.size) return;
+      for (const [node,start,end] of spans.reverse()) {
+        const r = new Range(); r.setStart(node,start); r.setEnd(node,end);
+        ranges.add(r); selected.push(r);
+      }
+      // The post already has a copy target and a trade button for this CA.
+      for (const a of el.querySelectorAll('a.ca-trade-btn[data-ca]')) {
+        for (const [key,t] of hits) {
+          const same = t.address.startsWith('0x') ? a.dataset.ca.toLowerCase()===t.address : a.dataset.ca===t.address;
+          if (same && a.href === urlFor('token',t.chain,a.dataset.ca)) hits.delete(key);
+        }
+      }
+      const row = mentionRow(el,hits);
+      decorated.set(el,{row,ranges:selected});
+    }
+    function queuePaint(el) {
+      if (!trackText.has(el)) return;
+      repaint.add(el);
+      if (!paintTimer) paintTimer = requestAnimationFrame(function draw() {
+        paintTimer=0;
+        for (const target of [...repaint].slice(0,15)) {
+          repaint.delete(target);
+          if (trackText.has(target)) markMentions(target);
+        }
+        if (repaint.size) paintTimer=requestAnimationFrame(draw);
+      });
+    }
+    function setIndex(tokens) {
+      if (!enabled || !Array.isArray(tokens)) return;
+      indexVersion++;
+      clearTimeout(expireTimer);
+      tracked = tokens.filter(t=>t.until>Date.now());
+      const next = new Map();
+      for (const t of tracked) {
+        for (let name of [t.name,t.symbol]) {
+          if (!name) continue;
+          name=canon(name.trim());
+          if (!name || name.length>64 || !/[\p{L}\p{N}]/u.test(name) || /^0x[a-f0-9]{40}$/.test(name)) continue;
+          if (!next.has(name)) next.set(name,[]);
+          if (!next.get(name).includes(t)) next.get(name).push(t);
+        }
+      }
+      if (tracked.length) {
+        const oldest=Math.min(...tracked.map(t=>t.until));
+        expireTimer=setTimeout(()=>setIndex(tracked),Math.max(1000,oldest-Date.now()+10));
+      }
+      const terms = [...next.keys()].sort((a,b)=>b.length-a.length).map(s=>s.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&'));
+      aliases=next;
+      matcher=terms.length ? new RegExp('(?<![a-zA-Z0-9_@#$])\\$?(?:'+terms.join('|')+')(?![a-zA-Z0-9_])','giu') : null;
+      if (!matcher) for (const el of decorated.keys()) clearMention(el);
+      for (const el of trackText) queuePaint(el);
+    }
+    const textViewport = new IntersectionObserver(entries=>{
+      for (const {target,isIntersecting} of entries) {
+        if (isIntersecting && target.isConnected) {trackText.add(target);queuePaint(target);}
+        else trackText.delete(target); // Keep the measured row height while scrolling.
+      }
+    },{rootMargin:'150px'});
+    function watchText(node,add) {
+      const visit = el => {
+        if (add) {
+          if (el.closest('.card') && !el.parentElement?.closest(messageText)) textViewport.observe(el);
+        } else { textViewport.unobserve(el);trackText.delete(el);repaint.delete(el);clearMention(el); }
+      };
+      if (node.matches(messageText)) visit(node);
+      for (const el of node.querySelectorAll(messageText)) visit(el);
+    }
+    function refreshIndex() {
+      if (!enabled || !chrome.runtime?.id) return;
+      const before=indexVersion;
+      chrome.runtime.sendMessage({type:'985-track-read'}).then(list=>{
+        if (before===indexVersion) setIndex(list);
+      }).catch(()=>{});
+    }
+    chrome.runtime.onMessage.addListener((msg,sender)=>{
+      if (sender.id===chrome.runtime.id && msg?.type==='985-track-index') setIndex(msg.tokens);
+    });
+    function enableMentions(on) {
+      if (!on) {
+        clearTimeout(expireTimer);
+        textViewport.disconnect();
+        for (const el of decorated.keys()) clearMention(el);
+        trackText.clear(); repaint.clear(); aliases.clear(); tracked=[]; matcher=null;
+        style?.remove(); style=null; CSS.highlights?.delete(decorateKey); ranges=null;
+        return;
+      }
+      if (style) return;
+      style=document.createElement('style');
+      style.textContent = [
+        '::highlight(gdh-track-mention){color:#052319;background-color:#62edb2;text-decoration:underline}',
+        '.card .gdh-track-links{display:grid;gap:4px;margin:5px 0 3px;min-width:0;white-space:normal}',
+        '.card .gdh-track-links>div{display:flex;align-items:center;flex-wrap:wrap;gap:3px 5px;border-left:2px solid #24c691;padding:4px 6px;background:#26c99112;border-radius:3px;font-size:.87em;line-height:1.4;min-width:0}',
+        '.card .gdh-track-links b{color:#45dca4;max-width:clamp(42px,calc(100% - 163px),58%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        'body.theme-light .card .gdh-track-links b{color:#00784b}',
+        '.card .gdh-track-links small{opacity:.77;font-size:.9em}',
+        '.card .gdh-track-links .token-ca-highlight{cursor:pointer;color:inherit;background:#8798af1a;border:1px solid #8798af38;border-radius:4px;padding:1px 4px;font:inherit;font-family:monospace;white-space:nowrap}',
+        '.card .gdh-track-links a.ca-trade-btn{margin:0 0 0 auto;padding:1px 5px;white-space:nowrap;font-size:.93em}'
+      ].join('\n');
+      document.head.append(style);
+      if (CSS.highlights && typeof Highlight==='function') {
+        ranges=new Highlight(); CSS.highlights.set(decorateKey,ranges);
+      }
+      refreshIndex();
+    }
+    // END 985 TRACKED HIGHLIGHTS
+
+    const zh = () => document.documentElement.lang.toLowerCase().startsWith('zh');
+    const labels = { robinhood: 'Robinhood', eth: 'ETH', bsc: 'BSC', base: 'Base', arbitrum: 'Arbitrum',
+      arc: 'Arc', monad: 'Monad', hyperevm: 'HyperEVM', xlayer: 'X Layer', megaeth: 'MegaETH', stable: 'Stable', blast: 'Blast' };
+    function postAddress(link) {
+      const ca = link?.dataset.ca;
+      if (!/^0x[a-fA-F0-9]{40}$/.test(ca) || !link.closest('.card[data-source="twitter"]')) return '';
+      let mark = link.previousElementSibling;
+      if (mark?.matches('.ca-token-meta')) mark = mark.previousElementSibling;
+      if (!mark?.matches('mark.token-ca-highlight') || mark.textContent.trim().toLowerCase() !== ca.toLowerCase()) return '';
+      return ca.toLowerCase();
+    }
+    function hintFor(link) {
+      const text = link.parentElement?.textContent || '';
+      const hints = [];
+      if (/\brobinhood(?:[\s_-]*chain)?\b/i.test(text)) hints.push('robinhood');
+      if (/\bethereum\b|以太坊/i.test(text)) hints.push('eth');
+      if (/\b(?:bnb\s*(?:smart\s*)?chain|bsc)\b/i.test(text)) hints.push('bsc');
+      if (/\bon base\b|\bbase\s*chain\b|Base\s*链/i.test(text)) hints.push('base');
+      return hints.length === 1 && new Set((text.match(/0x[a-f0-9]{40}/ig) || []).map(v=>v.toLowerCase())).size === 1 ? hints[0] : '';
+    }
+    function resetResult(link) {
+      const old = results.get(link);
+      if (!old) return;
+      if (link.href === old.applied) link.href = old.href;
+      link.textContent = old.label;
+      link.title = old.title;
+      results.delete(link);
+    }
+    const urlFor = (type, chain, ca) => 'https://gmgn.ai/' + chain + '/' + type + '/' + ca;
+    function paint(link, ca, data) {
+      if (!enabled || !link.isConnected || postAddress(link) !== ca || !data?.chains?.length) return;
+      const {type, chains} = data, wallet = type === 'address';
+      const hint = hintFor(link);
+      const chain = hint && chains.includes(hint) ? hint : !hint && chains.length === 1 ? chains[0] : '';
+      if (wallet && ((hint && !chains.includes(hint)) || /^https:\/\/gmgn\.ai\/[a-z0-9]+\/token\//i.test(link.href))) return;
+      resetResult(link);
+      const applied = chain ? urlFor(type, chain, ca) : 'https://dexscreener.com/search?q=' + ca;
+      const label = wallet ? (zh() ? '查看钱包' : 'Wallet') : (zh() ? '交易' : 'Trade');
+      results.set(link, { ca, type, chains, chain, applied, label: link.textContent, title: link.title, href: link.href });
+      link.removeAttribute('data-chain-pending');
+      link.href = applied;
+      link.textContent = (chain ? '↗ ' + (labels[chain] || chain) + ' ' : '') + label + (chain ? '' : ' ▾');
+      link.title = wallet ? (zh() ? 'GMGN 钱包候选，查看地址活动' : 'Possible wallet · view address activity')
+        : (chain ? 'GMGN · ' + ca : (zh() ? '多个链命中，请选择链' : 'Multiple matches · choose a chain'));
+    }
+    function choose(link, state) {
+      document.getElementById('gdh-ca-options')?.remove();
+      const row = document.createElement('span');
+      row.id = 'gdh-ca-options';
+      row.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;margin:5px 0;align-items:center';
+      for (const chain of state.chains) {
+        const a = document.createElement('a');
+        a.className = 'ca-trade-btn';
+        a.textContent = labels[chain] || chain;
+        a.href = urlFor(state.type, chain, state.ca);
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        row.append(a);
+      }
+      const close = document.createElement('button');
+      close.textContent = '×';
+      close.type = 'button';
+      close.onclick = () => row.remove();
+      row.append(close);
+      link.after(row);
+    }
+    function lookup(ca) {
+      if (!pending.has(ca)) {
+        const req = chrome.runtime.sendMessage({type:'985-lookup-address', address:ca})
+          .catch(() => null).finally(() => pending.delete(ca));
+        pending.set(ca, req);
+      }
+      return pending.get(ca);
+    }
+    let lookupTimer;
+    function schedule() {
+      if (!enabled || lookupTimer || document.hidden || !visible.size) return;
+      lookupTimer = setTimeout(async () => {
+        if (!enabled || document.hidden || !chrome.runtime?.id) { lookupTimer = null; return; }
+        const first = visible.values().next().value;
+        const ca = first?.isConnected && !results.has(first) && postAddress(first);
+        if (ca) {
+          const group = [...visible].filter(a => postAddress(a) === ca);
+          group.forEach(a => visible.delete(a));
+          const data = await lookup(ca).catch(() => null);
+          for (const link of group) paint(link, ca, data);
+        } else visible.delete(first);
+        lookupTimer = null;
+        schedule();
+      }, 520);
+    }
+    const viewport = new IntersectionObserver(entries => {
+      for (const {target, isIntersecting} of entries) {
+        if (isIntersecting && target.isConnected && !results.has(target)) visible.add(target);
+        else visible.delete(target);
+      }
+      schedule();
+    });
+    function track(node, add) {
+      if (node.nodeType !== 1 || node.matches('.gdh-track-links')) return;
+      watchText(node,add);
+      const links = node.matches(caSelector) ? [node] : node.querySelectorAll(caSelector);
+      for (const link of links) {
+        if (add && postAddress(link)) viewport.observe(link);
+        if (!add) { viewport.unobserve(link); visible.delete(link); resetResult(link); }
+      }
+    }
+    const changes = new MutationObserver(batch => {
+      for (const entry of batch) {
+        const parent = entry.target.nodeType === 1 ? entry.target : entry.target.parentElement;
+        if (parent?.closest('.gdh-track-links')) continue;
+        const text = parent?.closest(messageText);
+        if (text && matcher) queuePaint(text.parentElement?.closest(messageText) || text);
+        for (const node of entry.removedNodes) track(node, false);
+        for (const node of entry.addedNodes) track(node, true);
+      }
+    });
+    function setEnabled(on) {
+      enabled = on;
+      changes.disconnect();
+      viewport.disconnect();
+      visible.clear();
+      enableMentions(on);
+      if (on) {
+        changes.observe(document.body, {childList:true, subtree:true, characterData:true});
+        track(document.body, true);
+      } else {
+        document.querySelectorAll(caSelector).forEach(resetResult);
+        document.getElementById('gdh-ca-options')?.remove();
+      }
+    }
+    document.addEventListener('visibilitychange', schedule);
+    chrome.storage.local.get({ enabled: true }, prefs => setEnabled(prefs.enabled !== false));
+    chrome.storage.onChanged.addListener((updates, area) => {
+      if (area === 'local' && updates.enabled) setEnabled(updates.enabled.newValue !== false);
     });
     function reportTradeError() {
       document.getElementById('gdh-trade-error')?.remove();
@@ -28,13 +344,31 @@
       if (!enabled || !e.isTrusted || e.defaultPrevented || e.button !== 0 ||
           e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || !chrome.runtime?.id) return;
       const link = e.target.closest?.('a.ca-trade-btn, a.fomo-trade-btn');
+      const state = link && results.get(link);
+      if (state && state.ca === postAddress(link) && !state.chain) {
+        e.preventDefault(); e.stopPropagation();
+        choose(link, state); return;
+      }
       const href = link?.href;
-      if (!globalThis.GdhMonitorFeedFilters?.tradeToken(href)) return;
+      const address = link && postAddress(link);
+      const unresolved = address && !state && href === 'https://dexscreener.com/search?q=' + link.dataset.ca;
+      if (!unresolved && !globalThis.GdhMonitorFeedFilters?.tradeToken(href)) return;
       try {
-        const request = chrome.runtime.sendMessage({ type: '985-open-trade-token', href });
+        const open = url => chrome.runtime.sendMessage({ type: '985-open-trade-token', href: url })
+          .then(result => { if (!result?.ok) reportTradeError(); }, reportTradeError);
+        const request = unresolved ? lookup(address) : open(href);
         e.preventDefault();
         e.stopPropagation();
-        request.then(result => { if (!result?.ok) reportTradeError(); }, reportTradeError);
+        if (unresolved) request.then(data => {
+          if (!enabled || !link.isConnected || postAddress(link) !== address) return;
+          paint(link, address, data);
+          const hit = results.get(link);
+          if (hit && !hit.chain) return choose(link, hit);
+          if (globalThis.GdhMonitorFeedFilters.tradeToken(link.href)) return open(link.href);
+          // No match, no GMGN tab, or a wallet candidate. Only fixed origins.
+          const url = hit?.type === 'address' ? hit.applied : 'https://dexscreener.com/search?q=' + address;
+          window.open(url, '_blank', 'noopener,noreferrer');
+        });
       } catch { /* Extension reloading: leave the original link alone. */ }
     }, true);
   }
@@ -245,15 +579,6 @@
   // 985.nz currently needs only the wallet bridge; do not run GMGN-page features here.
   if (['985.nz', 'www.985.nz'].includes(location.hostname)) return;
   // END 985 GMGN FOLLOW UI
-
-
-  // 在 fomo.family 上只做一件事：把你已登录的 fomo 访问令牌交给插件，
-  // 供 GMGN 代币页的 fomo 浮窗读取该代币的观点/交易（fomo 接口必须带 Bearer）。
-  // 令牌只存在浏览器本地，只会发给 fomo 自己的 API，不外传；之后不跑任何 GMGN 逻辑。
-  if (location.hostname === 'fomo.family' || location.hostname.endsWith('.fomo.family')) {
-    // 独立的 fomo-early.js 只读镜像页面 SDK 会话，不再把旧 refresh 写回网页。
-    return;
-  }
 
 
   // 985monitor 页面只负责一次无感绑定和网页偏好同步。钱包主令牌始终留在同源页面；
@@ -472,27 +797,21 @@
     enableSpecialWallet: true,
     disableTrackerPersonNavigation: false,
     enableRemindAlert: true,
-    enableFomoPanel: false,
-    enableFomoTrending: false,
-    enableFomoTrendingFooter: false,
+    graduateFour: false,
+    graduateFlap: false,
+    graduatePump: false,
     enableChartTrackedHoldings: true,
-    fomoPanelFolded: false,
-    fomoPanelPos: null,
     fomoTranslate: false,
-    fomoPanelOpen: false,
     enableHoldingSurge: true,
+    holdingSurgeFollowApp: false,
+    holdingSurgePriceFallback: false,
     holdingSurgeThreshold: 20,
     holdingSurgeCooldown: 60,
-    holdingWatchList: [],
     addWalletStarPref: { on: false, color: '#f5b83d', pin: false },
     hideLightningTrade: false,
     watchedDevs: [],
     blockedCallers: [],
     blockedTokens: [],
-    fomoTrendingBlockedTokens: [],
-    mergeFomoHolders: false,
-    // 持仓者 7 天盈亏：每人要单独打一次 fomo，默认关闭以免账号被风控
-    enableFomoHolderPnl: false,
     markedHolders: [
       { address: '0x38e47fece3ea323e864c65410f6458c820eaa897', name: '奶牛' },
       { address: '0xbf004bff64725914ee36d03b87d6965b0ced4903', name: '阿峰大号1' },
@@ -509,7 +828,6 @@
     enableBrewFeeBadge: true,
     enableRhPoolBadge: true,
     enableRhDividendBadge: true,
-    enableFomoShareBadge: true,
     enableNativePoolBadge: true,
     enableTrackerSideColor: true,
     // 声音默认全关：没人希望装上插件就开始响。
@@ -532,8 +850,6 @@
     priorityBuyStrategies: {},
     highlightColor: '#f5b83d',
     badgeColors: {
-      fomo: '#6d4ed4',
-      rank: '#7c3aed',
       marked: '#0f766e',
     },
   };
@@ -2660,61 +2976,6 @@ ${flapTooltipText(info)}
     });
   }
 
-  // ---- 用 GMGN 持有者表的持仓量，给 fomo 持仓者标出「链上第几名」----
-  // 不往 GMGN 那张表里插行：它是虚拟化的，每行各自绝对定位，插进去必然跟它抢布局。
-  // 只读取它已加载行的持仓量，拿来给 fomo 浮窗里的人算排名。
-  const HOLDER_ROW_SELECTOR = '[data-testid="token-detail-holders-row"]';
-  let onchainBalances = { key: '', list: [], loaded: 0 };
-
-  function refreshOnchainBalances() {
-    const route = currentTokenRoute();
-    if (!route) return;
-    const rows = [...document.querySelectorAll(HOLDER_ROW_SELECTOR)];
-    if (!rows.length) return;
-    const list = rows
-      .map((r) => Number(r.dataset.gdhHolderBalance))
-      .filter((n) => Number.isFinite(n) && n > 0)
-      .sort((a, b) => b - a);
-    if (!list.length) return;
-    const key = `${route.chain}|${route.address}`;
-    // 表格是虚拟化的，一次只渲染可见的十几行；滚动时并进已知集合，覆盖面才会变大
-    const merged = key === onchainBalances.key
-      ? [...new Set([...onchainBalances.list, ...list])].sort((a, b) => b - a)
-      : list;
-    onchainBalances = { key, list: merged, loaded: merged.length };
-  }
-
-  /** 某个持仓量在链上持有者里排第几（只按已加载的行估算）。 */
-  function onchainRank(amount) {
-    if (!Number.isFinite(amount) || amount <= 0) return null;
-    const route = currentTokenRoute();
-    if (!route || onchainBalances.key !== `${route.chain}|${route.address}`) return null;
-    const list = onchainBalances.list;
-    if (!list.length) return null;
-    let above = 0;
-    for (const b of list) { if (b > amount) above += 1; else break; }
-    const smallest = list[list.length - 1];
-    // 比已加载的最小持仓还少时，只能说"在这些之外"，不能编一个名次
-    return { rank: above + 1, exact: amount >= smallest, loaded: list.length };
-  }
-
-  function buildRankBadge(amount) {
-    const info = onchainRank(amount);
-    if (!info) return null;
-    const el = document.createElement('span');
-    el.className = 'gdh-fomo-rank';
-    if (info.exact) {
-      el.textContent = `链上#${info.rank}`;
-      el.classList.toggle('is-top', info.rank <= 10);
-      el.title = `按持仓量，在 GMGN 持有者里排第 ${info.rank} 名（已加载 ${info.loaded} 行）`;
-    } else {
-      el.textContent = `#${info.loaded}+`;
-      el.classList.add('is-out');
-      el.title = `持仓量小于已加载的 ${info.loaded} 行，名次在 ${info.loaded} 名之后。多滚动几屏 GMGN 持有者表可让排名更准`;
-    }
-    return el;
-  }
-
   // ---- 追踪里屏蔽某个币 ----
   // 长按可同步原生合约黑名单；旧版已存条目不会自动迁移。
   let blockedTokenSet = new Set();
@@ -4531,7 +4792,6 @@ ${flapTooltipText(info)}
       });
     });
 
-    refreshOnchainBalances();
     ensureAddressPageStar();
     ensureAddWalletStarRow();
     ensureSpecialManageUI();
@@ -5340,6 +5600,8 @@ ${flapTooltipText(info)}
 
     const card = document.createElement('div');
     card.className = 'gdh-remind-card';
+    if (info.tagText === '持仓暴涨') card.dataset.gdhHoldingSurge = '1';
+    if (info.tagText === '毕业提醒') card.dataset.gdhGraduated = '1';
     if (info.dir) card.dataset.gdhDir = info.dir;
 
     const head = document.createElement('div');
@@ -5416,23 +5678,228 @@ ${flapTooltipText(info)}
     });
     arm();
     container.appendChild(card);
-    recordNotificationHistory(info);
+    if (!info.inHistory) recordNotificationHistory(info);
   }
 
-  // ---- fomo 浮窗：在 GMGN 代币页看该代币在 fomo 的观点/交易 ----
+  // ---- Graduation alerts: one clock per opt-in, no replay on mount / reconnect ----
+  const GRADUATION_KEYS = { four: 'graduateFour', flap: 'graduateFlap', pump: 'graduatePump' };
+  const graduationSince = new Map();
+  const graduationRecent = new Map();
+  let graduationPollTimer = 0;
+  let graduationRunning = false;
+  let graduationFailures = 0;
+  let graduationSnapshotAt = 0;
+  let graduationLiveAt = 0;
+  let graduationCoverage = '';
+
+  // GMGN requires both filters, including the exact case of "Pump.fun".
+  // An omitted quote_address_type returns code 0 with an empty token array.
+  const GRADUATION_LAUNCHPADS = {
+    four: ['fourmeme', 'fourmeme_agent', 'bn_fourmeme', 'four_xmode_agent'],
+    flap: ['flap', 'flap_stocks', 'flap_aioracle', 'flap_pve'],
+    pump: ['Pump.fun', 'pump_agent', 'pump_mayhem', 'pump_mayhem_agent'],
+  };
+  const graduationQuoteTypes = {
+    bsc: [6, 7, 1, 19, 16, 8, 3, 9, 10, 2, 17, 18, 27, 26, 0],
+    sol: [4, 5, 3, 1, 13, 26, 0],
+  };
+  let graduationQuotesExpire = 0;
+  async function graduationQueries(chains) {
+    if (Date.now() >= graduationQuotesExpire) {
+      graduationQuotesExpire = Date.now() + 3600000;
+      try {
+        const config = await fetch('/static/config/quotes-filter.json', {
+          credentials: 'omit', signal: AbortSignal.timeout(3500),
+        });
+        const networks = config.ok && (await config.json())?.networks;
+        for (const chain of ['bsc', 'sol']) {
+          const types = networks?.[chain]?.flatMap(entry => entry.quoteAddressTypes);
+          if (types?.length && types.length < 128 && types.every(t => Number.isSafeInteger(t) && t >= 0)) {
+            graduationQuoteTypes[chain] = [...new Set(types)];
+          }
+        }
+      } catch { /* Use the last known public quote list if the CDN is unavailable. */ }
+    }
+    return chains.map(chain => ({
+      chain, completed: {
+        limit: 30,
+        launchpad_platform: [...graduationSince.keys()].filter(key => (key === 'pump' ? 'sol' : 'bsc') === chain)
+          .flatMap(key => GRADUATION_LAUNCHPADS[key]),
+        quote_address_type: graduationQuoteTypes[chain],
+      },
+    })).filter(param => param.completed.launchpad_platform.length);
+  }
+
+  function graduationPlatform(chain, source) {
+    const code = String(source || '').trim().toLowerCase();
+    if (chain === 'bsc') {
+      if (/^(?:four\.?meme|fourmeme_agent|bn_fourmeme|four_xmode_agent|four)$/.test(code)) return 'four';
+      if (/^flap(?:_stocks|_aioracle|_ai_oracle|_pve)?$/.test(code)) return 'flap';
+    }
+    if (chain === 'sol' && /^(?:pump(?:\.fun|_fun|_mayhem|_mayhem_agent|_agent)?)$/.test(code)) return 'pump';
+    return '';
+  }
+
+  function graduationRow(item, now, live) {
+    const chain = String(item?.chain || '').toLowerCase();
+    const platform = graduationPlatform(chain, item?.platform);
+    const since = graduationSince.get(platform);
+    if (!since) return null;
+    const address = normalizeWalletAddress(item.address);
+    if (chain === 'sol' ? !SOL_ADDR_RE.test(address) : !EVM_ADDR_RE.test(address)) return null;
+    const time = Number(item.opened);
+    const opened = Math.floor(time > 1e14 ? time / 1000 : time > 1e11 ? time : time * 1000);
+    // Never use creation time, a creator's graduation count, or a rounded 100% progress bar.
+    if (!Number.isFinite(opened) || opened < now - 120000 || opened > now + 5000
+        || opened < (live ? Math.floor(since / 1000) * 1000 : since)) return null;
+    return { platform, chain, address, opened, symbol: String(item.symbol || '').slice(0, 32) };
+  }
+
+  function submitGraduationRows(items, source) {
+    if (!graduationSince.size || !Array.isArray(items)) return;
+    const now = Date.now();
+    const rows = [];
+    const keys = [];
+    for (const item of items.slice(0, 100)) {
+      const row = graduationRow(item, now, source === 'ws');
+      if (!row) continue;
+      if (source !== 'snapshot') graduationLiveAt = now;
+      const id = row.chain + ':' + row.address;
+      if (graduationRecent.has(id)) continue;
+      graduationRecent.set(id, now);
+      keys.push(id);
+      rows.push(row);
+    }
+    if (!rows.length) return;
+    while (graduationRecent.size > 512) graduationRecent.delete(graduationRecent.keys().next().value);
+    const retry = () => keys.forEach(key => graduationRecent.delete(key));
+    try {
+      chrome.runtime.sendMessage({ type: 'graduation-events', rows }, result => {
+        if (chrome.runtime.lastError || !result?.ok) retry();
+      });
+    } catch { retry(); }
+  }
+
+  document.addEventListener('gdh-graduation', () => {
+    if (!graduationSince.size) return;
+    const text = document.documentElement.getAttribute('data-gdh-graduation');
+    if (!text || text.length > 65536) return;
+    try {
+      const data = JSON.parse(text);
+      if (data.source === 'ws' || data.source === 'cards') submitGraduationRows(data.items, data.source);
+    } catch {}
+  });
+
+  function graduationSnapshot(json, chains) {
+    if (json?.code != null && Number(json.code) !== 0) return null;
+    const groups = Array.isArray(json) ? json : json?.data;
+    if (!Array.isArray(groups)) return null;
+    const items = [], covered = [];
+    for (const group of groups) {
+      const chain = group?.chain;
+      if (!chains.includes(chain)) continue;
+      const list = group.completed?.tokens || group.completed;
+      if (!Array.isArray(list)) continue;
+      const start = items.length;
+      for (const token of list.slice(0, 40)) {
+        if (!token || (token.chain && token.chain !== chain) || (token.n && token.n !== chain)) continue;
+        items.push({ chain, address: token.address || token.a || token.ba, symbol: token.symbol || token.s || token.nm,
+          platform: token.launchpad_platform || token.lpp || token.launchpad || token.lp,
+          opened: token.open_timestamp_us || token.open_timestamp || token.ot });
+      }
+      if (items.slice(start).some(t => t.address && Number(t.opened) > 0 && graduationPlatform(chain, t.platform))) covered.push(chain);
+    }
+    return covered.length ? { items, covered } : null;
+  }
+
+  function graduationChains() {
+    return [...new Set([...graduationSince.keys()].map(key => key === 'pump' ? 'sol' : 'bsc'))].sort();
+  }
+
+  function scheduleGraduationPoll(delay) {
+    window.clearTimeout(graduationPollTimer);
+    if (graduationSince.size && !document.hidden && !graduationRunning) {
+      graduationPollTimer = window.setTimeout(pollGraduations, delay);
+    }
+  }
+
+  async function pollGraduations() {
+    if (!graduationSince.size || document.hidden || graduationRunning || !chrome.runtime?.id) return;
+    graduationRunning = true;
+    const chains = graduationChains();
+    try {
+      const lease = await chrome.runtime.sendMessage({ type: 'graduation-poll' });
+      if (!lease?.ok || document.hidden || !graduationSince.size) return;
+      // Only request the completed column, independent of the user's tab and trench filters.
+      const query = new URLSearchParams(gmgnApiQuery() || DEV_ATH_QS);
+      const params = new URLSearchParams();
+      for (const k of ['device_id', 'client_id', 'from_app', 'app_ver', 'tz_name', 'tz_offset', 'app_lang', 'os']) {
+        if (query.has(k)) params.set(k, query.get(k));
+      }
+      const queries = await graduationQueries(chains);
+      if (!queries.length || document.hidden) return;
+      const response = await fetch('/trs/api/v1/trenches_rank?' + params, {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(8500),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ params: queries }),
+      });
+      if (!response.ok) throw new Error('snapshot');
+      const batch = graduationSnapshot(await response.json(), chains);
+      if (!batch) throw new Error('schema');
+      graduationCoverage = batch.covered.join(',');
+      graduationSnapshotAt = Date.now();
+      graduationFailures = 0;
+      submitGraduationRows(batch.items, 'snapshot');
+    } catch {
+      graduationFailures = Math.min(2, graduationFailures + 1);
+    } finally {
+      graduationRunning = false;
+      scheduleGraduationPoll(15000 * 2 ** graduationFailures);
+    }
+  }
+
+  function configureGraduations() {
+    for (const [platform, key] of Object.entries(GRADUATION_KEYS)) {
+      if (settings[key] !== true) graduationSince.delete(platform);
+      else if (!graduationSince.has(platform)) graduationSince.set(platform, Date.now());
+    }
+    const on = graduationSince.size > 0;
+    if (on) document.documentElement.setAttribute('data-gdh-graduation-on', '1');
+    else document.documentElement.removeAttribute('data-gdh-graduation-on');
+    document.dispatchEvent(new Event('gdh-graduation-config'));
+    graduationFailures = graduationSnapshotAt = graduationLiveAt = 0;
+    scheduleGraduationPoll(300);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (graduationSince.size) scheduleGraduationPoll(500);
+  });
+  chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+    if (msg?.type === 'graduation-show') {
+      if (!sender.tab && graduationSince.size && Array.isArray(msg.items)) {
+        for (const item of msg.items) {
+          if (item.tag === '毕业提醒' && /^\/(sol|bsc)\/token\/[A-Za-z0-9]+$/.test(item.href)) {
+            showRemindCard({ ...item, tagText: item.tag, inHistory: true });
+          }
+        }
+      }
+      reply({ ok: true });
+    }
+    if (msg?.type === 'graduation-health') {
+      const live = Date.now() - graduationLiveAt < 120000;
+      const covered = !graduationFailures && Date.now() - graduationSnapshotAt < 45000
+        && graduationChains().every(chain => graduationCoverage.split(',').includes(chain));
+      const hint = !graduationSince.size ? '毕业提醒已关闭'
+        : covered ? '正在监控 ' + graduationChains().join(' / ').toUpperCase() + ' · 已连接开盘列表'
+        : document.hidden ? '后台仅接收实时事件，回到 GMGN 后恢复补查'
+        : graduationFailures || graduationSnapshotAt ? '开盘列表补查不完整，请保持对应战壕可见'
+        : live ? '已收到战壕实时数据' : '等待战壕数据 · 请保持 GMGN 页面打开';
+      reply({ ok: true, status: covered || live ? 'ready' : 'waiting', hint });
+    }
+  });
+
+  // GMGN 代币路由与标注持仓使用的链映射。
   const FOMO_NETWORK_ID = { bsc: 56, eth: 1, base: 8453, sol: 1399811149, robinhood: 4663, monad: 143, arc: 5042 };
-  const FOMO_CHAIN_SLUG = { bsc: 'bnb', eth: 'eth', base: 'base', sol: 'sol', robinhood: 'robinhood', monad: 'monad', arc: 'arc' };
-  const FOMO_GMGN_CHAIN = { 1: 'eth', 56: 'bsc', 143: 'monad', 4663: 'robinhood', 5042: 'arc', 8453: 'base', 1399811149: 'sol' };
-  const FOMO_REFRESH_MS = 2 * 60 * 1000;
-  let fomoPanelEl = null;
-  let fomoTab = 'thesis';
-  let fomoLoadedKey = '';
-  let fomoErrKey = '';
-  let fomoErrAt = 0;
-  const FOMO_ERR_COOLDOWN = 20000;
-  let fomoLastItems = [];
-  let fomoTimer = 0;
-  let fomoLoading = false;
 
   function currentTokenRoute() {
     const m = location.pathname.match(/^\/([a-z0-9]+)\/token\/([A-Za-z0-9]+)/);
@@ -5440,513 +5907,6 @@ ${flapTooltipText(info)}
     const chain = m[1];
     if (!(chain in FOMO_NETWORK_ID)) return null;
     return { chain, address: m[2], networkId: FOMO_NETWORK_ID[chain] };
-  }
-
-  // ---- GMGN 热门面板：fomo 当前热门代币 ----
-  // 只在用户主动打开此标签时请求；使用后台已有的 FOMO Bearer 续期链路。
-  // 自己挂独立列表，不克隆/改写 GMGN 虚拟列表，切回任一原生标签即可原样恢复。
-  const FOMO_TRENDING_REFRESH_MS = 60 * 1000;
-  let fomoTrendingActive = false;
-  let fomoTrendingLoading = false;
-  let fomoTrendingItems = [];
-  let fomoTrendingError = '';
-  let fomoTrendingFetchedAt = 0;
-  let fomoTrendingTabEl = null;
-  let fomoTrendingPanelEl = null;
-  let fomoTrendingNativeBody = null;
-  let fomoTrendingFooterEl = null;
-  let fomoTrendingFooterLane = null;
-
-  function fomoTrendingFooterMount() {
-    // Verified native footer: scrollable left lane (buttons + prices), with
-    // a separate non-shrinking status lane. Never overlay either native lane.
-    const anchor = document.querySelector('[data-testid="holding-float-toggle"]')
-      || document.querySelector('[data-sentry-source-file="FootButton.tsx"]');
-    const footer = anchor?.closest('footer');
-    const lane = footer?.firstElementChild;
-    return lane instanceof HTMLElement && lane.contains(anchor) ? lane : null;
-  }
-
-  function isFomoTrendingFooterActive() {
-    return settings.enableFomoTrendingFooter === true && !!fomoTrendingFooterEl?.isConnected;
-  }
-
-  function removeFomoTrendingFooter() {
-    fomoTrendingFooterLane?.classList.remove('gdh-fomo-footer-lane');
-    fomoTrendingFooterLane = null;
-    fomoTrendingFooterEl?.remove();
-    fomoTrendingFooterEl = null;
-  }
-
-  function fomoTrendingTokenHref(item) {
-    const chain = FOMO_GMGN_CHAIN[Number(item?.networkId)];
-    const address = String(item?.address || '');
-    if (!chain || !(chain === 'sol' ? /^[1-9A-HJ-NP-Za-km-z]{32,44}$/ : /^0x[a-fA-F0-9]{40}$/).test(address)) return '';
-    return `/${chain}/token/${chain === 'sol' ? address : address.toLowerCase()}`;
-  }
-
-  function renderFomoTrendingFooter() {
-    if (!isFomoTrendingFooterActive()) return;
-    const bar = fomoTrendingFooterEl;
-    const items = fomoTrendingItems.filter(item => !isFomoTrendingBlocked(item) && fomoTrendingTokenHref(item));
-    const signature = JSON.stringify([items, fomoTrendingError, fomoTrendingLoading, fomoTrendingFetchedAt]);
-    if (bar.dataset.renderKey === signature) return;
-    const scrollLeft = bar.querySelector('.gdh-fomo-footer__list')?.scrollLeft || 0;
-    bar.dataset.renderKey = signature;
-    bar.replaceChildren();
-    const label = document.createElement('strong');
-    label.className = 'gdh-fomo-footer__label';
-    label.textContent = 'FOMO Hot';
-    label.title = 'FOMO 热门币 · 横向滚动查看更多 · 可在插件设置关闭';
-    bar.append(label);
-    const list = document.createElement('div');
-    list.className = 'gdh-fomo-footer__list';
-    list.setAttribute('aria-label', 'FOMO trending tokens');
-    list.addEventListener('wheel', (event) => {
-      if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
-      const before = list.scrollLeft;
-      list.scrollLeft += event.deltaY;
-      if (list.scrollLeft !== before) event.preventDefault();
-    }, { passive: false });
-    if (fomoTrendingError) {
-      const state = document.createElement('button');
-      state.type = 'button';
-      state.className = 'gdh-fomo-footer__state';
-      const login = ['no-token', 'expired'].includes(fomoTrendingError);
-      state.textContent = items.length ? 'Cached' : login ? 'Sign in to FOMO' : 'Retry';
-      state.title = login ? 'FOMO 登录已失效；点击登录，缓存行情不是实时行情' : '暂时无法更新；点击重试';
-      state.addEventListener('click', () => {
-        if (login) window.open('https://fomo.family/', '_blank', 'noopener,noreferrer');
-        else pollFomoTrending(true);
-      });
-      list.append(state);
-    }
-    if (!items.length && !fomoTrendingError) {
-      const state = document.createElement('span');
-      state.className = 'gdh-fomo-footer__state';
-      state.textContent = fomoTrendingLoading ? 'Loading…' : fomoTrendingItems.length ? 'All tokens blocked' : 'No trending tokens';
-      list.append(state);
-    }
-    items.forEach((item, index) => {
-      const link = document.createElement('a');
-      link.className = 'gdh-fomo-footer__token';
-      link.href = fomoTrendingTokenHref(item);
-      const chain = FOMO_GMGN_CHAIN[item.networkId];
-      const cap = item.marketCapUsd == null ? '—' : fomoTrendingMoney(item.marketCapUsd);
-      const pct = item.change24Ratio == null ? NaN : Number(item.change24Ratio) * 100;
-      const changeText = Number.isFinite(pct) ? `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%` : '—';
-      link.title = `#${index + 1} ${item.name || item.symbol} · ${chain.toUpperCase()} · MC ${cap} · Price ${item.priceUsd == null ? '—' : fomoTrendingPrice(item.priceUsd)} · 24h ${changeText}`;
-      if (String(item.image || '').toLowerCase().startsWith('https://')) {
-        const icon = document.createElement('img');
-        icon.src = item.image;
-        icon.alt = '';
-        icon.loading = 'lazy';
-        icon.referrerPolicy = 'no-referrer';
-        link.append(icon);
-      }
-      const symbol = document.createElement('b');
-      symbol.textContent = item.symbol;
-      const mc = document.createElement('span');
-      mc.textContent = cap;
-      const change = document.createElement('span');
-      change.className = 'gdh-fomo-footer__change';
-      change.textContent = changeText;
-      if (Number.isFinite(pct)) change.dataset.tone = pct > 0 ? 'up' : pct < 0 ? 'down' : '';
-      link.append(symbol, mc, change);
-      link.addEventListener('click', (event) => {
-        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        event.stopPropagation();
-        gdhSpaNavigate(fomoTrendingTokenHref(item));
-      });
-      list.append(link);
-    });
-    bar.append(list);
-    list.scrollLeft = scrollLeft;
-  }
-
-  function scanFomoTrendingFooter() {
-    if (settings.enableFomoTrendingFooter !== true) return void removeFomoTrendingFooter();
-    const lane = fomoTrendingFooterMount();
-    if (!lane) return void removeFomoTrendingFooter();
-    if (!fomoTrendingFooterEl?.isConnected || fomoTrendingFooterEl.parentElement !== lane) {
-      removeFomoTrendingFooter();
-      fomoTrendingFooterEl = document.createElement('section');
-      fomoTrendingFooterEl.className = 'gdh-fomo-footer';
-      fomoTrendingFooterEl.setAttribute('aria-label', 'FOMO Hot');
-      fomoTrendingFooterLane = lane;
-      lane.classList.add('gdh-fomo-footer-lane');
-      lane.append(fomoTrendingFooterEl);
-    }
-    renderFomoTrendingFooter();
-    pollFomoTrending();
-  }
-
-  function fomoTrendingMount() {
-    const candidates = [...document.querySelectorAll('[data-testid="filter-tag-trending"]')];
-    const nativeTab = candidates.find((node) => {
-      const rect = node.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
-    });
-    const tabs = nativeTab?.parentElement;
-    if (!(nativeTab instanceof HTMLElement) || !(tabs instanceof HTMLElement)) return null;
-
-    let main = nativeTab.closest('[data-sentry-component="Main"]');
-    if (!(main instanceof HTMLElement)) {
-      let cursor = tabs.parentElement;
-      for (let depth = 0; cursor && depth < 8; depth += 1, cursor = cursor.parentElement) {
-        const children = [...cursor.children];
-        const header = children.find((child) => child === tabs || child.contains(tabs));
-        const body = children.find((child) => child !== header
-          && !child.classList.contains('gdh-fomo-trending-panel')
-          && child.getBoundingClientRect().height >= 80);
-        if (header && body) {
-          main = cursor;
-          break;
-        }
-      }
-    }
-    if (!(main instanceof HTMLElement)) return null;
-    const nativeBody = [...main.children].find((child) => !child.contains(tabs)
-      && !child.classList.contains('gdh-fomo-trending-panel'));
-    if (!(nativeBody instanceof HTMLElement)) return null;
-    return { nativeTab, tabs, main, nativeBody };
-  }
-
-  function setFomoTrendingTabTone(tab, active) {
-    if (!(tab instanceof HTMLElement)) return;
-    tab.dataset.active = active ? 'true' : 'false';
-    tab.classList.toggle('text-text-100', active);
-    tab.classList.toggle('text-text-300', !active);
-  }
-
-  function deactivateFomoTrending() {
-    fomoTrendingActive = false;
-    fomoTrendingPanelEl?.classList.remove('is-active');
-    fomoTrendingNativeBody?.classList.remove('gdh-fomo-trending-native-hidden');
-    setFomoTrendingTabTone(fomoTrendingTabEl, false);
-  }
-
-  function removeFomoTrendingUi() {
-    deactivateFomoTrending();
-    document.querySelectorAll('[data-testid="gdh-fomo-trending"], .gdh-fomo-trending-panel')
-      .forEach((node) => node.remove());
-    document.querySelectorAll('.gdh-fomo-trending-native-hidden')
-      .forEach((node) => node.classList.remove('gdh-fomo-trending-native-hidden'));
-    fomoTrendingTabEl = null;
-    fomoTrendingPanelEl = null;
-    fomoTrendingNativeBody = null;
-  }
-
-  function fomoTrendingMoney(value) {
-    const n = Number(value);
-    if (!Number.isFinite(n)) return '—';
-    if (Math.abs(n) >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
-    if (Math.abs(n) >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
-    if (Math.abs(n) >= 1e3) return `$${(n / 1e3).toFixed(1)}K`;
-    return `$${n.toFixed(2)}`;
-  }
-
-  function fomoTrendingPrice(value) {
-    const n = Number(value);
-    if (!(n > 0)) return '—';
-    if (n >= 1) return `$${n.toLocaleString('en-US', { maximumFractionDigits: 4 })}`;
-    if (n >= 0.01) return `$${n.toFixed(4)}`;
-    return `$${n.toPrecision(4)}`;
-  }
-
-  function fomoTrendingBlockKey(networkId, address) {
-    const value = String(address || '').trim();
-    if (!value) return '';
-    return `${Number(networkId) || 0}:${Number(networkId) === 1399811149 ? value : value.toLowerCase()}`;
-  }
-
-  function getFomoTrendingBlockedTokens() {
-    return (Array.isArray(settings.fomoTrendingBlockedTokens) ? settings.fomoTrendingBlockedTokens : [])
-      .filter((item) => item && typeof item.key === 'string' && item.key);
-  }
-
-  function isFomoTrendingBlocked(item) {
-    const key = fomoTrendingBlockKey(item?.networkId, item?.address);
-    return Boolean(key && getFomoTrendingBlockedTokens().some((blocked) => blocked.key === key));
-  }
-
-  function persistFomoTrendingBlockedTokens(next) {
-    const previous = getFomoTrendingBlockedTokens();
-    settings.fomoTrendingBlockedTokens = next;
-    renderFomoTrendingPanel();
-    renderFomoTrendingFooter();
-    chrome.storage.local.set({ fomoTrendingBlockedTokens: next }, () => {
-      if (!chrome.runtime?.lastError) return;
-      settings.fomoTrendingBlockedTokens = previous;
-      renderFomoTrendingPanel();
-      renderFomoTrendingFooter();
-    });
-  }
-
-  function blockFomoTrendingToken(item) {
-    const key = fomoTrendingBlockKey(item?.networkId, item?.address);
-    if (!key) return;
-    const list = getFomoTrendingBlockedTokens();
-    if (list.some((blocked) => blocked.key === key)) return;
-    persistFomoTrendingBlockedTokens([
-      { key, symbol: String(item?.symbol || '').slice(0, 24), at: Date.now() },
-      ...list,
-    ].slice(0, 300));
-  }
-
-  function renderFomoTrendingPanel() {
-    const panel = fomoTrendingPanelEl;
-    // Leave a hidden tab untouched; apply its latest data on reactivation.
-    if (!panel || !fomoTrendingActive) return;
-
-    const visibleItems = fomoTrendingItems.filter((item) => !isFomoTrendingBlocked(item));
-    const blockedCount = fomoTrendingItems.length - visibleItems.length;
-    const signature = JSON.stringify([visibleItems, blockedCount, getFomoTrendingBlockedTokens().length,
-      fomoTrendingFetchedAt, !fomoTrendingItems.length && fomoTrendingLoading,
-      !fomoTrendingItems.length && fomoTrendingError]);
-    // Page scans are not data changes; keep the list (and ongoing scrolling) intact.
-    if (panel.dataset.renderKey === signature) return;
-    panel.dataset.renderKey = signature;
-
-    const meta = document.createElement('div');
-    meta.className = 'gdh-fomo-trending__meta';
-    const count = document.createElement('span');
-    count.textContent = fomoTrendingItems.length
-      ? `当前热门 · ${visibleItems.length}${blockedCount ? ` · 已屏蔽 ${blockedCount}` : ''}`
-      : 'fomo 当前热门';
-    const updated = document.createElement('span');
-    updated.textContent = fomoTrendingFetchedAt
-      ? `更新 ${new Date(fomoTrendingFetchedAt).toLocaleTimeString('zh-CN', { hour12: false })}` : '';
-    const metaActions = document.createElement('span');
-    metaActions.className = 'gdh-fomo-trending__meta-actions';
-    metaActions.append(updated);
-    if (getFomoTrendingBlockedTokens().length) {
-      const restore = document.createElement('button');
-      restore.type = 'button';
-      restore.textContent = '恢复屏蔽';
-      restore.title = '恢复 fomo 热门板块中已屏蔽的全部代币';
-      restore.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        persistFomoTrendingBlockedTokens([]);
-      });
-      metaActions.append(restore);
-    }
-    meta.append(count, metaActions);
-    const previousMeta = panel.querySelector('.gdh-fomo-trending__meta');
-    if (previousMeta) previousMeta.replaceWith(meta);
-    else panel.prepend(meta);
-
-    if (fomoTrendingLoading && !fomoTrendingItems.length) {
-      const loading = document.createElement('div');
-      loading.className = 'gdh-fomo-trending__state';
-      loading.textContent = '正在读取 fomo 热门代币…';
-      panel.replaceChildren(meta, loading);
-      return;
-    }
-
-    if (fomoTrendingError && !fomoTrendingItems.length) {
-      const state = document.createElement('div');
-      state.className = 'gdh-fomo-trending__state';
-      const title = document.createElement('strong');
-      const loginRequired = fomoTrendingError === 'no-token' || fomoTrendingError === 'expired';
-      title.textContent = loginRequired ? '需要登录 fomo' : 'fomo 热门加载失败';
-      const hint = document.createElement('span');
-      hint.textContent = loginRequired
-        ? '插件会复用你自己的 fomo 登录态，不使用公共账号。'
-        : fomoTrendingError === 'budget-limited'
-          ? '本小时访问 fomo 的次数已到上限，稍后自动恢复；GMGN 原生热门列表不受影响。'
-          : '请稍后重试，GMGN 原生热门列表不受影响。';
-      const action = document.createElement('button');
-      action.type = 'button';
-      action.textContent = loginRequired ? '打开 fomo 并登录 →' : '重试';
-      action.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (loginRequired) window.open('https://fomo.family/r/Unipioneer', '_blank', 'noopener,noreferrer');
-        else {
-          fomoTrendingFetchedAt = 0;
-          pollFomoTrending(true);
-        }
-      });
-      state.append(title, hint, action);
-      panel.replaceChildren(meta, state);
-      return;
-    }
-
-    if (fomoTrendingItems.length && !visibleItems.length) {
-      const state = document.createElement('div');
-      state.className = 'gdh-fomo-trending__state';
-      const title = document.createElement('strong');
-      title.textContent = '当前热门代币均已屏蔽';
-      const hint = document.createElement('span');
-      hint.textContent = '可在追踪面板的 🚫 列表中恢复显示。';
-      state.append(title, hint);
-      panel.replaceChildren(meta, state);
-      return;
-    }
-
-    const list = panel.querySelector('.gdh-fomo-trending__list') || document.createElement('div');
-    list.className = 'gdh-fomo-trending__list';
-    const scrollTop = list.scrollTop;
-    const rows = document.createDocumentFragment();
-    visibleItems.forEach((item, index) => {
-      const row = document.createElement('div');
-      row.className = 'gdh-fomo-trending__row';
-      row.title = `${item.symbol} · 点击打开 GMGN 代币页`;
-      row.setAttribute('role', 'link');
-      row.tabIndex = 0;
-
-      const rank = document.createElement('span');
-      rank.className = 'gdh-fomo-trending__rank';
-      rank.textContent = String(index + 1);
-      const icon = document.createElement('span');
-      icon.className = 'gdh-fomo-trending__icon';
-      if (item.image) {
-        const image = document.createElement('img');
-        image.src = item.image;
-        image.alt = '';
-        image.loading = 'lazy';
-        image.referrerPolicy = 'no-referrer';
-        icon.append(image);
-      } else {
-        icon.textContent = String(item.symbol || '?').slice(0, 1).toUpperCase();
-      }
-      const identity = document.createElement('span');
-      identity.className = 'gdh-fomo-trending__identity';
-      const symbol = document.createElement('strong');
-      symbol.textContent = item.symbol;
-      const sub = document.createElement('span');
-      const chain = FOMO_GMGN_CHAIN[item.networkId] || item.chain || '';
-      sub.textContent = `${chain} · ${fomoTrendingPrice(item.priceUsd)}`;
-      identity.append(symbol, sub);
-
-      const stats = document.createElement('span');
-      stats.className = 'gdh-fomo-trending__stats';
-      const mc = document.createElement('strong');
-      mc.textContent = `${fomoTrendingMoney(item.marketCapUsd)} MC`;
-      const change = document.createElement('span');
-      const pct = Number(item.change24Ratio) * 100;
-      if (Number.isFinite(pct)) {
-        change.textContent = `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`;
-        change.dataset.tone = pct > 0 ? 'up' : pct < 0 ? 'down' : '';
-      } else change.textContent = '—';
-      stats.append(mc, change);
-
-      const block = document.createElement('button');
-      block.type = 'button';
-      block.className = 'gdh-fomo-trending__block';
-      block.textContent = '🚫';
-      block.title = `屏蔽并隐藏 ${item.symbol || '该币'}`;
-      block.setAttribute('aria-label', block.title);
-      block.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        blockFomoTrendingToken(item);
-      });
-
-      row.append(rank, icon, identity, stats, block);
-      row.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const targetChain = FOMO_GMGN_CHAIN[item.networkId] || item.chain;
-        if (targetChain && item.address) gdhSpaNavigate(`/${targetChain}/token/${item.address}`);
-      });
-      row.addEventListener('keydown', (event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        row.click();
-      });
-      rows.append(row);
-    });
-    panel.querySelector('.gdh-fomo-trending__state')?.remove();
-    list.replaceChildren(rows);
-    if (list.parentElement !== panel) panel.append(list);
-    // Update prices/order without replacing the scroll container; shorter lists clamp naturally.
-    list.scrollTop = scrollTop;
-  }
-
-  function pollFomoTrending(force = false) {
-    if ((!fomoTrendingActive && (!isFomoTrendingFooterActive() || document.visibilityState === 'hidden')) || fomoTrendingLoading) return;
-    if (!force && Date.now() - fomoTrendingFetchedAt < FOMO_TRENDING_REFRESH_MS) return;
-    fomoTrendingLoading = true;
-    renderFomoTrendingPanel();
-    renderFomoTrendingFooter();
-    chrome.runtime.sendMessage({ type: 'fomo-trending' }, (response) => {
-      fomoTrendingLoading = false;
-      if (chrome.runtime.lastError || !response?.ok) {
-        fomoTrendingError = String(response?.reason || 'request');
-        fomoTrendingFetchedAt = Date.now();
-      } else {
-        fomoTrendingItems = Array.isArray(response.items) ? response.items : [];
-        fomoTrendingError = '';
-        fomoTrendingFetchedAt = Number(response.at) || Date.now();
-      }
-      renderFomoTrendingPanel();
-      renderFomoTrendingFooter();
-    });
-  }
-
-  function activateFomoTrending(mount) {
-    fomoTrendingActive = true;
-    fomoTrendingNativeBody = mount.nativeBody;
-    mount.nativeBody.classList.add('gdh-fomo-trending-native-hidden');
-    fomoTrendingPanelEl?.classList.add('is-active');
-    [...mount.tabs.children].forEach((tab) => setFomoTrendingTabTone(tab, tab === fomoTrendingTabEl));
-    renderFomoTrendingPanel();
-    pollFomoTrending();
-  }
-
-  function scanFomoTrendingTab() {
-    if (settings.enableFomoTrending === false) return void removeFomoTrendingUi();
-    const mount = fomoTrendingMount();
-    if (!mount) return;
-
-    let tab = mount.tabs.querySelector(':scope > [data-testid="gdh-fomo-trending"]');
-    if (!(tab instanceof HTMLElement)) {
-      tab = document.createElement('div');
-      tab.className = mount.nativeTab.className;
-      tab.style.cssText = mount.nativeTab.style.cssText;
-      tab.dataset.testid = 'gdh-fomo-trending';
-      tab.dataset.gdhFomoTrending = '1';
-      tab.textContent = 'fomo';
-      tab.setAttribute('role', 'tab');
-      tab.tabIndex = 0;
-      mount.tabs.append(tab);
-      tab.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const current = fomoTrendingMount();
-        if (current) activateFomoTrending(current);
-      });
-      tab.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') tab.click();
-      });
-    }
-    fomoTrendingTabEl = tab;
-    setFomoTrendingTabTone(tab, fomoTrendingActive);
-
-    [...mount.tabs.children].filter((native) => native !== tab).forEach((native) => {
-      if (native.dataset.gdhFomoTrendingBound === '1') return;
-      native.dataset.gdhFomoTrendingBound = '1';
-      native.addEventListener('click', deactivateFomoTrending, true);
-    });
-
-    let panel = mount.main.querySelector(':scope > .gdh-fomo-trending-panel');
-    if (!(panel instanceof HTMLElement)) {
-      panel = document.createElement('section');
-      panel.className = 'gdh-fomo-trending-panel';
-      panel.setAttribute('aria-label', 'fomo 当前热门代币');
-      mount.main.append(panel);
-    }
-    fomoTrendingPanelEl = panel;
-    fomoTrendingNativeBody = mount.nativeBody;
-    if (fomoTrendingActive) activateFomoTrending(mount);
-    else {
-      mount.nativeBody.classList.remove('gdh-fomo-trending-native-hidden');
-      panel.classList.remove('is-active');
-    }
   }
 
   function normalizedNotificationHistory(value) {
@@ -5969,10 +5929,15 @@ ${flapTooltipText(info)}
   }
 
   function renderNotificationPanel() {
-    if (!notificationPanelEl) return;
-    const count = notificationPanelEl.querySelector('.gdh-notification__count');
+    for (const panel of [notificationPanelEl, nativeAlertHost?.panel]) {
+      if (panel) fillNotificationPanel(panel);
+    }
+  }
+
+  function fillNotificationPanel(panel) {
+    const count = panel.querySelector('.gdh-notification__count');
     if (count) count.textContent = `最近 ${notificationHistory.length}/100 条`;
-    const list = notificationPanelEl.querySelector('.gdh-notification__list');
+    const list = panel.querySelector('.gdh-notification__list');
     if (!list) return;
     list.replaceChildren();
     if (!notificationHistory.length) {
@@ -6002,6 +5967,10 @@ ${flapTooltipText(info)}
       if (item.href) {
         row.title = '进入代币页';
         row.addEventListener('click', () => {
+          if (nativeAlertHost?.panel === panel) {
+            nativeAlertHost.close();
+            nativeAlertHost.trigger.click();
+          }
           notificationPanelOpen = false;
           notificationPanelEl?.remove();
           notificationPanelEl = null;
@@ -6014,14 +5983,14 @@ ${flapTooltipText(info)}
     });
   }
 
-  function buildNotificationPanel() {
+  function buildNotificationPanel(onClose) {
     const panel = document.createElement('section');
     panel.className = 'gdh-notification-panel';
     const head = document.createElement('div');
     head.className = 'gdh-notification__bar';
     const title = document.createElement('strong');
     title.className = 'gdh-notification__title';
-    title.textContent = '推送历史';
+    title.textContent = onClose ? '插件提醒' : '推送历史';
     const count = document.createElement('span');
     count.className = 'gdh-notification__count';
     count.textContent = `最近 ${notificationHistory.length}/100 条`;
@@ -6041,8 +6010,10 @@ ${flapTooltipText(info)}
     close.type = 'button';
     close.className = 'gdh-notification__close';
     close.textContent = '×';
-    close.title = '关闭';
+    close.title = onClose ? '返回原生消息' : '关闭';
+    if (onClose) close.textContent = '返回';
     close.addEventListener('click', () => {
+      if (onClose) { onClose(); return; }
       notificationPanelOpen = false;
       panel.remove();
       notificationPanelEl = null;
@@ -6063,9 +6034,60 @@ ${flapTooltipText(info)}
     }
   }
 
+  // The GMGN alert dialog is a portal. Keep native rows and native delete
+  // controls untouched; our local-only history covers them only when selected.
+  let nativeAlertHost = null;
+  function syncNativeAlertHistory() {
+    const trigger = document.querySelector('header button[aria-haspopup="dialog"][aria-expanded="true"] svg[data-icon="IconAlerton16pxRegular"]')?.closest('button');
+    const dialog = trigger && document.getElementById(trigger.getAttribute('aria-controls'));
+    const enabled = graduationSince.size || notificationHistory.some(item => item.tag === '毕业提醒' || item.tag === '持仓暴涨');
+    if (nativeAlertHost && (!enabled || dialog !== nativeAlertHost.dialog || !nativeAlertHost.tab.isConnected
+        || trigger !== nativeAlertHost.trigger || !dialog.matches('[role="dialog"][data-state="open"]'))) {
+      nativeAlertHost.close();
+      nativeAlertHost.tab.remove();
+      nativeAlertHost = null;
+    }
+    if (!enabled || !dialog?.matches('[role="dialog"][data-state="open"]')) return;
+    if (!nativeAlertHost) {
+      const scroller = dialog.querySelector('[data-sentry-component="HistoryRemindItem"]')?.closest('.overflow-auto')
+        || dialog.querySelector('.overflow-auto.no-scrollbar');
+      // The current message center nests the price list inside tabs. Mount
+      // outside the tabs so notices / announcements still work when selected.
+      const header = dialog.querySelector('.flex.justify-between.items-center.border-b');
+      const bar = header?.querySelector('button, svg') ? header : scroller?.previousElementSibling;
+      const root = bar?.parentElement;
+      if (!root || !bar.firstElementChild || (!bar.querySelector('svg[data-icon="IconClose16pxRegular"]')
+          && !root.querySelector('.pi-tabs-tab, [role="tab"], [data-sentry-component="HistoryRemindItem"]'))) return;
+      const tab = document.createElement('button');
+      tab.type = 'button';
+      tab.className = 'gdh-native-alert-tab';
+      const host = nativeAlertHost = { trigger, dialog, tab, panel: null, close() {
+        host.panel?.remove();
+        host.panel = null;
+        root.classList.remove('gdh-native-history-open');
+      } };
+      tab.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (host.panel || !root.isConnected) return;
+        host.panel = buildNotificationPanel(host.close);
+        host.panel.classList.add('gdh-native-history');
+        root.classList.add('gdh-native-history-open');
+        root.appendChild(host.panel);
+        fillNotificationPanel(host.panel);
+        markNotificationHistoryRead();
+      });
+      bar.firstElementChild.after(tab);
+    }
+    const unread = notificationUnreadCount();
+    const label = '插件提醒' + (unread ? ' · ' + unread : '');
+    if (nativeAlertHost.tab.textContent !== label) nativeAlertHost.tab.textContent = label;
+  }
+
   function ensureNotificationLauncher() {
+    syncNativeAlertHistory();
     let btn = document.querySelector('.gdh-notification-launcher');
-    if (!currentTokenRoute()) {
+    if (!currentTokenRoute() && !graduationSince.size && !notificationHistory.some(item => item.tag === '毕业提醒' || item.tag === '持仓暴涨')) {
       btn?.remove();
       notificationPanelEl?.remove();
       notificationPanelEl = null;
@@ -6078,6 +6100,7 @@ ${flapTooltipText(info)}
       btn.className = 'gdh-notification-launcher';
       btn.textContent = '🔔';
       btn.title = '查看推送历史';
+      btn.setAttribute('aria-label', '查看推送历史');
       const badge = document.createElement('span');
       badge.className = 'gdh-notification-launcher__badge';
       btn.appendChild(badge);
@@ -6086,7 +6109,6 @@ ${flapTooltipText(info)}
         event.stopPropagation();
         notificationPanelOpen = !notificationPanelOpen;
         if (notificationPanelOpen) {
-          if (settings.fomoPanelOpen === true) setFomoOpen(false);
           markNotificationHistoryRead();
         }
         scheduleScan();
@@ -6112,12 +6134,6 @@ ${flapTooltipText(info)}
     }
   }
 
-  function fomoAgo(value) {
-    const t = Number(new Date(value));
-    if (!Number.isFinite(t) || t <= 0) return '';
-    return formatRelTime(t);
-  }
-
   function fomoUsd(value) {
     const n = Number(value);
     if (!Number.isFinite(n) || n === 0) return '';
@@ -6128,36 +6144,7 @@ ${flapTooltipText(info)}
     return `${n < 0 ? '-' : ''}$${s}`;
   }
 
-  /** 均价可能很小（0.0000012），不能走 fomoUsd 的两位小数。 */
-  function fomoPrice(value) {
-    const n = Number(value);
-    if (!Number.isFinite(n) || n <= 0) return '';
-    if (n >= 1) return `$${n.toFixed(2)}`;
-    return `$${n.toPrecision(3).replace(/0+$/, '').replace(/\.$/, '')}`;
-  }
-
-  /** fomo 的 averageHoldTimeSeconds 是秒数，要自己格式化。 */
-  function fomoDur(seconds) {
-    const s = Number(seconds);
-    if (!Number.isFinite(s) || s <= 0) return '';
-    if (s < 3600) return `${Math.max(1, Math.round(s / 60))}分`;
-    if (s < 86400) return `${(s / 3600).toFixed(1)}时`;
-    return `${(s / 86400).toFixed(1)}天`;
-  }
-
-  function pick(obj, keys) {
-    for (const k of keys) {
-      const v = k.split('.').reduce((o, p) => (o == null ? o : o[p]), obj);
-      if (v !== undefined && v !== null && v !== '') return v;
-    }
-    return undefined;
-  }
-
-  /**
-   * 自适应取值：按「键名正则 + 值类型」在对象里深搜。
-   * fomo 的字段名我没法实测确认，硬猜一份清单很容易全落空（0.21.0 就是这么翻车的），
-   * 所以改成按语义找，键名怎么拼都能命中。
-   */
+  // 兼容 GMGN 持仓数据里的嵌套余额字段。
   function deepPick(obj, keyRe, kind, depth = 0, seen = new Set()) {
     if (!obj || typeof obj !== 'object' || depth > 3 || seen.has(obj)) return undefined;
     seen.add(obj);
@@ -6188,68 +6175,6 @@ ${flapTooltipText(info)}
     return undefined;
   }
 
-  /**
-   * 两个接口的用户信息结构不一样（照 fomo 前端自己的渲染代码）：
-   *   持仓者行：holder.user.{userHandle, profilePictureLink, id}
-   *   动态条目：item.{userHandle, displayName, profilePictureLink, userId}——扁平，不在 user 下
-   * 先按真实字段取，取不到才退回语义猜测。
-   */
-  function fomoUser(item) {
-    return (item && typeof item.user === 'object' && item.user) || item || {};
-  }
-
-  function holderName(item) {
-    const u = fomoUser(item);
-    const handle = typeof u.userHandle === 'string' ? u.userHandle.trim() : '';
-    const display = typeof u.displayName === 'string' ? u.displayName.trim() : '';
-    return handle || display
-      || deepPick(item, /(username|handle|displayname|nickname)/i, 'string')
-      || '匿名';
-  }
-
-  function holderAvatar(item) {
-    const u = fomoUser(item);
-    const direct = u.profilePictureLink || item?.profilePictureLink;
-    if (typeof direct === 'string' && /^https?:\/\//.test(direct)) return direct;
-    return deepPick(item, /(profilepic|profileimage|avatar|picture|image|photo)/i, 'url');
-  }
-
-  // 只保留静态人物标签（KOL、资金档），不再携带或读取公开榜名次。
-  const FOMO_PROFILE_TAGS = {"change":"kW","frankdegods":"k","notepad_h":"k","thebtcgoose":"k","nosanityxbt":"k","0xleo":"k","mevzoid":"D","octoseaa":"k","0xuberm":"k","zinceth":"k","_cr0wbar_":"k","spidercrypto0x":"k","1947km":"k","mystayor":"k","nightcore":"k","cutie":"k","papsio3k1":"k","paikcapital":"k","_wash3d_":"k","wenmoonsolana_":"k","onlyz":"k","100milly":"k","onchainrobber":"k","memeinc":"k","randomuser123":"k","honestregionallungfish":"k","0xvantaa":"k","thokani":"k","careful":"k","sized_in":"k","kjs16":"k","binkieee":"W","zinc":"D","missoralways":"S","logjam":"W","killua":"F","sencrazy":"S","solo":"F","poorgoat🐂🀄️💛🐈":"W","rowdy":"S","rc":"D","solkcrow":"D","0xsun":"S","nobi":"S","lana":"S","smokξy":"F","frank":"D","pow🧲":"F","rune":"D","ozzy":"F","blknoiz06":"D","unipcs":"W","avast":"D","mr.mystery":"S","冷静冷静再冷静":"S","logan lim":"D"};
-  const FOMO_TIER_ICON = { W: '🐳', D: '🐬', F: '🐟', S: '🦐' };
-  const FOMO_TIER_NAME = { W: '鲸', D: '海豚', F: '鱼', S: '虾' };
-
-  function fomoProfileMark(handle) {
-    const key = String(handle || '').trim().toLowerCase();
-    if (!key) return null;
-    const raw = Object.hasOwn(FOMO_PROFILE_TAGS, key) && FOMO_PROFILE_TAGS[key];
-    if (!raw) return null;
-    const kol = /k/.test(raw);
-    const tier = (raw.match(/[WDFS]/) || [])[0];
-    const text = [];
-    const tip = [];
-    if (tier) {
-      text.push(FOMO_TIER_ICON[tier]);
-      tip.push(`资金档 ${FOMO_TIER_NAME[tier]}`);
-    }
-    if (kol) {
-      text.push('⭐');
-      tip.push('在 KOL 名册');
-    }
-    if (!text.length) return null;
-    return { text: text.join(''), title: tip.join(' · ') };
-  }
-
-  function attachFomoProfileTag(container, handle) {
-    const mark = fomoProfileMark(handle);
-    if (!mark) return;
-    const chip = document.createElement('span');
-    chip.className = 'gdh-fomo__profile-tag';
-    chip.textContent = mark.text;
-    chip.title = mark.title;
-    container.appendChild(chip);
-  }
-
   // ---- 观点翻译（Chrome 138+ 内置本地翻译，与 985monitor 同一套 API，全程在本机跑）----
   const fomoTrCache = new Map();
   const FOMO_TR_CACHE_MAX = 300;
@@ -6257,56 +6182,7 @@ ${flapTooltipText(info)}
   let fomoDetector = null;
   let fomoTrQueue = [];
   let fomoTrRunning = false;
-  let fomoTrGesture = false;
-  let fomoTrNeedsGesture = false;
-  let fomoTrStuck = false;
-  let fomoTrProgress = 0;
-  const fomoTrPendingLangs = new Set();
   const FOMO_TR_STUCK_MS = 15000;
-
-  /** 浏览器分支：Edge 与 Chrome 的接口一样，但可用性和设置入口不同，提示要分开写。 */
-  function browserKind() {
-    try {
-      const brands = navigator.userAgentData?.brands || [];
-      if (brands.some((b) => /Microsoft Edge/i.test(b.brand))) return 'edge';
-    } catch {
-      // 老浏览器没有 userAgentData
-    }
-    return / Edg\//.test(navigator.userAgent) ? 'edge' : 'chrome';
-  }
-
-  /** 把「译」按钮的样子和当前状态对齐（含"需要点一下下载语言包"这种中间态）。 */
-  function syncFomoTrButton() {
-    const btn = fomoPanelEl && fomoPanelEl.querySelector('.gdh-fomo__tr');
-    if (!btn) return;
-    const supported = !!fomoTrApi();
-    const edge = browserKind() === 'edge';
-    const downloading = fomoTrProgress > 0 && fomoTrProgress < 100;
-    btn.classList.toggle('is-on', supported && settings.fomoTranslate && !fomoTrNeedsGesture && !fomoTrStuck);
-    btn.classList.toggle('is-off', !supported || fomoTrStuck);
-    btn.classList.toggle('is-wait', supported && settings.fomoTranslate && (fomoTrNeedsGesture || downloading));
-    btn.textContent = downloading ? `${fomoTrProgress}%` : '译';
-
-    if (!supported) {
-      btn.title = edge
-        ? '当前 Edge 没有提供内置本地翻译接口（需较新版本的 Edge）'
-        : '当前浏览器不支持内置本地翻译（需 Chrome 138+）';
-    } else if (fomoTrStuck) {
-      // Edge 实测会出现「说能下、但一直不动」的情况，如实说明而不是让按钮空转
-      btn.title = edge
-        ? 'Edge 的内置翻译接口有响应，但语言包迟迟没就绪（多为本机翻译模型未启用/未下载）。'
-          + '可在 Edge 设置里检查翻译相关开关后点这里重试；也可以直接关掉翻译。'
-        : '语言包一直没下下来，点这里重试；多次不行可先关掉翻译。';
-    } else if (downloading) {
-      btn.title = `正在下载中文语言包 ${fomoTrProgress}%（只需一次）`;
-    } else if (fomoTrNeedsGesture && settings.fomoTranslate) {
-      btn.title = '点一下开始下载中文语言包（只需一次，之后自动翻译）';
-    } else if (settings.fomoTranslate) {
-      btn.title = '关闭翻译（原文下方的译文会移除）';
-    } else {
-      btn.title = '在原文下方补上中文翻译（本机翻译，内容不外传）';
-    }
-  }
 
   const fomoTrApi = () => { try { return globalThis.Translator || null; } catch { return null; } };
   const fomoDetApi = () => { try { return globalThis.LanguageDetector || null; } catch { return null; } };
@@ -6356,126 +6232,21 @@ ${flapTooltipText(info)}
     }
   }
 
-  /** 必须在点击事件的同步调用栈里执行 create()，否则首次下载语言包会被浏览器拒绝。 */
-  function primeFomoTranslatorFromGesture(lang) {
-    const api = fomoTrApi();
-    if (!api || !lang || lang === 'zh' || fomoTranslators.has(lang)) return;
-    try {
-      const pending = api.create({ sourceLanguage: lang, targetLanguage: 'zh' })
-        .then((instance) => {
-          fomoTranslators.set(lang, instance);
-          fomoTrPendingLangs.delete(lang);
-          fomoTrNeedsGesture = false;
-          syncFomoTrButton();
-          return instance;
-        })
-        .catch(() => {
-          fomoTranslators.delete(lang);
-          fomoTrPendingLangs.add(lang);
-          fomoTrNeedsGesture = true;
-          syncFomoTrButton();
-          return null;
-        });
-      fomoTranslators.set(lang, pending);
-    } catch {
-      fomoTrPendingLangs.add(lang);
-      fomoTrNeedsGesture = true;
-      syncFomoTrButton();
-    }
-  }
-
-  function primeVisibleFomoTranslators() {
-    const nodes = fomoPanelEl?.querySelectorAll('.gdh-fomo__text, .gdh-fomo__htext') || [];
-    const langs = new Set(['en', ...fomoTrPendingLangs]);
-    nodes.forEach((node) => {
-      const lang = fomoFallbackLang(fomoForeignProbe(node.textContent));
-      if (lang) langs.add(lang);
-    });
-    langs.forEach(primeFomoTranslatorFromGesture);
-  }
-
+  // 985 转发的观点仅使用浏览器已安装的本地翻译模型。没有语言包则保留原文。
   async function fomoTranslatorFor(lang) {
     if (fomoTranslators.has(lang)) return fomoTranslators.get(lang);
     const api = fomoTrApi();
-    if (!api) return null;
-    // 语言包没下过时，create() 必须发生在用户手势里，否则浏览器直接拒绝。
-    // 默认开启的情况下首屏拿不到手势，所以先探可用性，缺包就等用户点一下「译」。
-    let availability = 'available';
+    if (!api || typeof api.availability !== 'function') return null;
+    const options = { sourceLanguage: lang, targetLanguage: 'zh' };
     try {
-      if (typeof api.availability === 'function') {
-        availability = String(await api.availability({ sourceLanguage: lang, targetLanguage: 'zh' }) || 'available');
-      }
-    } catch {
-      availability = 'available';
-    }
-    if (availability === 'unavailable') {
-      fomoTranslators.set(lang, null);
-      return null;
-    }
-    if (availability !== 'available' && !fomoTrGesture) {
-      fomoTrPendingLangs.add(lang);
-      fomoTrNeedsGesture = true;
-      syncFomoTrButton();
-      return null;
-    }
-    // Edge 实测：availability() 会说 downloadable，但 create() 可能一直挂着——
-    // 不返回、不报错、也不发任何 downloadprogress。没有超时的话「译」会永远停在待点状态。
-    // 用「有没有收到下载进度」来区分「真在下载」和「悄悄卡住」：收到进度就耐心等，
-    // 一直没进度就判定为卡住并按浏览器给出对应说明。
-    let sawProgress = false;
-    let create;
-    try {
-      create = api.create({
-        sourceLanguage: lang,
-        targetLanguage: 'zh',
-        monitor(m) {
-          try {
-            m.addEventListener('downloadprogress', (event) => {
-              sawProgress = true;
-              fomoTrProgress = Math.round((Number(event.loaded) || 0) * 100);
-              syncFomoTrButton();
-            });
-          } catch {
-            // 该浏览器不支持进度回调
-          }
-        },
-      });
-    } catch {
-      fomoTrPendingLangs.add(lang);
-      fomoTrNeedsGesture = true;
-      syncFomoTrButton();
-      return null;
-    }
-    const stuck = new Promise((resolve) => {
-      const tick = () => {
-        if (sawProgress) return void window.setTimeout(tick, 5000);
-        resolve('stuck');
-      };
-      window.setTimeout(tick, FOMO_TR_STUCK_MS);
-    });
-    let translator;
-    try {
-      translator = await Promise.race([create, stuck]);
-    } catch {
-      fomoTrPendingLangs.add(lang);
-      fomoTrNeedsGesture = true;
-      syncFomoTrButton();
-      return null;
-    }
-    if (translator === 'stuck') {
-      fomoTrPendingLangs.add(lang);
-      fomoTrStuck = true;
-      fomoTrNeedsGesture = false;
-      syncFomoTrButton();
-      return null;
-    }
-    fomoTrStuck = false;
-    fomoTrProgress = 0;
-    fomoTranslators.set(lang, translator);
-    fomoTrPendingLangs.delete(lang);
-    fomoTrNeedsGesture = false;
-    syncFomoTrButton();
-    return translator;
+      if (await api.availability(options) !== 'available') return null;
+      const translator = await Promise.race([
+        api.create(options),
+        new Promise(resolve => window.setTimeout(() => resolve(null), FOMO_TR_STUCK_MS)),
+      ]);
+      if (translator) fomoTranslators.set(lang, translator);
+      return translator;
+    } catch { return null; }
   }
 
   /** 原文不动，译文补一行挂在它下面。 */
@@ -6524,500 +6295,6 @@ ${flapTooltipText(info)}
     fomoTrQueue.push({ el, text: raw });
     // 渲染时这一行还没挂进列表，等本轮 DOM 拼完再跑，否则整批都会被当成已移除丢掉
     if (!fomoTrRunning) setTimeout(runFomoTranslate, 0);
-  }
-
-  /** 开关切换后重刷当前列表：开则翻译，关则还原原文。 */
-  function refreshFomoTranslations() {
-    if (!fomoPanelEl) return;
-    const nodes = fomoPanelEl.querySelectorAll('.gdh-fomo__text, .gdh-fomo__htext');
-    if (!settings.fomoTranslate) {
-      fomoTrQueue = [];
-      fomoPanelEl.querySelectorAll('.gdh-fomo__zh').forEach((el) => el.remove());
-      return;
-    }
-    nodes.forEach((el) => queueFomoTranslate(el, el.textContent));
-  }
-
-  // ---- 持仓者的 7 天盈亏标记 ----
-  // 分档同时看金额和收益率，取较低的一档：大户小赚不算高手，小号翻倍也不算大神。
-  const FOMO_TIERS = [
-    { icon: '💀', label: '重亏' },
-    { icon: '🔴', label: '亏损' },
-    { icon: '⚪', label: '持平' },
-    { icon: '🟢', label: '盈利' },
-    { icon: '🔥', label: '顶级' },
-  ];
-
-  function fomoTier(pnl, equity) {
-    const abs = pnl >= 5e4 ? 4 : pnl >= 5e3 ? 3 : pnl > -5e3 ? 2 : pnl > -5e4 ? 1 : 0;
-    // 仓位太小时比例噪音大（几百美元的号能刷出夸张百分比），只按金额定档
-    if (!(equity > 100)) return abs;
-    const rate = (pnl / equity) * 100;
-    const pct = rate >= 30 ? 4 : rate >= 5 ? 3 : rate > -5 ? 2 : rate > -30 ? 1 : 0;
-    return Math.min(abs, pct);
-  }
-
-  // fomo 的盈亏快照逐小时一份，成功结果缓存 1 小时；失败只压 2 分钟，免得一次抖动挂一小时「—」
-  const FOMO_PNL_TTL = 60 * 60 * 1000;
-  const FOMO_PNL_FAIL_TTL = 2 * 60 * 1000;
-  const FOMO_PNL_TOP = 10;
-  const FOMO_PNL_CACHE_MAX = 300;
-  const fomoPnlCache = new Map();
-  let fomoPnlQueue = [];
-  let fomoPnlActive = 0;
-  let fomoPnlObserver = null;
-
-  function paintFomoTag(el, data) {
-    const pnl = Number(data?.pnl);
-    if (!data?.ok || !Number.isFinite(pnl)) {
-      el.className = 'gdh-fomo__tag is-none';
-      el.textContent = '—';
-      el.title = data?.reason === 'expired' ? 'fomo 登录态已过期'
-        : data?.reason === 'budget-limited' ? '本小时访问 fomo 的次数已到上限，稍后再查'
-        : '暂无 7 天盈亏数据';
-      return;
-    }
-    const equity = Number(data.equity) || 0;
-    const tier = fomoTier(pnl, equity);
-    const meta = FOMO_TIERS[tier];
-    const rate = equity > 100 ? (pnl / equity) * 100 : NaN;
-    el.className = `gdh-fomo__tag is-t${tier}`;
-    el.textContent = `${meta.icon} ${pnl >= 0 ? '+' : ''}${fomoUsd(pnl) || '$0'}`;
-    el.title = Number.isFinite(rate)
-      ? `${meta.label} · 7天盈亏 ${pnl >= 0 ? '+' : ''}${fomoUsd(pnl)}（${rate > 0 ? '+' : ''}${rate.toFixed(1)}%）· 组合 ${fomoUsd(equity)}`
-      : `${meta.label} · 7天盈亏 ${pnl >= 0 ? '+' : ''}${fomoUsd(pnl)}`;
-  }
-
-  function pumpFomoPnl() {
-    while (fomoPnlActive < 4 && fomoPnlQueue.length) {
-      const job = fomoPnlQueue.shift();
-      if (!job.el.isConnected) continue;
-      fomoPnlActive += 1;
-      chrome.runtime.sendMessage({ type: 'fomo-user-pnl', payload: { userId: job.userId } })
-        .then((res) => {
-          setBoundedMap(fomoPnlCache, job.userId, { at: Date.now(), data: res }, FOMO_PNL_CACHE_MAX);
-          if (job.el.isConnected) paintFomoTag(job.el, res);
-        })
-        .catch(() => {})
-        .finally(() => { fomoPnlActive -= 1; pumpFomoPnl(); });
-    }
-  }
-
-  /** 持仓金额最大的前 N 人（自己排序，不依赖接口返回顺序）。 */
-  function fomoPnlTopUids(items) {
-    return new Set(items
-      .map((item) => ({
-        uid: fomoUser(item)?.id,
-        value: Number(item?.value ?? deepPick(item, /(position|value|balance)(usd)?$/i, 'number')) || 0,
-      }))
-      .filter((row) => row.uid)
-      .sort((a, b) => b.value - a.value)
-      .slice(0, FOMO_PNL_TOP)
-      .map((row) => String(row.uid)));
-  }
-
-  /** 只给滚到可见的行取数，同一用户 1 小时内不重复请求。 */
-  function watchFomoTag(el, userId) {
-    const hit = fomoPnlCache.get(userId);
-    if (hit && Date.now() - hit.at < (hit.data?.ok ? FOMO_PNL_TTL : FOMO_PNL_FAIL_TTL)) return void paintFomoTag(el, hit.data);
-    if (!fomoPnlObserver) return;
-    el.dataset.gdhUid = userId;
-    fomoPnlObserver.observe(el);
-  }
-
-  function resetFomoTagObserver(root) {
-    if (fomoPnlObserver) fomoPnlObserver.disconnect();
-    fomoPnlQueue = [];
-    fomoPnlObserver = new IntersectionObserver((entries, obs) => {
-      for (const e of entries) {
-        if (!e.isIntersecting) continue;
-        obs.unobserve(e.target);
-        const userId = e.target.dataset.gdhUid;
-        if (userId) fomoPnlQueue.push({ el: e.target, userId });
-      }
-      pumpFomoPnl();
-    }, { root, rootMargin: '120px' });
-  }
-
-  /** Holders 表：交易者 / 持仓 / 盈亏 / 平均入场 / 观点 */
-  function renderFomoHolders(list, items) {
-    list.replaceChildren();
-    if (!items.length) {
-      const empty = document.createElement('div');
-      empty.className = 'gdh-fomo__empty';
-      empty.textContent = '暂无持仓者';
-      return void list.appendChild(empty);
-    }
-    resetFomoTagObserver(list);
-    const shown = items.slice(0, 60);
-    // 7 天盈亏每人要单独打一次 fomo：默认关闭，打开后也只查持仓最大的 10 人
-    const pnlUids = settings.enableFomoHolderPnl === true ? fomoPnlTopUids(shown) : new Set();
-    for (const item of shown) {
-      const row = document.createElement('div');
-      row.className = 'gdh-fomo__hrow';
-
-      const who = document.createElement('div');
-      who.className = 'gdh-fomo__hwho';
-      const avatarUrl = holderAvatar(item);
-      if (avatarUrl) {
-        const img = document.createElement('img');
-        img.className = 'gdh-fomo__avatar';
-        img.src = avatarUrl;
-        img.alt = '';
-        img.referrerPolicy = 'no-referrer';
-        who.appendChild(img);
-      }
-      const name = document.createElement('strong');
-      name.className = 'gdh-fomo__name';
-      name.textContent = holderName(item);
-      who.appendChild(name);
-      attachFomoProfileTag(who, fomoUser(item)?.userHandle);
-
-      if (settings.mergeFomoHolders !== false) {
-        const rankEl = buildRankBadge(holderTokenAmount(item));
-        if (rankEl) who.appendChild(rankEl);
-      }
-
-      const uid = fomoUser(item)?.id;
-      if (uid && pnlUids.has(String(uid))) {
-        const tag = document.createElement('span');
-        tag.className = 'gdh-fomo__tag is-loading';
-        tag.textContent = '…';
-        tag.title = '7 天盈亏加载中';
-        who.appendChild(tag);
-        watchFomoTag(tag, String(uid));
-      }
-
-      const hold = fomoDur(item?.averageHoldTimeSeconds)
-        || deepPick(item, /hold(ing)?(time|duration|period)|avghold/i, 'string');
-      if (hold) {
-        const h = document.createElement('span');
-        h.className = 'gdh-fomo__hhold';
-        h.textContent = String(hold).slice(0, 14);
-        who.appendChild(h);
-      }
-      row.appendChild(who);
-
-      const nums = document.createElement('div');
-      nums.className = 'gdh-fomo__hnums';
-
-      // fomo 的口径：有实时价就用 humanAmount×价格，否则用 value（这里没有价格，直接取 value）
-      const posUsd = Number(item?.value ?? deepPick(item, /(position|value|balance)(usd)?$/i, 'number'));
-      const posEl = document.createElement('span');
-      posEl.className = 'gdh-fomo__hpos';
-      posEl.textContent = Number.isFinite(posUsd) && posUsd > 0 ? fomoUsd(posUsd) : '—';
-      nums.appendChild(posEl);
-
-      const pnl = Number(item?.pnl ?? item?.realizedPnl ?? deepPick(item, /(pnl|profit)(usd)?$/i, 'number'));
-      const pnlEl = document.createElement('span');
-      pnlEl.className = 'gdh-fomo__hpnl';
-      if (Number.isFinite(pnl) && pnl !== 0) {
-        pnlEl.classList.add(pnl >= 0 ? 'is-up' : 'is-down');
-        // fomo 没有现成的百分比字段，是用 pnl / costBasis 算出来的
-        const basis = Number(item?.costBasis);
-        const pct = Number.isFinite(basis) && basis > 0 ? (pnl / basis) * 100 : NaN;
-        pnlEl.textContent = Number.isFinite(pct) && pct !== 0
-          ? `${pnl >= 0 ? '+' : ''}${fomoUsd(pnl)} (${pct > 0 ? '+' : ''}${pct.toFixed(1)}%)`
-          : `${pnl >= 0 ? '+' : ''}${fomoUsd(pnl)}`;
-      } else {
-        pnlEl.textContent = '—';
-      }
-      nums.appendChild(pnlEl);
-
-      // fomo 的 Avg. entry 列是「均价×总供应量」的市值，这里拿不到总供应量，直接显示均价
-      const entryEl = document.createElement('span');
-      entryEl.className = 'gdh-fomo__hentry';
-      entryEl.textContent = fomoPrice(item?.averageEntryPrice)
-        || fomoPrice(deepPick(item, /(entry|average).*(price)/i, 'number')) || '—';
-      nums.appendChild(entryEl);
-      row.appendChild(nums);
-
-      const thesis = String(item?.comment?.comment
-        || deepPick(item, /(thesis|content|message|note|comment)/i, 'string') || '').trim();
-      if (thesis) {
-        const t = document.createElement('div');
-        t.className = 'gdh-fomo__htext';
-        t.textContent = thesis;
-        row.appendChild(t);
-        queueFomoTranslate(t, thesis);
-      }
-      list.appendChild(row);
-    }
-  }
-
-  function renderFomoItems(list, items, kind) {
-    if (kind === 'holders') return renderFomoHolders(list, items);
-    list.replaceChildren();
-    if (!items.length) {
-      const empty = document.createElement('div');
-      empty.className = 'gdh-fomo__empty';
-      empty.textContent = kind === 'thesis' ? '还没有人发表观点' : '暂无交易';
-      list.appendChild(empty);
-      return;
-    }
-    for (const item of items.slice(0, 50)) {
-      const row = document.createElement('div');
-      row.className = 'gdh-fomo__item';
-
-      const head = document.createElement('div');
-      head.className = 'gdh-fomo__head';
-      const avatarUrl = holderAvatar(item);
-      if (avatarUrl) {
-        const img = document.createElement('img');
-        img.className = 'gdh-fomo__avatar';
-        img.src = avatarUrl;
-        img.alt = '';
-        img.referrerPolicy = 'no-referrer';
-        head.appendChild(img);
-      }
-      const name = document.createElement('strong');
-      name.className = 'gdh-fomo__name';
-      name.textContent = holderName(item);
-      head.appendChild(name);
-      attachFomoProfileTag(head, fomoUser(item)?.userHandle);
-
-      // fomo 口径：已平仓看已实现，未平仓看已实现+未实现
-      const trade = item?.authorTrade;
-      const pnl = Number(trade
-        ? (trade.closedAt ? trade.realizedPnlUsd : (trade.realizedPnlUsd || 0) + (trade.unrealizedPnlUsd || 0))
-        : (item?.pnlChange ?? deepPick(item, /(pnl|profit)(usd)?$/i, 'number')));
-      if (Number.isFinite(pnl) && pnl !== 0) {
-        const pnlEl = document.createElement('span');
-        pnlEl.className = `gdh-fomo__pnl ${pnl >= 0 ? 'is-up' : 'is-down'}`;
-        pnlEl.textContent = fomoUsd(pnl);
-        head.appendChild(pnlEl);
-      }
-      const sizeUsd = Number(trade?.usdValue
-        ?? item?.positionUsd ?? deepPick(item, /(amount|size|value|position)(usd)?$/i, 'number'));
-      if (Number.isFinite(sizeUsd) && sizeUsd > 0) {
-        const sz = document.createElement('span');
-        sz.className = 'gdh-fomo__size';
-        sz.textContent = fomoUsd(sizeUsd);
-        head.appendChild(sz);
-      }
-      const time = document.createElement('span');
-      time.className = 'gdh-fomo__time';
-      time.textContent = fomoAgo(pick(item, ['createdAt', 'timestamp', 'createdTime', 'time'])
-        || deepPick(item, /(createdat|created_at|timestamp|time)$/i, 'number'));
-      head.appendChild(time);
-      row.appendChild(head);
-
-      // 观点正文在 item.comment.comment
-      const text = String(item?.comment?.comment
-        || deepPick(item, /(thesis|content|text|body|message|note)/i, 'string') || '').trim();
-      if (text) {
-        const body = document.createElement('div');
-        body.className = 'gdh-fomo__text';
-        body.textContent = text;
-        row.appendChild(body);
-        queueFomoTranslate(body, text);
-      }
-      list.appendChild(row);
-    }
-  }
-
-  /** 令牌状态一句话：没有 / 还有多久过期 / 过期多久了。 */
-  function describeFomoToken(stored) {
-    if (!stored?.token) return { cls: 'is-bad', text: '尚未取到登录态' };
-    const exp = Number(stored.exp) || 0;
-    const got = formatRelTime(stored.at || Date.now());
-    if (!exp) return { cls: 'is-ok', text: `已取到（${got}）` };
-    const left = exp - Date.now();
-    if (left <= 0) return { cls: 'is-bad', text: `已过期（${formatRelTime(exp)}过期，${got}取到）` };
-    const mins = Math.round(left / 60000);
-    return {
-      cls: 'is-ok',
-      text: `有效，约 ${mins >= 60 ? `${Math.round(mins / 60)} 小时` : `${mins} 分钟`}后过期${stored.renewed ? '（自动续期）' : ''}`,
-    };
-  }
-
-  /** 拿不到数据时给一份能照着做完的引导，而不是只报一句错。 */
-  async function buildFomoErrorBox(res) {
-    const box = document.createElement('div');
-    box.className = 'gdh-fomo__guide';
-    let stored = null;
-    try {
-      const got = await chrome.storage.local.get('fomoToken');
-      stored = got?.fomoToken || null;
-    } catch {
-      // 扩展上下文失效
-    }
-    const reason = res?.reason || 'unknown';
-    // 令牌过期先自救：让后台用 refresh 换一张新的，成了就重载，别急着叫人重新登录。
-    // 每个面板会话只自救一次，避免续不动时反复打接口。
-    if (reason === 'expired' && !fomoSelfHealTried) {
-      fomoSelfHealTried = true;
-      chrome.runtime.sendMessage({ type: 'fomo-force-refresh' })
-        .then((r) => { if (r?.ok) { fomoLoadedKey = ''; fomoErrKey = ''; loadFomoData(true); } })
-        .catch(() => {});
-    }
-    const needLogin = reason === 'no-token' || reason === 'expired';
-
-    const title = document.createElement('div');
-    title.className = 'gdh-fomo__gtitle';
-    const why = document.createElement('div');
-    why.className = 'gdh-fomo__gwhy';
-
-    if (reason === 'no-token') {
-      title.textContent = '差一步：需要你的 fomo 登录态';
-      why.textContent = 'fomo 的持仓者和观点接口必须带登录令牌。插件会自己去你已登录的 fomo 页面读，你不用复制粘贴任何东西。';
-    } else if (reason === 'expired') {
-      title.textContent = 'fomo 登录态过期了';
-      why.textContent = stored?.refresh
-        ? '尚未取得页面 SDK 的新令牌；不代表账号被退出。请先打开 FOMO 应用页确认登录，插件会自动重新同步。'
-        : '请打开 FOMO 应用页确认登录状态，插件只读取页面 SDK 续出的令牌，不需要手动复制。';
-    } else if (reason === 'rate-limited') {
-      const minutes = Math.max(1, Math.ceil(Number(res?.retryAfterMs || 0) / 60000));
-      title.textContent = 'fomo 暂时限流，插件已停止请求';
-      why.textContent = `约 ${minutes} 分钟后会自动恢复；冷却期间点重试也不会继续访问 fomo，避免把限流时间越拖越长。`;
-    } else if (reason === 'budget-limited') {
-      const minutes = Math.max(1, Math.ceil(Number(res?.retryAfterMs || 0) / 60000));
-      title.textContent = '本小时访问 fomo 的次数已到上限';
-      why.textContent = `插件给每小时的 fomo 请求设了上限，免得账号被风控；约 ${minutes} 分钟后自动恢复，期间点重试也不会访问 fomo。`;
-    } else if (reason === 'blocked') {
-      title.textContent = '被 fomo 的风控挡了';
-      why.textContent = `请求返回 ${res?.status || 403}（Cloudflare）。多半是短时间请求太密，等一会儿再点重试；一直这样就截图发我。`;
-    } else if (reason === 'network') {
-      title.textContent = '网络没通';
-      why.textContent = `${String(res?.message || '请求失败').slice(0, 60)}。检查代理/网络后点重试。`;
-    } else {
-      title.textContent = `加载失败（${reason}${res?.status ? ' / ' + res.status : ''}）`;
-      why.textContent = String(res?.message || '把这一行截图发我即可定位。').slice(0, 90);
-    }
-    box.append(title, why);
-
-    if (needLogin) {
-      const steps = document.createElement('ol');
-      steps.className = 'gdh-fomo__steps';
-      [
-        ['点下面的按钮打开 fomo', '会在新标签页打开 fomo.family'],
-        ['确认已登录', '没登录就先登录；已登录的话按一次 F5 刷新'],
-        ['点右上角头像进自己的主页', '也就是持仓那一页，令牌在这页最稳定'],
-        ['切回这个标签页', '插件会自动接上，不用手动点重试'],
-      ].forEach(([main, sub]) => {
-        const li = document.createElement('li');
-        const b = document.createElement('b');
-        b.textContent = main;
-        const s = document.createElement('span');
-        s.textContent = sub;
-        li.append(b, s);
-        steps.appendChild(li);
-      });
-      box.appendChild(steps);
-    }
-
-    const state = document.createElement('div');
-    const desc = describeFomoToken(stored);
-    state.className = `gdh-fomo__gstate ${desc.cls}`;
-    state.textContent = `登录态：${desc.text}`;
-    box.appendChild(state);
-
-    const actions = document.createElement('div');
-    actions.className = 'gdh-fomo__gacts';
-
-    if (needLogin) {
-      const link = document.createElement('a');
-      link.className = 'gdh-fomo__gopen';
-      link.href = 'https://fomo.family/';
-      link.target = '_blank';
-      link.rel = 'noreferrer';
-      link.textContent = '打开 fomo 并登录 →';
-      link.addEventListener('click', (event) => {
-        event.preventDefault();
-        window.open('https://fomo.family/r/Unipioneer', '_blank', 'noopener,noreferrer');
-      });
-      actions.appendChild(link);
-    }
-
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.className = 'gdh-fomo__retry';
-    retry.textContent = '重试';
-    retry.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      fomoLoadedKey = '';
-      fomoErrKey = '';
-      loadFomoData(true);
-    });
-    actions.appendChild(retry);
-    box.appendChild(actions);
-    return box;
-  }
-
-  // ---- 浮窗顶部的 fomo 数据统计 ----
-  // 持有人数 / thesis 条数来自两个接口的总数；持仓占比 = 已加载持仓量之和 ÷ 链上总供应量。
-  // 只能看到前 N 名持仓者，所以占比标「≥」——这是下界，不是精确值。
-  let fomoStats = { key: '', holders: null, thesisCount: null, supply: 0, updatedAt: 0 };
-  let fomoSupplyLoadingKey = '';
-  let fomoHeaderRequest = { key: '', at: 0, loading: false };
-  let fomoSelfHealTried = false;
-
-  function fomoStatBlock(label, value, sub, accent) {
-    const box = document.createElement('div');
-    box.className = 'gdh-fomo__stat';
-    const l = document.createElement('div');
-    l.className = 'gdh-fomo__stat-label';
-    l.textContent = label;
-    const v = document.createElement('div');
-    v.className = `gdh-fomo__stat-value${accent ? ' is-accent' : ''}`;
-    v.textContent = value;
-    const sEl = document.createElement('div');
-    sEl.className = 'gdh-fomo__stat-sub';
-    sEl.textContent = sub;
-    box.append(l, v, sEl);
-    return box;
-  }
-
-  /**
-   * 一个持仓者持有的代币数量（人类可读口径）。
-   * 之前只裸取 humanAmount —— fomo 换个字段名或多包一层，这里就是 undefined，
-   * 于是分子归零、占比整个算不出来（"很多币没有持仓占比"就是这么来的）。
-   * 现在三级兜底：本名 → 深度找同义字段 → 用持仓金额÷单价反推。
-   */
-  function holderTokenAmount(item) {
-    const direct = Number(item?.humanAmount);
-    if (Number.isFinite(direct) && direct > 0) return direct;
-
-    const found = deepPick(item, /^(human_?amount|token_?amount|amount|balance|quantity|qty|size)$/i, 'number');
-    if (Number.isFinite(found) && found > 0) return found;
-
-    // 金额 ÷ 单价：两者都是 fomo 自己给的，口径一致
-    const usd = Number(item?.value ?? deepPick(item, /(position|value|balance)(usd)?$/i, 'number'));
-    const price = Number(item?.priceUsd ?? item?.price
-      ?? deepPick(item, /^(price|price_?usd|token_?price)$/i, 'number'));
-    if (Number.isFinite(usd) && usd > 0 && Number.isFinite(price) && price > 0) return usd / price;
-    return 0;
-  }
-
-  function fomoHoldingSummary() {
-    const h = fomoStats.holders;
-    if (!h) return null;
-
-    const loaded = h.items.length;
-    const total = Number.isFinite(h.total) && h.total > 0 ? h.total : loaded;
-    const sumUsd = h.items.reduce((a, x) => a + (Number(x?.value) || 0), 0);
-    const sumAmt = h.items.reduce((a, x) => a + holderTokenAmount(x), 0);
-    const pct = fomoStats.supply > 0 ? (sumAmt / fomoStats.supply) * 100 : NaN;
-    return { loaded, total, sumUsd, sumAmt, pct, lowerBound: loaded < total };
-  }
-
-  function renderFomoStats() {
-    if (!fomoPanelEl) return;
-    const box = fomoPanelEl.querySelector('.gdh-fomo__stats');
-    if (!box) return;
-    const summary = fomoHoldingSummary();
-    if (!summary) return void box.replaceChildren();
-
-    const thesis = Number.isFinite(fomoStats.thesisCount)
-      ? `${fomoStats.thesisCount} 条观点` : '—';
-    const pctText = holdingShareText(summary.pct, summary.lowerBound) || '—';
-    const sub = `合计 ${fomoUsd(summary.sumUsd) || '$0'} · ${summary.loaded}/${summary.total}`;
-
-    box.replaceChildren(
-      fomoStatBlock('Fomo 持有人数', summary.total.toLocaleString('en-US'), thesis, false),
-      fomoStatBlock('Fomo 持仓占比', pctText, sub, true),
-    );
   }
 
   function tokenHeaderBlock() {
@@ -7115,480 +6392,20 @@ ${flapTooltipText(info)}
     }
   }
 
-  function renderTokenHeaderBadges() {
-    renderTokenMarkedBadge();
-    const route = currentTokenRoute();
-    // fomo 占比徽章改挂到底池徽章那一行（BaseInfoBar 下面那条 .gdh-token-detail-badges），
-    // 不再塞进标题行——标题行是横向 flex，徽章一多就把币名挤没了。
-    let detail = tokenDetailBadgeRow(false);
-    document.querySelectorAll('.gdh-token-header-badges').forEach((node) => {
-      if (node.parentElement !== detail) node.remove();
-    });
-    if (!route) return;
-
-    const statKey = `${route.chain}|${route.address}`;
-    const summary = fomoStats.key === statKey ? fomoHoldingSummary() : null;
-    const fomoShare = settings.enableFomoShareBadge !== false && summary
-      ? holdingShareText(summary.pct, summary.lowerBound) : '';
-    if (!fomoShare) return void detail?.querySelector(':scope > .gdh-token-header-badges')?.remove();
-    detail ||= tokenDetailBadgeRow();
-    if (!detail) return;
-    let host = detail.querySelector(':scope > .gdh-token-header-badges');
-    if (!host) {
-      host = document.createElement('span');
-      host.className = 'gdh-token-header-badges';
-      detail.appendChild(host);
-    }
-
-    let fomoBadge = host.querySelector(':scope > .gdh-token-header-fomo');
-    if (!fomoBadge) {
-      fomoBadge = document.createElement('span');
-      fomoBadge.className = 'gdh-token-header-stat gdh-token-header-fomo';
-      host.prepend(fomoBadge);
-    }
-    const text = `fomo ${fomoShare}`;
-    if (fomoBadge.textContent !== text) fomoBadge.textContent = text;
-    const title = [
-      `Fomo 持仓占比：${fomoShare}`,
-      `已加载 ${summary.loaded}/${summary.total} 位持仓者，合计 ${fomoUsd(summary.sumUsd) || '$0'}`,
-      summary.lowerBound ? '当前只取得前排持仓者，因此该值是下界。' : '',
-    ].filter(Boolean).join('\n');
-    if (fomoBadge.title !== title) fomoBadge.title = title;
-  }
-
-  async function loadFomoHeaderStats(route) {
-    if (!route || settings.enableFomoShareBadge === false) return;
-    const statKey = `${route.chain}|${route.address}`;
-    if (fomoStats.key !== statKey) {
-      fomoStats = { key: statKey, holders: null, thesisCount: null, supply: 0, updatedAt: 0 };
-      fomoSelfHealTried = false;
-    }
-    const now = Date.now();
-    if (fomoHeaderRequest.loading && fomoHeaderRequest.key === statKey) return;
-    if (fomoStats.holders && now - fomoStats.updatedAt < FOMO_REFRESH_MS) return;
-    if (fomoHeaderRequest.key === statKey && now - fomoHeaderRequest.at < FOMO_REFRESH_MS) return;
-    if (fomoLoading && fomoTab === 'holders') return;
-
-    fomoHeaderRequest = { key: statKey, at: now, loading: true };
-    try {
-      const res = await chrome.runtime.sendMessage({
-        type: 'fomo-token-feed',
-        payload: { tokenAddress: route.address, networkId: route.networkId, kind: 'holders' },
-      }).catch(() => null);
-      if (!res?.ok || fomoStats.key !== statKey) return;
-      fomoStats.holders = { items: res.items || [], total: Number(res.total) };
-      fomoStats.updatedAt = Date.now();
-      loadFomoSupply(route);
-      renderFomoStats();
-      renderTokenHeaderBadges();
-    } finally {
-      if (fomoHeaderRequest.key === statKey) fomoHeaderRequest.loading = false;
-    }
-  }
-
   function scanTokenHeaderBadges() {
     const route = currentTokenRoute();
     if (!route) {
-      document.querySelectorAll('.gdh-token-header-badges').forEach((node) => node.remove());
       clearNativePoolBadge();
       tokenDetailBadgeRow(false);
       return;
     }
-    renderTokenHeaderBadges();
+    renderTokenMarkedBadge();
     renderNativePoolBadge(route);
-    loadFomoHeaderStats(route);
-  }
-
-  async function loadFomoSupply(route) {
-    const statKey = `${route.chain}|${route.address}`;
-    if (fomoStats.supply > 0 || fomoSupplyLoadingKey === statKey) return;
-    fomoSupplyLoadingKey = statKey;
-    try {
-      let supply = 0;
-      const apiQuery = gmgnApiQuery();
-      if (apiQuery) {
-        try {
-          // 必须在 gmgn.ai 页面上下文请求：同一接口从扩展后台跨源访问会被
-          // Cloudflare 拦截，Robinhood / Solana 又没有可用的 RPC 总量兜底。
-          const res = await fetch(`https://gmgn.ai/api/v1/mutil_window_token_info?${apiQuery}`, {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ chain: route.chain, addresses: [route.address] }),
-          });
-          const body = await res.json().catch(() => null);
-          const item = body?.data?.[0];
-          const raw = item?.total_supply ?? item?.max_supply ?? item?.circulating_supply;
-          const value = Number(raw);
-          if (res.ok && body?.code === 0 && Number.isFinite(value) && value > 0) supply = value;
-        } catch {
-          // 交给后台 RPC 兜底
-        }
-      }
-
-      if (!supply) {
-        const fallback = await chrome.runtime.sendMessage({
-          type: 'token-supply',
-          payload: { chain: route.chain, address: route.address, rpc: settings.flapRpc || '', apiQuery },
-        }).catch(() => null);
-        if (fallback?.ok && fallback.supply > 0) supply = Number(fallback.supply);
-      }
-
-      // SPA 可能已切到另一枚代币，旧请求不能回写新面板。
-      if (supply > 0 && fomoStats.key === statKey) {
-        fomoStats.supply = supply;
-        renderFomoStats();
-        renderTokenHeaderBadges();
-      }
-    } finally {
-      if (fomoSupplyLoadingKey === statKey) fomoSupplyLoadingKey = '';
-    }
-  }
-
-  async function loadFomoData(force) {
-    const route = currentTokenRoute();
-    if (!route || !fomoPanelEl) return;
-    // 折叠态只显示持有人数 / 持仓占比：只拉持仓者，不再定时拉观点或交易列表。
-    // 看面板自己的 class 而不是设置值——别的标签页切换折叠时，本页面板不会跟着变。
-    const folded = fomoPanelEl.classList.contains('is-folded');
-    const kind = folded ? 'holders' : fomoTab;
-    const key = `${kind}|${route.chain}|${route.address}`;
-    if (!force && key === fomoLoadedKey) return;
-    // 出错时不设 fomoLoadedKey，于是每个扫描周期都会重来一遍「清空→加载中→错误框」，
-    // 看起来就是整块一直在闪。失败后压一段冷却，期间只有手动重试/换页/令牌到位才再打。
-    if (!force && key === fomoErrKey && Date.now() - fomoErrAt < FOMO_ERR_COOLDOWN) return;
-    if (fomoLoading) return;
-    fomoLoading = true;
-    const list = fomoPanelEl.querySelector('.gdh-fomo__list');
-    const keepingGuide = key === fomoErrKey && list.querySelector('.gdh-fomo__guide');
-    if (key !== fomoLoadedKey && !keepingGuide) {
-      list.replaceChildren();
-      const loading = document.createElement('div');
-      loading.className = 'gdh-fomo__empty';
-      loading.textContent = '加载中…';
-      list.appendChild(loading);
-    }
-    try {
-      const res = await chrome.runtime.sendMessage({
-        type: 'fomo-token-feed',
-        payload: { tokenAddress: route.address, networkId: route.networkId, kind },
-      });
-      if (!fomoPanelEl) return;
-      if (res?.ok) {
-        fomoLoadedKey = key;
-        fomoErrKey = '';
-        if (!folded) fomoLastItems = res.items || [];
-        const statKey = `${route.chain}|${route.address}`;
-        if (fomoStats.key !== statKey) {
-          fomoStats = { key: statKey, holders: null, thesisCount: null, supply: 0, updatedAt: 0 };
-          fomoSelfHealTried = false;
-        }
-        if (kind === 'holders') {
-          fomoStats.holders = { items: res.items || [], total: Number(res.total) };
-          fomoStats.updatedAt = Date.now();
-        }
-        if (kind === 'thesis') fomoStats.thesisCount = (res.items || []).length;
-        loadFomoSupply(route);
-        renderFomoStats();
-        renderTokenHeaderBadges();
-        // 折叠时列表收起，不渲染行；展开时按当前页签重拉
-        if (folded) list.replaceChildren();
-        else renderFomoItems(list, fomoLastItems, fomoTab);
-        fomoPanelEl.classList.remove('has-error');
-      } else {
-        fomoErrKey = key;
-        fomoErrAt = Date.now();
-        const box = await buildFomoErrorBox(res);
-        list.replaceChildren(box);
-        // 折叠态本来会把列表整个 display:none —— 引导和「打开 fomo」按钮全被藏掉，
-        // 折叠着遇到登录态过期就成了一条空白横条：既没提示也没法修。出错时标记面板，
-        // 让样式把列表放出来，不动用户存的折叠偏好。
-        fomoPanelEl.classList.add('has-error');
-      }
-    } catch {
-      // 扩展上下文失效
-    }
-    fomoLoading = false;
-  }
-
-  function positionFomoPanel(panel) {
-    const pos = settings.fomoPanelPos;
-    if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
-      panel.style.left = `${Math.max(0, Math.min(window.innerWidth - 120, pos.x))}px`;
-      panel.style.top = `${Math.max(0, Math.min(window.innerHeight - 60, pos.y))}px`;
-      panel.style.right = 'auto';
-    } else {
-      panel.style.right = '16px';
-      panel.style.top = '110px';
-      panel.style.left = 'auto';
-    }
-  }
-
-  function makeFomoDraggable(panel, handle) {
-    let sx = 0; let sy = 0; let ox = 0; let oy = 0; let dragging = false;
-    handle.addEventListener('pointerdown', (event) => {
-      if (event.target.closest('button, a')) return;
-      dragging = true;
-      const r = panel.getBoundingClientRect();
-      sx = event.clientX; sy = event.clientY; ox = r.left; oy = r.top;
-      handle.setPointerCapture(event.pointerId);
-      event.preventDefault();
-    });
-    handle.addEventListener('pointermove', (event) => {
-      if (!dragging) return;
-      const x = Math.max(0, Math.min(window.innerWidth - 120, ox + event.clientX - sx));
-      const y = Math.max(0, Math.min(window.innerHeight - 60, oy + event.clientY - sy));
-      panel.style.left = `${x}px`;
-      panel.style.top = `${y}px`;
-      panel.style.right = 'auto';
-    });
-    handle.addEventListener('pointerup', () => {
-      if (!dragging) return;
-      dragging = false;
-      const r = panel.getBoundingClientRect();
-      settings.fomoPanelPos = { x: Math.round(r.left), y: Math.round(r.top) };
-      try {
-        chrome.storage.local.set({ fomoPanelPos: settings.fomoPanelPos });
-      } catch {
-        // ignore
-      }
-    });
-  }
-
-  function setFomoOpen(open) {
-    settings.fomoPanelOpen = open;
-    try {
-      chrome.storage.local.set({ fomoPanelOpen: open });
-    } catch {
-      // ignore
-    }
-  }
-
-  function buildFomoPanel() {
-    const panel = document.createElement('section');
-    panel.className = 'gdh-fomo-panel';
-
-    const head = document.createElement('div');
-    head.className = 'gdh-fomo__bar';
-    const title = document.createElement('strong');
-    title.className = 'gdh-fomo__title';
-    title.textContent = 'fomo';
-    const tabs = document.createElement('div');
-    tabs.className = 'gdh-fomo__tabs';
-    [['holders', '持仓者'], ['thesis', '观点'], ['swaps', '交易']].forEach(([id, label]) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'gdh-fomo__tab';
-      btn.dataset.tab = id;
-      btn.textContent = label;
-      btn.classList.toggle('is-active', fomoTab === id);
-      btn.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        fomoTab = id;
-        panel.querySelectorAll('.gdh-fomo__tab').forEach((t) => {
-          t.classList.toggle('is-active', t.dataset.tab === id);
-        });
-        loadFomoData(true);
-      });
-      tabs.appendChild(btn);
-    });
-    const open = document.createElement('a');
-    open.className = 'gdh-fomo__ext';
-    open.target = '_blank';
-    open.rel = 'noreferrer';
-    open.textContent = '↗';
-    open.title = '在 fomo.family 打开';
-    // 字段没认出来时用它看原始返回，一眼能定位（不需要开 DevTools）
-    const dbg = document.createElement('button');
-    dbg.type = 'button';
-    dbg.className = 'gdh-fomo__dbg';
-    dbg.textContent = '{}';
-    dbg.title = '显示原始数据（排查字段用）';
-    dbg.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const list = panel.querySelector('.gdh-fomo__list');
-      const existing = list.querySelector('.gdh-fomo__raw');
-      if (existing) {
-        existing.remove();
-        return;
-      }
-      const pre = document.createElement('pre');
-      pre.className = 'gdh-fomo__raw';
-      const first = fomoLastItems[0];
-      pre.textContent = first
-        ? `共 ${fomoLastItems.length} 条 · 首条字段：\n${JSON.stringify(first, null, 1).slice(0, 1500)}`
-        : '当前没有数据（items 为空）';
-      list.prepend(pre);
-    });
-
-    // 首次下载语言包需要用户手势，所以做成按钮而不是自动开
-    const tr = document.createElement('button');
-    tr.type = 'button';
-    tr.className = 'gdh-fomo__tr';
-    tr.textContent = '译';
-    tr.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      // 缺语言包时这一下点击就是那个"用户手势"，此时不该顺手把翻译关掉
-      if (settings.fomoTranslate && fomoTrStuck) {
-        fomoTrStuck = false;
-        fomoTrGesture = true;
-        fomoTranslators.clear();
-        primeVisibleFomoTranslators();
-        syncFomoTrButton();
-        refreshFomoTranslations();
-        return;
-      }
-      if (settings.fomoTranslate && fomoTrNeedsGesture) {
-        fomoTrGesture = true;
-        fomoTrNeedsGesture = false;
-        primeVisibleFomoTranslators();
-        syncFomoTrButton();
-        refreshFomoTranslations();
-        return;
-      }
-      settings.fomoTranslate = !settings.fomoTranslate;
-      if (settings.fomoTranslate) {
-        fomoTrGesture = true;
-        primeVisibleFomoTranslators();
-      }
-      chrome.storage.local.set({ fomoTranslate: settings.fomoTranslate });
-      syncFomoTrButton();
-      refreshFomoTranslations();
-    });
-
-    // 折叠：只留「持有人数 / 持仓占比」两块统计，列表和标签栏收起。
-    // 与右上角的 × 不同——× 是整个面板收走，这个是留一条概览。
-    const fold = document.createElement('button');
-    fold.type = 'button';
-    fold.className = 'gdh-fomo__fold';
-    fold.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      settings.fomoPanelFolded = !settings.fomoPanelFolded;
-      chrome.storage.local.set({ fomoPanelFolded: settings.fomoPanelFolded });
-      applyFomoFold();
-      // 折叠期间只拉了持仓者；展开时按当前页签把列表补回来
-      if (!settings.fomoPanelFolded) {
-        fomoLoadedKey = '';
-        loadFomoData(true);
-      }
-    });
-
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'gdh-fomo__close';
-    close.textContent = '×';
-    close.title = '收起（点右下角 fomo 按钮再打开）';
-    close.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      setFomoOpen(false);
-      scheduleScan();
-    });
-    head.append(title, tabs, tr, dbg, open, fold, close);
-    globalThis.GDHPanelTransparency?.attach(panel, head, 'fomo', fold);
-
-    const stats = document.createElement('div');
-    stats.className = 'gdh-fomo__stats';
-
-    const list = document.createElement('div');
-    list.className = 'gdh-fomo__list';
-    panel.append(head, stats, list);
-    makeFomoDraggable(panel, head);
-    applyFomoFold(panel);
-    return panel;
-  }
-
-  /** 折叠态：面板只显示两块统计，其余收起。按钮图标与提示同步。 */
-  function applyFomoFold(target) {
-    const panel = target || fomoPanelEl;
-    if (!panel) return;
-    const folded = settings.fomoPanelFolded === true;
-    panel.classList.toggle('is-folded', folded);
-    const btn = panel.querySelector('.gdh-fomo__fold');
-    if (btn) {
-      btn.textContent = folded ? '▣' : '▤';
-      btn.title = folded ? '展开完整面板' : '折叠：只看持有人数与持仓占比';
-    }
-  }
-
-  function ensureFomoLauncher() {
-    let btn = document.querySelector('.gdh-fomo-launcher');
-    if (settings.enableFomoPanel === false || !currentTokenRoute()) {
-      btn?.remove();
-      return;
-    }
-    if (!btn) {
-      btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'gdh-fomo-launcher';
-      btn.textContent = 'fomo';
-      btn.title = '查看该代币在 fomo 的观点';
-      btn.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        notificationPanelOpen = false;
-        notificationPanelEl?.remove();
-        notificationPanelEl = null;
-        setFomoOpen(!settings.fomoPanelOpen);
-        scheduleScan();
-      });
-      document.body.appendChild(btn);
-    }
-    btn.classList.toggle('is-active', settings.fomoPanelOpen === true);
-  }
-
-  function scanFomoPanel() {
-    ensureNotificationLauncher();
-    const route = currentTokenRoute();
-    if (settings.enableFomoPanel === false || !route || settings.fomoPanelOpen !== true) {
-      if (fomoPanelEl) {
-        globalThis.GDHPanelTransparency?.detach(fomoPanelEl);
-        fomoPanelEl.remove();
-        fomoPanelEl = null;
-        fomoLoadedKey = '';
-      }
-      if (fomoTimer) {
-        window.clearInterval(fomoTimer);
-        fomoTimer = 0;
-      }
-      ensureFomoLauncher();
-      return;
-    }
-    ensureFomoLauncher();
-    if (!fomoPanelEl || !document.contains(fomoPanelEl)) {
-      fomoPanelEl = buildFomoPanel();
-      document.body.appendChild(fomoPanelEl);
-      positionFomoPanel(fomoPanelEl);
-      syncFomoTrButton();
-      fomoLoadedKey = '';
-    }
-    const slug = FOMO_CHAIN_SLUG[route.chain] || route.chain;
-    const ext = fomoPanelEl.querySelector('.gdh-fomo__ext');
-    if (ext) ext.href = `https://fomo.family/tokens/${slug}/${route.address}`;
-    loadFomoData(false);
-    if (!fomoTimer) {
-      fomoTimer = window.setInterval(() => {
-        if (document.visibilityState === 'visible') loadFomoData(true);
-      }, FOMO_REFRESH_MS);
-    }
   }
 
   // ---- 持仓暴涨提醒 ----
-  // 清单：持仓面板开着时从行上读 {chain,address,symbol} 缓存下来（面板只显示当前链，
-  // 切链再开一次就把那条链也收进来），之后面板关掉也在。
-  // 行情：实时复用 GMGN 页面/App 自己的 token_stat WebSocket；30 秒 REST 轮询仅兜底。
-  // 两条路径都按「现价 vs 当前持仓实际平均成本」算涨幅；成本缺失时宁可不报，也不猜基准。
-  const HOLDING_ROW_SELECTOR = '[data-sentry-component="SmToken"]';
-  // 判断「持仓面板确实在页面上」用的锚点：testid 是 GMGN 自己的稳定标记，
-  // 另外两个是持仓表所在文件名，部分构建里没有 testid 时兜底。
-  const HOLDING_PANEL_PRESENT = '[data-testid="position-table-floating"], [data-sentry-source-file^="PositionTable"], [data-sentry-source-file="Holding.tsx"]';
-  const HOLDING_WATCH_PER_CHAIN_MAX = 100;
-  const HOLDING_POLL_MS = 30000;
-  const HOLDING_API_TTL_MS = 30000;
+  // 只复用网页自己收到的持仓、交易和行情，不在插件里轮询余额或补拉行情。
+  // 钱包编号、原生快照和价格样本仅在当前页内存，跨页只对提醒进行去重。
   // 官方 App 的账户级通知配置：POST /api/v1/notification/user_config_list，
   // 每条链返回 push_switch_dict.holding_signal。这里只复用开关；移动端消息本身
   // 走 JPush/FCM 设备令牌，浏览器无法直接订阅，所以触发仍使用页面原生行情流。
@@ -7602,18 +6419,12 @@ ${flapTooltipText(info)}
     const minutes = Number(settings.holdingSurgeCooldown);
     return (Number.isFinite(minutes) && minutes > 0 ? minutes : 60) * 60 * 1000;
   }
-  const HOLDING_BATCH = 40;
   const holdingAlertedAt = new Map();
   // 已播报到的持仓收益档位（pct / 阈值 取整）。首轮只建基准不弹。
   const holdingAlertLevel = new Map();
-  let holdingWatchMap = new Map();
-  let holdingSaveTimer = 0;
-  const holdingPendingWrites = new Map();
-  const holdingApiSyncedAt = new Map();
-  const holdingApiInflight = new Map();
-  const holdingAlertConfirming = new Set();
-  let holdingPollTimer = 0;
-  let holdingPolling = false;
+  const holdingAlertBasis = new Map();
+  const holdingQuotes = new Map();
+  const holdingWatchMap = new Map();
   let gmgnHoldingSignalConfig = { loaded: false, byChain: new Map(), at: 0 };
   let gmgnHoldingSignalAttemptAt = 0;
   let gmgnHoldingSignalInflight = null;
@@ -7647,8 +6458,9 @@ ${flapTooltipText(info)}
   }
 
   function holdingSignalAllowed(chain) {
-    if (!gmgnHoldingSignalConfig.loaded) return true;
-    return gmgnHoldingSignalConfig.byChain.get(String(chain || '').toLowerCase()) === true;
+    // App 目前只公开部分链。没有返回该链开关，不等同于用户关闭了该链。
+    return settings.holdingSurgeFollowApp !== true || !gmgnHoldingSignalConfig.loaded
+      || gmgnHoldingSignalConfig.byChain.get(String(chain || '').toLowerCase()) !== false;
   }
 
   function saveGmgnHoldingSignalSyncState(state) {
@@ -7680,7 +6492,7 @@ ${flapTooltipText(info)}
       };
       const timeout = window.setTimeout(
         () => finish({ ok: false, reason: 'unavailable', stage: 'timeout' }),
-        11000,
+        16000,
       );
       document.addEventListener(GMGN_HOLDING_CONFIG_RESULT_EVENT, onResult);
       document.dispatchEvent(new Event(GMGN_HOLDING_CONFIG_REQUEST_EVENT));
@@ -7689,7 +6501,7 @@ ${flapTooltipText(info)}
 
   async function syncGmgnHoldingSignalConfig(force = false) {
     if (gmgnHoldingSignalInflight) return gmgnHoldingSignalInflight;
-    if (settings.enableHoldingSurge === false || !isTabVisibleForHolding()) return null;
+    if (settings.enableHoldingSurge === false || settings.holdingSurgeFollowApp !== true || !isTabVisibleForHolding()) return null;
     const now = Date.now();
     const waitMs = gmgnHoldingSignalConfig.loaded
       ? GMGN_HOLDING_SIGNAL_SYNC_MS : GMGN_HOLDING_SIGNAL_RETRY_MS;
@@ -7698,6 +6510,7 @@ ${flapTooltipText(info)}
     gmgnHoldingSignalInflight = (async () => {
       try {
         const result = await requestGmgnHoldingSignalConfig();
+        if (settings.holdingSurgeFollowApp !== true || settings.enableHoldingSurge === false) return null;
         const parsed = result?.ok ? parseGmgnHoldingSignalConfig(result.data) : null;
         if (!parsed) {
           saveGmgnHoldingSignalSyncState({
@@ -7749,65 +6562,309 @@ ${flapTooltipText(info)}
     return normalizedChain && normalizedAddress ? `${normalizedChain}:${normalizedAddress}` : '';
   }
 
-  function rebuildHoldingWatch() {
-    const previous = holdingWatchMap;
-    const next = new Map(
-      (Array.isArray(settings.holdingWatchList) ? settings.holdingWatchList : [])
-        .map((item) => {
-          const chain = String(item?.chain || '').trim().toLowerCase();
-          const address = normalizeWalletAddress(String(item?.address || ''));
-          const key = holdingKey(chain, address);
-          return key ? [key, {
-            chain,
-            address,
-            symbol: String(item?.symbol || ''),
-            cost: Number(item?.cost) > 0 ? Number(item.cost) : 0,
-            at: Number(item?.at) || 0,
-          }] : null;
-        })
-        .filter(Boolean),
-    );
-    for (const [key, item] of next) {
-      const old = previous.get(key);
-      if (!old || holdingCostMateriallyChanged(old.cost, item.cost)) {
-        holdingAlertedAt.delete(key);
-        holdingAlertLevel.delete(key);
-      }
+  // Page-local ledger. A complete response replaces ONLY its own wallet batch.
+  // An incomplete response cannot prove a missing position was sold.
+  const nativeHoldingChains = new Map();
+  const nativeHoldingStreams = new Set();
+  const holdingPriceSamples = new Map();
+  const HOLDING_FRESH_MS = 90000;
+  function configureHoldingSource(reset = false) {
+    if (settings.enableHoldingSurge === false || reset) {
+      nativeHoldingChains.clear();
+      nativeHoldingStreams.clear();
+      holdingWatchMap.clear();
+      holdingQuotes.clear();
+      holdingPriceSamples.clear();
+      holdingAlertBasis.clear();
+      holdingAlertLevel.clear();
+      holdingAlertedAt.clear();
+      gmgnHoldingSignalConfig = { loaded: false, byChain: new Map(), at: 0 };
+      gmgnHoldingSignalAttemptAt = 0;
+      if (reset) document.dispatchEvent(new CustomEvent('gdh-holding-watch', { detail: 'off' }));
     }
-    for (const key of previous.keys()) {
-      if (next.has(key)) continue;
-      holdingAlertedAt.delete(key);
-      holdingAlertLevel.delete(key);
-    }
-    holdingWatchMap = next;
+    document.dispatchEvent(new CustomEvent('gdh-holding-watch', {
+      detail: settings.enableHoldingSurge === false ? 'off' : 'on',
+    }));
   }
 
-  function scheduleHoldingSave(chain, replace = false) {
-    const normalizedChain = String(chain || '').trim().toLowerCase();
-    if (!normalizedChain) return;
-    const pending = holdingPendingWrites.get(normalizedChain);
-    holdingPendingWrites.set(normalizedChain, { replace: replace || pending?.replace === true });
-    if (holdingSaveTimer) return;
-    holdingSaveTimer = window.setTimeout(() => {
-      holdingSaveTimer = 0;
-      const writes = [...holdingPendingWrites.entries()];
-      holdingPendingWrites.clear();
-      for (const [writeChain, options] of writes) {
-        const items = [...holdingWatchMap.values()]
-          .filter((item) => item.chain === writeChain)
-          .sort((a, b) => b.at - a.at)
-          .slice(0, HOLDING_WATCH_PER_CHAIN_MAX);
-        try {
-          chrome.runtime.sendMessage({
-            type: 'holding-watch-update',
-            payload: { chain: writeChain, items, replace: options.replace === true },
-          }, () => void chrome.runtime.lastError);
-        } catch {
-          // context invalidated
-        }
+  window.addEventListener('storage', e => {
+    if (e.key === null || (e.key === 'tgInfo' && !e.newValue)) configureHoldingSource(true);
+  });
+
+  function beginHoldingBatch(event) {
+    const { request, hybrid, at } = event;
+    if (!Number.isSafeInteger(request) || !Number.isFinite(at) || !Array.isArray(event.scopes)) return;
+    for (const { chain, wallets } of event.scopes) {
+      if (!/^[a-z0-9]{2,20}$/.test(chain) || !Array.isArray(wallets) || !wallets.length ||
+          wallets.length > 250 || !wallets.every(w => Number.isSafeInteger(w) && w > 0)) continue;
+      let state = nativeHoldingChains.get(chain);
+      if (!state) {
+        state = { wallets: new Map(), keys: new Set() };
+        nativeHoldingChains.set(chain, state);
       }
-    }, 800);
+      // CrossChainHoldingStore sends chunks of ten in the same synchronous burst.
+      // A new selection (including a smaller one) must not inherit the previous set.
+      const append = hybrid && state.hybrid && state.lastBatchSize === 10 &&
+        at >= state.startedAt && at - state.startedAt < 1000 && wallets.every(w => !state.wallets.has(w));
+      state.table = false;
+      state.lastBatchSize = wallets.length;
+      if (!append) {
+        state.previous = state.wallets;
+        state.wallets = new Map();
+        state.startedAt = at;
+        state.hybrid = hybrid;
+      }
+      for (const id of wallets) {
+        const old = state.previous?.get(id);
+        state.wallets.set(id, {
+          rows: old?.rows || new Map(), request, pending: true, at: 0, failed: false, partial: false,
+        });
+      }
+    }
   }
+
+  // Compare complete selections, never just the first ten wallets of a refresh.
+  // While any batch is pending, holdingSourceStatus() suspends alerts.
+  function finishHoldingBatch(chain, state) {
+    if ([...state.wallets.values()].some(w => w.pending)) return;
+    const previous = state.previous;
+    if (previous && (previous.size !== state.wallets.size || [...state.wallets.keys()].some(id => !previous.has(id)))) {
+      for (const key of state.keys) resetHoldingKey(key);
+    }
+    rebuildHoldingWatch(chain);
+  }
+
+  function nativePosition(row, previous, request, update) {
+    if (row.balance == null || row.balance === '' || !Number.isFinite(+row.balance) || +row.balance < 0) return null;
+    const block = Number(row.block) || 0;
+    const index = Number(row.index) || 0;
+    // Keep tombstones for zero balances, including when an older HTTP result arrives last.
+    if (previous) {
+      if (block && block < previous.block) return previous;
+      if (update && !block && previous.block && previous.balance === 0) return previous;
+      if (!update && previous.updateDuring === request && (!block || block <= previous.block)) return previous;
+      if (update && block && block === previous.block && index < previous.index) return previous;
+    }
+    const { balance, average } = holdingCostFromApi(row);
+    return { balance, average, symbol: String(row.symbol || previous?.symbol || '').slice(0, 32),
+      block, index, updateDuring: update ? request : 0 };
+  }
+
+  // This fallback covers the loaded part of PositionView only. An API batch
+  // always takes precedence; table turnover must not undo a streamed sale.
+  function applyPositionView(event) {
+    if (!Array.isArray(event.chains) || !Number.isSafeInteger(event.request)) return;
+    const seen = new Set();
+    for (const { chain, rows } of event.chains) {
+      if (!/^[a-z0-9]{2,20}$/.test(chain) || !Array.isArray(rows)) continue;
+      const state = nativeHoldingChains.get(chain);
+      if (state && !state.table) continue;
+      const wallets = [...new Set(rows.map(r => r.wallet))];
+      if (!wallets.length || wallets.length > 250 || !wallets.every(w => Number.isSafeInteger(w) && w > 0)) continue;
+      seen.add(chain);
+      const request = event.request;
+      beginHoldingBatch({ request, at: event.at, scopes: [{ chain, wallets }] });
+      const current = nativeHoldingChains.get(chain);
+      current.table = true;
+      applyHoldingSnapshot(current, { chain, request, rows });
+    }
+    for (const [chain, state] of nativeHoldingChains) {
+      if (!state.table || seen.has(chain)) continue;
+      for (const key of state.keys) { resetHoldingKey(key); holdingWatchMap.delete(key); }
+      nativeHoldingChains.delete(chain);
+    }
+  }
+
+  function applyHoldingSnapshot(state, event) {
+    const batch = [...state.wallets].filter(([, w]) => w.request === event.request && w.pending);
+    if (!batch.length) return; // late response from another selection
+    const rows = new Map(batch.map(([id]) => [id, new Map()]));
+    let partial = !!event.partial;
+    if (!Array.isArray(event.rows) || event.failed) {
+      for (const [, w] of batch) { w.pending = false; w.failed = true; }
+      for (const key of state.keys) resetHoldingKey(key);
+      return finishHoldingBatch(event.chain, state);
+    }
+    for (const row of event.rows) {
+      const target = rows.get(row.wallet);
+      const address = normalizeWalletAddress(row.address);
+      if (!target || !address) { partial = true; continue; }
+      const prev = target.get(address) || state.wallets.get(row.wallet).rows.get(address);
+      // A rendered row has no per-wallet block. It cannot reverse a newer live update.
+      const position = state.table && prev?.updateDuring ? prev : nativePosition(row, prev, event.request, false);
+      if (position) target.set(address, position);
+      else partial = true;
+    }
+    for (const [id, w] of batch) {
+      const next = rows.get(id);
+      for (const [address, prev] of w.rows) {
+        if (next.has(address)) continue;
+        if (prev.updateDuring === event.request) next.set(address, prev);
+        else if (partial && prev.balance > 0) next.set(address, { ...prev, unverified: true });
+      }
+      Object.assign(w, { pending: false, partial, rows: next, at: Date.now(), disconnected: false });
+    }
+    finishHoldingBatch(event.chain, state);
+  }
+
+  function applyHoldingUpdate(state, event) {
+    const w = state.wallets.get(event.wallet);
+    if (!w || !Array.isArray(event.rows)) return;
+    const changed = new Set();
+    for (const row of event.rows) {
+      const address = normalizeWalletAddress(row.address);
+      if (!address || row.advance) continue; // projected balances are not confirmations
+      const prev = w.rows.get(address);
+      const position = nativePosition(row, prev, w.request, true);
+      if (!position || position === prev) continue;
+      w.rows.set(address, position);
+      changed.add(address);
+    }
+    if (![...state.wallets.values()].some(w => w.pending)) {
+      for (const address of changed) updateHoldingTotal(event.chain, state, address);
+    }
+  }
+
+  function resetHoldingKey(key) {
+    holdingAlertedAt.delete(key);
+    holdingAlertLevel.delete(key);
+    holdingAlertBasis.delete(key);
+    holdingQuotes.delete(key);
+    holdingPriceSamples.delete(key);
+  }
+
+  function updateHoldingTotal(chain, state, address) {
+    const key = holdingKey(chain, address);
+    const old = holdingWatchMap.get(key);
+    let balance = 0, weighted = 0, missingCost = false, unverified = false, symbol = '';
+    for (const w of state.wallets.values()) {
+      const item = w.rows.get(address);
+      if (!item?.balance) continue;
+      balance += item.balance;
+      if (item.unverified) unverified = true;
+      if (!item.average) missingCost = true;
+      else weighted += item.balance * item.average;
+      if (!symbol && item.symbol) symbol = item.symbol;
+    }
+    if (!balance) {
+      state.keys.delete(key);
+      holdingWatchMap.delete(key);
+      if (old) resetHoldingKey(key);
+      return;
+    }
+    const cost = missingCost ? 0 : weighted / balance;
+    if (!old || holdingCostMateriallyChanged(old.cost, cost) || (!!old.cost !== !!cost) ||
+        old.unverified !== unverified) resetHoldingKey(key);
+    state.keys.add(key);
+    holdingWatchMap.set(key, { chain, address, balance, symbol, cost, unverified });
+  }
+
+  function rebuildHoldingWatch(chain) {
+    const state = nativeHoldingChains.get(chain);
+    const addresses = new Set([...state.keys].map(k => holdingWatchMap.get(k).address));
+    for (const w of state.wallets.values()) for (const address of w.rows.keys()) addresses.add(address);
+    for (const address of addresses) updateHoldingTotal(chain, state, address);
+  }
+
+  function holdingSourceStatus(chain, state, now) {
+    let partial = false;
+    for (const [id, w] of state.wallets) {
+      if (w.failed || w.pending || w.disconnected ||
+          (now - w.at > HOLDING_FRESH_MS && !nativeHoldingStreams.has(chain + ':' + id))) return 'stale';
+      if (w.partial) partial = true;
+    }
+    return partial ? 'partial' : 'ok';
+  }
+
+  function confirmedHolding(chain, key) {
+    const meta = holdingWatchMap.get(key);
+    const state = nativeHoldingChains.get(chain);
+    if (!meta || !state || !state.keys.has(key) || meta.unverified || !(meta.balance > 0)) return false;
+    const status = holdingSourceStatus(chain, state, Date.now());
+    return status === 'ok' || (status === 'partial' && state.wallets.size === 1);
+  }
+
+  document.addEventListener('gdh-native-positions', (event) => {
+    if (settings.enableHoldingSurge === false || typeof event.detail !== 'string' || event.detail.length > 2097152) return;
+    try {
+      const data = JSON.parse(event.detail);
+      if (data.type === 'table') return applyPositionView(data);
+      if (data.type === 'start') return beginHoldingBatch(data);
+      if (data.type === 'quotes') {
+        for (const item of data.items) {
+          const key = holdingKey(item.chain, item.address);
+          if (data.at >= (holdingQuotes.get(key)?.at || 0) && Date.now() - data.at < HOLDING_FRESH_MS) {
+            handleHoldingPriceUpdate(item);
+          }
+        }
+        return;
+      }
+      const { chain, wallet } = data;
+      const state = nativeHoldingChains.get(chain);
+      if (data.type === 'stream') {
+        const pair = chain + ':' + wallet;
+        if (data.active) nativeHoldingStreams.add(pair);
+        else {
+          nativeHoldingStreams.delete(pair);
+          const w = state?.wallets.get(wallet);
+          if (w) {
+            w.disconnected = true;
+            for (const key of state.keys) resetHoldingKey(key);
+          }
+        }
+      } else if (state && data.type === 'snapshot') applyHoldingSnapshot(state, data);
+      else if (state && data.type === 'update') applyHoldingUpdate(state, data);
+    } catch { /* Malformed page data is not evidence of a balance change. */ }
+  });
+
+  // The popup receives aggregate counts only. Do not send wallets, CAs or balances.
+  function holdingSurgeHealth() {
+    const ids = new Set(), chains = [];
+    const now = Date.now();
+    let watched = 0, priceReady = 0, missingCost = 0, stale = false, partial = false;
+    for (const [chain, state] of nativeHoldingChains) {
+      const status = holdingSourceStatus(chain, state, now);
+      const row = { chain, wallets: state.wallets.size, watched: state.keys.size, priceReady: 0, missingCost: 0,
+        muted: !holdingSignalAllowed(chain), stale: status === 'stale', partial: status === 'partial' };
+      for (const id of state.wallets.keys()) ids.add(id);
+      for (const key of state.keys) {
+        const meta = holdingWatchMap.get(key), quote = holdingQuotes.get(key);
+        if (!meta.cost && settings.holdingSurgePriceFallback !== true) row.missingCost++;
+        if (!row.muted && !row.stale && !meta.unverified && !(row.partial && row.wallets > 1) &&
+            quote && now - quote.at <= HOLDING_FRESH_MS && Number.isFinite(quote.pct5m) &&
+            holdingSurgeBasis(meta, quote) && holdingAlertLevel.has(key)) row.priceReady++;
+      }
+      stale ||= row.stale;
+      partial ||= row.partial;
+      watched += row.watched;
+      priceReady += row.priceReady;
+      missingCost += row.missingCost;
+      chains.push(row);
+    }
+    const fromTable = [...nativeHoldingChains.values()].some(s => s.table);
+    const result = { ok: true, wallets: ids.size, watched, priceReady, partial: partial || stale || fromTable, chains };
+    const report = (status, hint) => ({ ...result, status, hint });
+    if (settings.enableHoldingSurge === false) return report('off', '持仓暴涨提醒已关闭');
+    if (!ids.size) return report('missing-panel', '请打开 GMGN 持仓面板，选择要监控的钱包和链');
+    if (stale) return report('partial', '部分持仓数据未更新，请保持持仓面板打开并检查连接');
+    if (partial) return report('partial', '原生列表未返回完整持仓，未确认的仓位暂停提醒');
+    if (!watched) return report('empty', '已加载的钱包暂无正余额持仓');
+    if (chains.every(c => c.muted || !c.watched)) return report('muted', '这些链的提醒已在 GMGN App 关闭');
+    if (fromTable) return report('partial', '仅统计原生面板已加载的持仓 · ' + priceReady + ' 个已就绪，未收到有效行情的不提醒');
+    if (missingCost) return report('partial', missingCost + ' 个持仓缺少成本，可开启 5 分钟涨幅兜底');
+    if (chains.some(c => c.muted && c.watched)) return report('partial', '部分链已在 GMGN App 静音');
+    if (priceReady < watched) return report('waiting', '等待原生行情 · 建议在持仓面板按持仓价值排序');
+    return report('ready', '已加载的持仓均可提醒');
+  }
+
+  chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+    if (message?.type === 'holding-surge-health') reply(holdingSurgeHealth());
+    if (message?.type === 'holding-native-show' && !document.hidden && settings.enableHoldingSurge !== false
+        && message.item?.tag === '持仓暴涨' && /^\/[a-z0-9]+\/token\/[A-Za-z0-9]+$/.test(message.item.href)) {
+      showRemindCard({ ...message.item, tagText: message.item.tag, inHistory: true });
+      reply({ shown: true });
+    }
+  });
 
   function holdingCostFromApi(hit) {
     const positive = (value) => {
@@ -7821,8 +6878,8 @@ ${flapTooltipText(info)}
     const balance = positive(hit?.balance);
     const amount = positive(hit?.accu_amount);
     const cost = positive(hit?.accu_cost);
-    if (!balance || !amount || !cost) return { balance, average: 0 };
-    return { balance, average: (cost + nonNegative(hit?.accu_fee)) / amount };
+    const average = amount && cost ? (cost + nonNegative(hit?.accu_fee)) / amount : positive(hit?.avg_cost);
+    return { balance, average: balance ? positive(average) : 0 };
   }
 
   function holdingCostChange(price, cost) {
@@ -7835,7 +6892,7 @@ ${flapTooltipText(info)}
     const now = Number(price);
     const base = Number(update?.price5m ?? update?.p5m ?? update?.price_5m);
     if (now > 0 && base > 0) return ((now - base) / base) * 100;
-    const fallback = Number(update?.pct5m ?? update?.pcp5m ?? update?.price_change_percent5m);
+    const fallback = Number(update?.pct5m ?? update?.pcp5m ?? update?.price_change_percent5m ?? update?.price_change_percent_5m ?? NaN);
     return Number.isFinite(fallback) ? fallback : NaN;
   }
 
@@ -7845,136 +6902,6 @@ ${flapTooltipText(info)}
     if (!(after > 0)) return false;
     if (!(before > 0)) return true;
     return Math.abs(after - before) / before >= 0.001;
-  }
-
-  function putHolding(item) {
-    const key = holdingKey(item?.chain, item?.address);
-    if (!key) return false;
-    const prev = holdingWatchMap.get(key);
-    const next = {
-      chain: String(item.chain).toLowerCase(),
-      address: normalizeWalletAddress(String(item.address)),
-      symbol: String(item.symbol || '').slice(0, 24),
-      cost: Number(item.cost) > 0 ? Number(item.cost) : (Number(prev?.cost) || 0),
-      at: Number(item.at) || Date.now(),
-    };
-    // 新买、加仓或减仓后平均成本会变化。旧档位属于上一仓，必须清掉；
-    // 下一包行情只按新成本建立静默基准，不能刚成交就继承旧档位误报。
-    if (!prev || holdingCostMateriallyChanged(prev.cost, next.cost)) {
-      holdingAlertedAt.delete(key);
-      holdingAlertLevel.delete(key);
-    }
-    holdingWatchMap.set(key, next);
-    return !prev || prev.symbol !== next.symbol || prev.cost !== next.cost;
-  }
-
-  function latestHoldingApiUrl(chain) {
-    try {
-      const entries = performance.getEntriesByType('resource');
-      for (let i = entries.length - 1; i >= 0; i -= 1) {
-        const raw = String(entries[i]?.name || '');
-        if (!raw.includes('/td/api/v1/wallets/holdings?')) continue;
-        const url = new URL(raw);
-        if (url.origin !== location.origin || url.pathname !== '/td/api/v1/wallets/holdings') continue;
-        if (String(url.searchParams.get('chain') || '').toLowerCase() !== chain) continue;
-        if (!url.searchParams.getAll('wallet_addresses').length) continue;
-        return url;
-      }
-    } catch {
-      // resource timing 不可用
-    }
-    return null;
-  }
-
-  async function syncHoldingWatchFromApi(targetChain = '', force = false, expectedKey = '') {
-    if (!isTabVisibleForHolding()) return;
-    const chain = String(targetChain || currentChain() || '').trim().toLowerCase();
-    if (!chain) return { ok: false, reason: 'missing-chain', present: false };
-    if (holdingApiInflight.has(chain)) {
-      const inflight = await holdingApiInflight.get(chain);
-      return { ...inflight, present: expectedKey ? inflight?.seen?.has(expectedKey) === true : null };
-    }
-    if (!force && Date.now() - (holdingApiSyncedAt.get(chain) || 0) < HOLDING_API_TTL_MS) {
-      return { ok: true, reason: 'fresh', present: expectedKey ? holdingWatchMap.has(expectedKey) : null };
-    }
-    const url = latestHoldingApiUrl(chain);
-    const token = gmgnAccessToken();
-    if (!url || !token) return { ok: false, reason: !url ? 'missing-url' : 'missing-token', present: false };
-    holdingApiSyncedAt.set(chain, Date.now());
-    const task = (async () => {
-      try {
-        const response = await fetch(url.toString(), {
-          credentials: 'include',
-          headers: { Authorization: `Bearer ${token}`, 'Cache-Control': 'no-cache' },
-        });
-        const body = await response.json().catch(() => null);
-        const rows = body?.data?.holdings;
-        if (!response.ok || body?.code !== 0 || !Array.isArray(rows)) {
-          return { ok: false, reason: 'bad-response', seen: new Set(), authoritative: false };
-        }
-        const grouped = new Map();
-        for (const row of rows) {
-          const address = normalizeWalletAddress(String(row?.token_address || row?.token_basic_stats?.address || ''));
-          if (!address) continue;
-          const { balance, average } = holdingCostFromApi(row);
-          if (!(balance > 0)) continue;
-          const key = holdingKey(chain, address);
-          const hit = grouped.get(key) || { chain, address, symbol: '', weightedCost: 0, balance: 0 };
-          hit.symbol = hit.symbol || String(row?.token_basic_stats?.symbol || row?.symbol || '').slice(0, 24);
-          hit.balance += balance;
-          if (average > 0) hit.weightedCost += average * balance;
-          grouped.set(key, hit);
-        }
-        const seen = new Set();
-        for (const hit of grouped.values()) {
-          const cost = hit.balance > 0 && hit.weightedCost > 0 ? hit.weightedCost / hit.balance : 0;
-          putHolding({ chain, address: hit.address, symbol: hit.symbol, cost, at: Date.now() });
-          seen.add(holdingKey(chain, hit.address));
-        }
-        // GMGN 当前把 limit 硬顶在 100。少于 100 才能证明响应完整、允许删除已清仓；
-        // 刚好 100 时只合并，绝不把服务端截断误判成卖出。
-        const authoritative = rows.length < 100;
-        if (authoritative) {
-          for (const [key, item] of [...holdingWatchMap]) {
-            if (item.chain !== chain || seen.has(key)) continue;
-            holdingWatchMap.delete(key);
-            holdingAlertedAt.delete(key);
-            holdingAlertLevel.delete(key);
-          }
-        }
-        scheduleHoldingSave(chain, authoritative);
-        return { ok: true, seen, authoritative };
-      } catch {
-        return { ok: false, reason: 'fetch-failed', seen: new Set(), authoritative: false };
-      }
-    })().finally(() => holdingApiInflight.delete(chain));
-    holdingApiInflight.set(chain, task);
-    const result = await task;
-    return { ...result, present: expectedKey ? result.seen?.has(expectedKey) === true : null };
-  }
-
-  /** 从持仓面板行收集当前链的持仓，合并进缓存清单。 */
-  function collectHoldingRows() {
-    if (!isTabVisibleForHolding()) return;
-    let changed = false;
-    // page-bridge 会给持仓行打 data-gdh-hold-*，这里直接按属性找，
-    // 不再依赖构建期的 sentry 标记（那个在部分用户页面上根本不存在）。
-    const rows = [...document.querySelectorAll('[data-gdh-hold-addr]')];
-    const changedChains = new Set();
-    rows.forEach((row) => {
-      const chain = String(row.getAttribute('data-gdh-hold-chain') || '').toLowerCase();
-      const address = normalizeWalletAddress(row.getAttribute('data-gdh-hold-addr') || '');
-      if (!chain || !address) return;
-      const symbol = row.getAttribute('data-gdh-hold-symbol') || '';
-      // 这一仓的每币平均成本（page-bridge 从持仓行的 React props 里读的）。
-      // 读不到就保留上一轮的值，别被面板某一帧的空数据擦掉。
-      const cost = Number(row.getAttribute('data-gdh-hold-cost')) || 0;
-      if (putHolding({ chain, address, symbol, cost, at: Date.now() })) changed = true;
-      changedChains.add(chain);
-    });
-    // GMGN 是虚拟列表：DOM 只含当前可见的几行，绝不能拿“没渲染”推导“已卖出”。
-    // 完整删除只由上面的 holdings API 成功且未触顶时执行；DOM 路径永远只增量合并。
-    if (changed) changedChains.forEach((chain) => scheduleHoldingSave(chain, false));
   }
 
   function formatPriceShort(value) {
@@ -7999,164 +6926,108 @@ ${flapTooltipText(info)}
     return { nextLevel: level, alert: true };
   }
 
-  async function confirmHoldingStillOwned(chain, key) {
-    if (!key || holdingAlertConfirming.has(key)) return false;
-    holdingAlertConfirming.add(key);
-    try {
-      const result = await syncHoldingWatchFromApi(chain, true, key);
-      return result?.ok === true && result.present === true && holdingWatchMap.has(key);
-    } finally {
-      holdingAlertConfirming.delete(key);
-    }
+  function holdingSurgeBasis(meta, quote) {
+    if (meta?.cost > 0) return 'cost';
+    return settings.holdingSurgePriceFallback === true && quote.price5m > 0 ? '5m' : '';
   }
 
-  async function handleHoldingPriceUpdate(update, fallbackSymbol = '') {
-    if (settings.enableHoldingSurge === false || !isTabVisibleForHolding()) return;
-    const chain = String(update?.chain || '').trim().toLowerCase();
-    if (!holdingSignalAllowed(chain)) return;
-    const address = normalizeWalletAddress(String(update?.address || ''));
-    const key = holdingKey(chain, address);
-    const meta = holdingWatchMap.get(key);
-    const price = Number(update?.price ?? update?.p);
-    const pct = holdingCostChange(price, meta?.cost);
-    const pct5m = holdingFiveMinuteChange(update, price);
-    if (!meta || !(price > 0) || !Number.isFinite(pct) || !Number.isFinite(pct5m)) return;
-    const threshold = Math.max(5, Number(settings.holdingSurgeThreshold) || 20);
-    const last = holdingAlertedAt.get(key) || 0;
-    const decision = holdingSurgeDecision(
-      holdingAlertLevel.has(key) ? holdingAlertLevel.get(key) : null,
-      pct,
-      threshold,
-      Date.now() - last >= holdingCooldownMs(),
-      pct5m > 0,
-    );
-    if (!decision.alert) {
-      holdingAlertLevel.set(key, decision.nextLevel);
-      return;
+  // When GMGN sends price-only increments, build a rolling reference from actual
+  // native ticks. Never synthesize a five-minute change from the first quote.
+  function nativeFiveMinutePrice(key, now, price, provided) {
+    let samples = holdingPriceSamples.get(key);
+    if (!samples) holdingPriceSamples.set(key, samples = []);
+    if (!samples.length || now - samples[samples.length - 1].at >= 5000) samples.push({ at: now, price });
+    while (samples.length && samples[0].at < now - 330000) samples.shift();
+    if (provided > 0 && Number.isFinite(provided)) return provided;
+    for (let i = samples.length - 1; i >= 0; i--) {
+      if (samples[i].at <= now - 300000) return samples[i].price;
     }
-    // 行情只能证明价格变化，不能证明仓位还在。真正弹窗前必须强制刷新 GMGN
-    // 持仓接口，并确认这一 CA 的合并余额仍大于 0；接口失败时宁可漏报也不误报。
-    if (!(await confirmHoldingStillOwned(chain, key))) return;
-    const confirmedMeta = holdingWatchMap.get(key);
-    const confirmedPct = holdingCostChange(price, confirmedMeta?.cost);
-    const confirmedDecision = holdingSurgeDecision(
-      holdingAlertLevel.has(key) ? holdingAlertLevel.get(key) : null,
-      confirmedPct,
-      threshold,
-      Date.now() - (holdingAlertedAt.get(key) || 0) >= holdingCooldownMs(),
-      pct5m > 0,
-    );
-    holdingAlertLevel.set(key, confirmedDecision.nextLevel);
-    if (!confirmedDecision.alert || !confirmedMeta) return;
-    holdingAlertedAt.set(key, Date.now());
-    showRemindCard({
-      href: `/${chain}/token/${address}`,
-      dir: 'up',
-      bell: '🚀',
-      tagText: '持仓暴涨',
-      symbol: confirmedMeta.symbol || fallbackSymbol || '持仓代币',
-      label: '成本 / 5分钟',
-      value: `成本 ${confirmedPct >= 0 ? '+' : ''}${confirmedPct.toFixed(1)}% · 5m +${pct5m.toFixed(1)}%  ${formatPriceShort(price)}`,
-      raw: '',
-    });
+    return NaN;
+  }
+
+  function handleHoldingPriceUpdate(update) {
+    if (settings.enableHoldingSurge === false) return;
+    if (settings.holdingSurgeFollowApp === true && !gmgnHoldingSignalConfig.loaded && gmgnHoldingSignalInflight) return;
+    const chain = String(update?.chain || '').trim().toLowerCase();
+    const address = normalizeWalletAddress(update?.address);
+    const key = holdingKey(chain, address);
+    if (!holdingSignalAllowed(chain) || !confirmedHolding(chain, key)) return;
+    const meta = holdingWatchMap.get(key);
+    const price = Number(update.price);
+    if (!Number.isFinite(price) || price <= 0) return;
+    const now = Date.now();
+    const old = holdingQuotes.get(key);
+    if (old && now - old.at > HOLDING_FRESH_MS) {
+      holdingAlertLevel.delete(key);
+      holdingPriceSamples.delete(key);
+    }
+    const price5m = nativeFiveMinutePrice(key, now, price, Number(update.price5m));
+    const pct5m = holdingFiveMinuteChange({ ...update, price5m }, price);
+    const quote = { price, price5m, pct5m, at: now };
+    holdingQuotes.set(key, quote);
+    const basis = holdingSurgeBasis(meta, quote);
+    if (!basis || !Number.isFinite(pct5m)) return;
+    const pct = basis === 'cost' ? holdingCostChange(price, meta.cost) : pct5m;
+    if (!Number.isFinite(pct)) return;
+    const threshold = Math.max(5, Number(settings.holdingSurgeThreshold) || 20);
+    const levelKey = basis + ':' + threshold;
+    if (holdingAlertBasis.get(key) !== levelKey) {
+      holdingAlertLevel.delete(key);
+      holdingAlertBasis.set(key, levelKey);
+    }
+    const decision = holdingSurgeDecision(holdingAlertLevel.get(key), pct, threshold,
+      now - (holdingAlertedAt.get(key) || 0) >= holdingCooldownMs(), pct5m > 0);
+    holdingAlertLevel.set(key, decision.nextLevel);
+    if (!decision.alert) return;
+    holdingAlertedAt.set(key, now);
+    const item = {
+      href: '/' + chain + '/token/' + address, dir: 'up', bell: '🚀', tag: '持仓暴涨',
+      symbol: meta.symbol || address.slice(0, 6) + '…' + address.slice(-4),
+      label: chain.toUpperCase() + (basis === 'cost' ? ' · 成本 / 5分钟' : ' · 5 分钟涨幅（无成本数据）'),
+      value: (basis === 'cost' ? '成本 +' + pct.toFixed(1) + '% · ' : '')
+        + '5m +' + pct5m.toFixed(1) + '%  ' + formatPriceShort(price),
+    };
+    // The worker serializes duplicate alerts across GMGN tabs. Even a background
+    // tab can keep history when it receives real updates, without opening a tab.
+    try {
+      chrome.runtime.sendMessage({ type: 'holding-native-alert', item, hidden: document.hidden }, result => {
+        if (chrome.runtime.lastError || !result?.accepted || result.forwarded || document.hidden || settings.enableHoldingSurge === false ||
+            !holdingSignalAllowed(chain) || !confirmedHolding(chain, key) || holdingAlertedAt.get(key) !== now) return;
+        showRemindCard({ ...item, tagText: item.tag, inHistory: true });
+      });
+    } catch { /* extension unloaded */ }
   }
 
   document.addEventListener('gdh-token-stat', () => {
     const raw = document.documentElement?.getAttribute('data-gdh-token-stat') || '';
-    if (!raw) return;
+    if (!raw || settings.enableHoldingSurge === false) return;
     try {
       const items = JSON.parse(raw);
-      if (Array.isArray(items)) items.forEach((item) => handleHoldingPriceUpdate(item));
-    } catch {
-      // 主世界桥接只会写 JSON；单条异常不影响 REST 兜底
-    }
+      if (Array.isArray(items)) items.forEach(handleHoldingPriceUpdate);
+    } catch { /* ignore invalid packets */ }
   });
-
-  async function pollHoldingSurge() {
-    if (holdingPolling) return;
-    if (settings.enableHoldingSurge === false) return;
-    if (!isTabVisibleForHolding()) return;
-    const entries = [...holdingWatchMap.values()]
-      .filter((item) => holdingSignalAllowed(item.chain));
-    if (!entries.length) return;
-
-    holdingPolling = true;
-    const byChain = new Map();
-    entries.forEach((item) => {
-      if (!byChain.has(item.chain)) byChain.set(item.chain, []);
-      byChain.get(item.chain).push(item);
-    });
-
-    for (const [chain, items] of byChain) {
-      for (let i = 0; i < items.length; i += HOLDING_BATCH) {
-        const slice = items.slice(i, i + HOLDING_BATCH);
-        try {
-          // 参数与登录态对齐页面自身请求：GMGN 的接口受 Cloudflare 盯防，
-          // 空 device_id/app_ver 的裸请求随时可能被 403（👤 徽章就栽过这个）。
-          const res = await fetch(`https://gmgn.ai/api/v1/mutil_window_token_info?${gmgnApiQuery() || DEV_ATH_QS}`, {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ chain, addresses: slice.map((s) => s.address) }),
-          });
-          const body = await res.json().catch(() => null);
-          if (!res.ok || body?.code !== 0 || !Array.isArray(body.data)) continue;
-          body.data.forEach((token) => {
-            const p = token?.price;
-            if (!p) return;
-            const now = Number(p.price);
-            if (!(now > 0)) return;
-            const address = normalizeWalletAddress(String(token.address || p.address || ''));
-            handleHoldingPriceUpdate({
-              chain,
-              address,
-              price: now,
-              price5m: Number(p.price_5m),
-              pct5m: Number(p.price_change_percent5m),
-            }, token.symbol);
-          });
-        } catch {
-          // 网络失败静默跳过，下轮再试
-        }
-      }
-    }
-    holdingPolling = false;
-  }
 
   function isTabVisibleForHolding() {
     return document.visibilityState === 'visible';
   }
 
-  function startHoldingPoll() {
-    if (holdingPollTimer) return;
-    holdingPollTimer = window.setInterval(async () => {
-      syncGmgnHoldingSignalConfig().catch(() => {});
-      // 面板关闭后也继续对账当前链，及时把已清仓代币从持仓缓存移除。
-      await syncHoldingWatchFromApi().catch(() => {});
-      pollHoldingSurge().catch(() => {});
-    }, HOLDING_POLL_MS);
-  }
-
   function scanHoldingSurge() {
-    if (settings.enableHoldingSurge === false) {
-      if (holdingPollTimer) {
-        window.clearInterval(holdingPollTimer);
-        holdingPollTimer = 0;
-      }
-      return;
+    // No polling: only the optional App mute-setting sync is allowed on demand.
+    if (settings.enableHoldingSurge !== false && settings.holdingSurgeFollowApp === true &&
+        !gmgnHoldingSignalAttemptAt && isTabVisibleForHolding()) {
+      syncGmgnHoldingSignalConfig().catch(() => {});
     }
-    if (!isTabVisibleForHolding()) return;
-    syncGmgnHoldingSignalConfig().catch(() => {});
-    collectHoldingRows();
-    syncHoldingWatchFromApi().catch(() => {});
-    startHoldingPoll();
   }
 
   function scanRemindToasts() {
     if (settings.enableRemindAlert === false) {
       document.querySelectorAll('[data-gdh-remind-taken="1"]').forEach(restoreRemindToast);
-      remindContainer?.remove();
-      remindContainer = null;
+      // 价位提醒与持仓暴涨共用容器，关闭前者不能把后者一起清掉。
+      remindContainer?.querySelectorAll('.gdh-remind-card:not([data-gdh-holding-surge]):not([data-gdh-graduated])').forEach((card) => card.remove());
+      if (!remindContainer?.children.length) {
+        remindContainer?.remove();
+        remindContainer = null;
+      }
       return;
     }
     document.querySelectorAll(REMIND_TOAST_SELECTOR).forEach((node) => {
@@ -8717,8 +7588,6 @@ ${flapTooltipText(info)}
     const badgeColors = settings.badgeColors && typeof settings.badgeColors === 'object'
       ? settings.badgeColors : {};
     for (const [key, cssVar] of [
-      ['fomo', '--gdh-fomo-accent'],
-      ['rank', '--gdh-rank-accent'],
       ['marked', '--gdh-marked-accent'],
     ]) {
       const color = String(badgeColors[key] || '');
@@ -10307,6 +9176,50 @@ ${flapTooltipText(info)}
     buildPoolsPanel(anchor, route, state.data);
   }
 
+  // BEGIN GMGN TRACKED SYMBOLS
+  let trackRows = [], trackRowsAt = 0, trackTimer, lastProjection = '', lastProjectionAt = 0;
+  function sendTrackProjection() {
+    if (!chrome.runtime?.id || settings.enabled === false || location.hostname !== 'gmgn.ai') return;
+    const tokens = new Map();
+    function add(chain, address, symbol, name) {
+      if (typeof chain !== 'string' || typeof address !== 'string' || (!symbol && !name)) return;
+      const key = chain + ':' + address;
+      const previous = tokens.get(key);
+      tokens.set(key, {chain, address, symbol:symbol || previous?.symbol, name:name || previous?.name});
+    }
+    for (const card of trackerCards()) {
+      const d = card.dataset;
+      if (!d.gdhTrackTs || !d.gdhTrackAddr || !d.gdhTrackChain || !d.gdhTrackMaker ||
+          card.closest('[data-gdh-native-feed-key],.gdh-fomofeed')) continue;
+      const meta = similarTokenCachedMeta(d.gdhTrackChain, d.gdhTrackAddr);
+      add(d.gdhTrackChain, d.gdhTrackAddr, d.gdhTrackSymbol, d.gdhTrackName || meta?.name);
+    }
+    // Expire stale snapshots when a SPA navigation unmounts the tracker.
+    if (Date.now() - trackRowsAt > 90000) trackRows = [];
+    for (const t of trackRows) add(t.chain,t.address,t.symbol,t.name);
+    const rows = [...tokens.values()].slice(0,300);
+    if (!rows.length) return;
+    const signature = JSON.stringify(rows);
+    if (signature === lastProjection && Date.now()-lastProjectionAt < 300000) return;
+    lastProjection = signature;
+    lastProjectionAt = Date.now();
+    chrome.runtime.sendMessage({type:'985-track-publish',tokens:rows}).catch(()=>{lastProjection='';});
+  }
+  if (location.hostname === 'gmgn.ai' && window.top === window) {
+    document.addEventListener('gdh-tracked-public-tokens', event => {
+      if (typeof event.detail !== 'string' || event.detail.length > 100000) return;
+      try {
+        const rows = JSON.parse(event.detail);
+        if (!Array.isArray(rows) || !rows.every(r=>r && typeof r === 'object')) return;
+        trackRows = rows.slice(0,300);
+        trackRowsAt = Date.now();
+        if (!trackTimer) trackTimer = setTimeout(()=>{ trackTimer = null; sendTrackProjection(); },420);
+      } catch { /* Malformed page projection. */ }
+    });
+    document.dispatchEvent(new Event('gdh-track-request'));
+  }
+  // END GMGN TRACKED SYMBOLS
+
   let lastFullScanAt = 0;
   let scanCostEma = 0;
 
@@ -10339,6 +9252,7 @@ ${flapTooltipText(info)}
       timed('special', scanSpecialWallets);
       timed('token-relation', scanTrackerTokenRelations);
       timed('side-color', scanTrackerSideColors);
+      timed('985-track-tokens', sendTrackProjection);
       timed('similar-token-panel', scanSimilarTokenPanel);
       // 这两个各自是独立功能、各自有独立开关，必须挂在主循环上。
       // 以前它们写在 scanSpecialWallets 函数体末尾——而那个函数开头有
@@ -10353,9 +9267,7 @@ ${flapTooltipText(info)}
       timed('lightning', scanFrontrunLightning);
       timed('remind', scanRemindToasts);
       timed('surge', scanHoldingSurge);
-      timed('fomoPanel', scanFomoPanel);
-      timed('fomoTrending', scanFomoTrendingTab);
-      timed('fomoTrendingFooter', scanFomoTrendingFooter);
+      timed('notifications', ensureNotificationLauncher);
       timed('fomoFeed', scanFomoFeed);
       timed('pools', scanAllPools);
     } finally {
@@ -10545,13 +9457,13 @@ ${flapTooltipText(info)}
 
   // 插件自己的节点每秒都在小改(fomo 卡时间文本、徽章 title 等)——这些变动
   // 不能再触发全量扫描,否则等于自己驱动自己每秒跑一遍全部扫描器。
-  const GDH_SELF_SELECTOR = '[data-gdh-xxw-view], [data-gdh-xx-part], [data-gdh-xxyy-switch], .gdh-panel-transparency-menu, .gdh-fomofeed-details, .gdh-buy-native-shell, .gdh-buy-monitor-root, .gdh-buy-monitor-tab, .gdh-sp-manage-modal, .gdh-priority-push, [data-gdh-fomo-key], [data-gdh-fomo-trending], .gdh-fomo-trending-panel, .gdh-similar-token-panel, .gdh-monitor-aggregate, .gdh-flap-row, .gdh-flap, .gdh-robinhood-row, .gdh-robinhood-chip, .gdh-robinhood-rwa-link, .gdh-robinhood-rwa-popover, .gdh-marked, .gdh-token-header-badges, .gdh-token-detail-badges, .gdh-token-marked-badges, .gdh-remind-card, .gdh-notification-launcher, .gdh-notification-panel, .gdh-fomo, .gdh-tooltip, .gdh-tokenblock';
+  const GDH_SELF_SELECTOR = '[data-gdh-xxw-view], [data-gdh-xx-part], [data-gdh-xxyy-switch], .gdh-panel-transparency-menu, .gdh-fomofeed-details, .gdh-buy-native-shell, .gdh-buy-monitor-root, .gdh-buy-monitor-tab, .gdh-sp-manage-modal, .gdh-priority-push, [data-gdh-fomo-key], .gdh-similar-token-panel, .gdh-monitor-aggregate, .gdh-flap-row, .gdh-flap, .gdh-robinhood-row, .gdh-robinhood-chip, .gdh-robinhood-rwa-link, .gdh-robinhood-rwa-popover, .gdh-marked, .gdh-token-header-badges, .gdh-token-detail-badges, .gdh-token-marked-badges, .gdh-remind-card, .gdh-notification-launcher, .gdh-notification-panel, .gdh-tooltip, .gdh-tokenblock';
   const observer = new MutationObserver((records) => {
     scheduleNativeTrackerFeedMutations(records);
     for (const record of records) {
       const target = record.target instanceof Element ? record.target : record.target?.parentElement;
       if (record.attributeName === 'data-gdh-native-feed-key') continue;
-      if (target && (target.closest(GDH_SELF_SELECTOR) || target.closest('.gdh-fomo-footer'))) continue;
+      if (target && target.closest(GDH_SELF_SELECTOR)) continue;
       const changed = [...record.addedNodes, ...record.removedNodes];
       if (similarTokenPanelEl?.isConnected) {
         const xPreviewSelector = '[data-sentry-component="TweetContent"], [data-sentry-component="XAccountLink"]';
@@ -10601,11 +9513,12 @@ ${flapTooltipText(info)}
 
   chrome.storage.local.get(DEFAULTS, (stored) => {
     settings = { ...DEFAULTS, ...stored };
+    configureGraduations();
+    configureHoldingSource();
     rebuildWatchedMap();
     rebuildBlockedCallerIndex();
     rebuildBlockedTokenIndex();
     rebuildSpecialWalletSet();
-    rebuildHoldingWatch();
     syncMonitorAggregateSetting();
     scheduleScan();
   });
@@ -10623,16 +9536,6 @@ ${flapTooltipText(info)}
     notificationHistory = normalizedNotificationHistory(stored[NOTIFICATION_HISTORY_KEY]);
     notificationHistoryReadAt = Number(stored[NOTIFICATION_HISTORY_READ_AT_KEY]) || 0;
     scheduleScan();
-  });
-
-  // 0.43~0.44.1 的持仓兜底识别过宽,把战壕/搜索里别人的币也攒进了暴涨监控清单
-  // （报"自己没有的持仓"）。识别已收紧，存量脏清单一次性清空——开一次持仓面板
-  // 就会按新规则重新攒起来。
-  chrome.storage.local.get({ holdingWatchPurgedV1: false }, (stored) => {
-    if (stored.holdingWatchPurgedV1) return;
-    settings.holdingWatchList = [];
-    holdingWatchMap = new Map();
-    chrome.storage.local.set({ holdingWatchList: [], holdingWatchPurgedV1: true });
   });
 
   // 名单默认扩到 6 人（阿峰拆四个号）。保存过设置的老用户 storage 里是旧 3 人
@@ -10661,18 +9564,10 @@ ${flapTooltipText(info)}
     changes = Object.fromEntries(Object.entries(changes).filter(([key]) => !key.startsWith('gdhPriorityPushV1:')
       && key !== 'retiredBoardsClearedV1' && key !== 'fomoSessionRecoveryV1'));
     if (!Object.keys(changes).length) return;
-    let fomoTokenArrived = false;
     let monitorAggregateChanged = false;
-    let fomoTrendingBlocksChanged = false;
     for (const [key, change] of Object.entries(changes)) {
       if (key === MANI_SEEN_STORE_KEY) {
         mergeManiSeenKeys(change.newValue);
-        continue;
-      }
-      // 令牌不是设置项，别塞进 settings；它一到位就把浮窗接上，省得用户回来手动点重试
-      if (key === 'fomoToken') {
-        fomoTokenArrived = !!change.newValue?.token;
-        fomoTrendingFetchedAt = 0;
         continue;
       }
       // 985monitor 的 fomo 配置不是设置项；到了就立刻按新名单重摆
@@ -10699,10 +9594,10 @@ ${flapTooltipText(info)}
         loadMonitorPumpCfg(change.newValue);
         continue;
       }
+      if (key === 'graduationSeenV1') continue;
       if (key === 'markedListMigratedV2') continue; // 迁移标记不是设置项
-      if (key === 'holdingWatchPurgedV1') continue; // 清洗标记不是设置项
+      if (key === 'holdingWatchList' || key === 'holdingWatchPurgedV1') continue; // 不使用旧版缓存作为实时余额
       if (key === 'similarTokenPanelDefaultOnV1') continue; // 迁移标记不是设置项
-      if (key === 'fomoDefaultsPausedV1') continue; // 迁移标记不是设置项
       if (key === 'gmgnHoldingSignalSyncState') continue; // 只读诊断状态，不是设置项
       if (key === NOTIFICATION_HISTORY_KEY) {
         notificationHistory = normalizedNotificationHistory(change.newValue);
@@ -10719,31 +9614,22 @@ ${flapTooltipText(info)}
         teardownFomoFeed();
         continue;
       }
+      if (!(key in DEFAULTS)) continue;
       settings[key] = change.newValue;
-      // 7 天盈亏开关：用已加载的持仓者重绘，不额外请求
-      if (key === 'enableFomoHolderPnl' && fomoPanelEl && fomoLoadedKey.startsWith('holders|')
-        && !fomoPanelEl.classList.contains('is-folded')) {
-        const list = fomoPanelEl.querySelector('.gdh-fomo__list');
-        if (list) renderFomoHolders(list, fomoLastItems);
-      }
-      if (key === 'enableFomoTrendingFooter') scanFomoTrendingFooter();
       if (key === 'enableMonitorAggregate' || key === 'enableChartTrackedHoldings') monitorAggregateChanged = true;
-      if (key === 'fomoTrendingBlockedTokens') fomoTrendingBlocksChanged = true;
     }
-    if (fomoTokenArrived && fomoPanelEl) {
-      fomoLoadedKey = '';
-      fomoErrKey = '';
-      loadFomoData(true);
-    }
-    if (fomoTokenArrived && (fomoTrendingActive || isFomoTrendingFooterActive())) pollFomoTrending(true);
     rebuildWatchedMap();
     rebuildBlockedCallerIndex();
     rebuildBlockedTokenIndex();
-    if (fomoTrendingBlocksChanged && fomoTrendingActive) renderFomoTrendingPanel();
-    if (fomoTrendingBlocksChanged) renderFomoTrendingFooter();
     rebuildSpecialWalletSet();
     if (changes.specialFomoAccounts) document.querySelectorAll('.gdh-fomofeed[data-gdh-star-host]').forEach(syncFeedStar);
-    rebuildHoldingWatch();
+    if (changes.holdingSurgeFollowApp || changes.holdingSurgePriceFallback || changes.holdingSurgeThreshold || changes.enableHoldingSurge) {
+      holdingAlertLevel.clear();
+      holdingAlertBasis.clear();
+      if (changes.holdingSurgeFollowApp || changes.enableHoldingSurge) gmgnHoldingSignalAttemptAt = 0;
+    }
+    if (changes.enableHoldingSurge) configureHoldingSource();
+    if (Object.values(GRADUATION_KEYS).some(key => changes[key])) configureGraduations();
     if (monitorAggregateChanged) syncMonitorAggregateSetting();
     const aggregateResetSources = ['fomo', 'pump'].filter(source => {
       const name = source === 'fomo' ? 'Fomo' : 'Pump';

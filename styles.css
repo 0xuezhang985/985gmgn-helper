@@ -1,16 +1,10 @@
 :root {
   --gdh-highlight: #f5b83d;
-  --gdh-fomo-accent: #6d4ed4;
-  --gdh-rank-accent: #7c3aed;
   --gdh-marked-accent: #0f766e;
-  --gdh-fomo-ink: color-mix(in srgb, var(--gdh-fomo-accent) 58%, white);
-  --gdh-rank-ink: color-mix(in srgb, var(--gdh-rank-accent) 58%, white);
   --gdh-marked-ink: color-mix(in srgb, var(--gdh-marked-accent) 58%, white);
 }
 
 html[data-theme="light"] {
-  --gdh-fomo-ink: color-mix(in srgb, var(--gdh-fomo-accent) 40%, #111827);
-  --gdh-rank-ink: color-mix(in srgb, var(--gdh-rank-accent) 40%, #111827);
   --gdh-marked-ink: color-mix(in srgb, var(--gdh-marked-accent) 40%, #111827);
 }
 
@@ -313,52 +307,6 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
   background: transparent !important;
 }
 
-/* Native footer left lane: appended after its existing controls and prices.
-   The outer native scroller handles narrow widths; status stays untouched. */
-.gdh-fomo-footer-lane > :not(.gdh-fomo-footer) { flex-shrink: 0 !important; }
-.gdh-fomo-footer {
-  display: flex;
-  flex: 1 0 180px;
-  min-width: 180px;
-  align-items: center;
-  gap: 8px;
-  margin-left: 8px;
-  overflow: hidden;
-  white-space: nowrap;
-  font: 11px/1.4 system-ui, sans-serif;
-  color: inherit;
-}
-.gdh-fomo-footer__label { flex: none; color: #d99e27; font-size: 11px; }
-.gdh-fomo-footer__list {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  scrollbar-color: #555 transparent;
-}
-.gdh-fomo-footer__token {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 7px;
-  border-left: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  color: inherit;
-  text-decoration: none;
-}
-.gdh-fomo-footer__token:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
-.gdh-fomo-footer__token:focus-visible { outline: 1px solid #d99e27; outline-offset: -1px; }
-.gdh-fomo-footer__token b { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
-.gdh-fomo-footer__token img { width: 16px; height: 16px; border-radius: 50%; object-fit: cover; }
-.gdh-fomo-footer__change[data-tone="up"] { color: #36ae72; }
-.gdh-fomo-footer__change[data-tone="down"] { color: #e64f59; }
-.gdh-fomo-footer__state { flex: none; padding: 0 4px; border: 0; background: none; color: inherit; font: inherit; }
-button.gdh-fomo-footer__state { cursor: pointer; text-decoration: underline; }
-
 /* 价格/市值提醒醒目卡片（画面正中，涨绿跌红） */
 .gdh-remind-container {
   position: fixed;
@@ -641,7 +589,7 @@ button.gdh-fomo-footer__state { cursor: pointer; text-decoration: underline; }
   outline-offset: 1px;
 }
 
-/* fomo 浮窗（GMGN 代币页） */
+/* GMGN 插件提醒入口和历史 */
 .gdh-notification-launcher {
   position: fixed;
   right: 18px;
@@ -681,6 +629,22 @@ button.gdh-fomo-footer__state { cursor: pointer; text-decoration: underline; }
   font: 700 10px/14px system-ui, -apple-system, "Segoe UI", sans-serif;
   box-sizing: border-box;
 }
+
+.gdh-native-alert-tab {
+  color: #f5b83d; background: #f5b83d12; font: 600 12px/22px system-ui, sans-serif;
+  border: 1px solid #f5b83d44; padding: 0 8px; border-radius: 6px; cursor: pointer;
+}
+.gdh-native-alert-tab:hover { background: #f5b83d26; }
+.gdh-native-history-open { position: relative; }
+.gdh-native-history-open > :not(.gdh-native-history) { visibility: hidden; pointer-events: none; }
+.gdh-notification-panel.gdh-native-history {
+  position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+  box-sizing: border-box; box-shadow: none; background: inherit; border: 0;
+}
+.gdh-native-history .gdh-notification__close { width: auto; padding-inline: 6px; font-size: 12px; }
+.gdh-remind-card[data-gdh-graduated] { --gdh-rm: #60d9bb; }
+.gdh-remind-card[data-gdh-graduated] .gdh-remind-card__num { font-size: 24px; }
+.gdh-remind-card__symbol { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .gdh-notification-panel {
   position: fixed;
@@ -802,334 +766,6 @@ button.gdh-fomo-footer__state { cursor: pointer; text-decoration: underline; }
   text-align: center;
 }
 
-.gdh-fomo-launcher {
-  position: fixed;
-  right: 16px;
-  bottom: 84px;
-  z-index: 2147482900;
-  padding: 6px 12px;
-  border: 1px solid rgba(139, 147, 161, 0.4);
-  border-radius: 999px;
-  background: #16181d;
-  color: #8b93a1;
-  font: 700 12px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
-  cursor: pointer;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
-}
-
-.gdh-fomo-launcher:hover { color: #fff; border-color: rgba(245, 184, 61, 0.7); }
-.gdh-fomo-launcher.is-active { color: #f5b83d; border-color: rgba(245, 184, 61, 0.8); background: rgba(245, 184, 61, 0.12); }
-
-.gdh-fomo-panel {
-  position: fixed;
-  z-index: 2147482950;
-  width: 400px;
-  max-width: calc(100vw - 24px);
-  max-height: 62vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: #14171c;
-  border: 1px solid rgba(139, 147, 161, 0.34);
-  border-radius: 10px;
-  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.68);
-  color: #d6d9df;
-  font: 400 12px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-}
-
-.gdh-fomo__bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-bottom: 1px solid rgba(139, 147, 161, 0.18);
-  cursor: move;
-  user-select: none;
-}
-
-.gdh-fomo__title { color: #f5b83d; font-size: 13px; }
-
-.gdh-fomo__tabs { display: flex; gap: 4px; }
-
-.gdh-fomo__tab {
-  padding: 2px 9px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: transparent;
-  color: #8b93a1;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.gdh-fomo__tab:hover { color: #d6d9df; }
-.gdh-fomo__tab.is-active { color: #fff; background: rgba(139, 147, 161, 0.18); border-color: rgba(139, 147, 161, 0.3); }
-
-.gdh-fomo__dbg {
-  margin-left: auto;
-  padding: 0 6px;
-  border: 1px solid rgba(139, 147, 161, 0.3);
-  border-radius: 5px;
-  background: transparent;
-  color: #8b93a1;
-  font: 700 11px/18px ui-monospace, Menlo, Consolas, monospace;
-  cursor: pointer;
-}
-
-.gdh-fomo__dbg:hover { color: #f5b83d; border-color: rgba(245, 184, 61, 0.6); }
-
-.gdh-fomo__raw {
-  margin: 0;
-  padding: 8px 10px;
-  background: #0e1014;
-  border-bottom: 1px solid rgba(245, 184, 61, 0.35);
-  color: #b48ae0;
-  font: 400 11px/1.5 ui-monospace, Menlo, Consolas, monospace;
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 260px;
-  overflow: auto;
-}
-
-.gdh-fomo__ext {
-  margin-left: 6px;
-  color: #8b93a1;
-  text-decoration: none;
-  font-size: 14px;
-}
-
-.gdh-fomo__ext:hover { color: #f5b83d; }
-
-.gdh-fomo__close {
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: #8b93a1;
-  font-size: 15px;
-  line-height: 20px;
-  cursor: pointer;
-}
-
-.gdh-fomo__close:hover { background: rgba(139, 147, 161, 0.2); color: #fff; }
-
-.gdh-fomo__list {
-  flex: 1 1 auto;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.gdh-fomo__empty {
-  padding: 26px 12px;
-  text-align: center;
-  color: #8b93a1;
-}
-
-.gdh-fomo__link { color: #f5b83d; text-decoration: none; }
-.gdh-fomo__link:hover { text-decoration: underline; }
-
-/* 取不到数据时的分步引导 */
-.gdh-fomo__guide {
-  padding: 16px 14px;
-  color: #8b93a1;
-  font-size: 12px;
-}
-
-.gdh-fomo__gtitle {
-  color: #fff;
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.gdh-fomo__gwhy {
-  margin-top: 6px;
-  line-height: 1.65;
-}
-
-.gdh-fomo__steps {
-  margin: 12px 0 0;
-  padding: 0;
-  list-style: none;
-  counter-reset: gdhstep;
-}
-
-.gdh-fomo__steps li {
-  position: relative;
-  margin-bottom: 9px;
-  padding-left: 26px;
-  line-height: 1.5;
-  counter-increment: gdhstep;
-}
-
-.gdh-fomo__steps li::before {
-  content: counter(gdhstep);
-  position: absolute;
-  top: 1px;
-  left: 0;
-  width: 17px;
-  height: 17px;
-  border-radius: 50%;
-  background: rgba(245, 184, 61, 0.18);
-  color: #f5b83d;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 17px;
-  text-align: center;
-}
-
-.gdh-fomo__steps b {
-  display: block;
-  color: #e6e8ee;
-  font-weight: 600;
-}
-
-.gdh-fomo__steps span {
-  color: #737c8b;
-  font-size: 11px;
-}
-
-.gdh-fomo__gstate {
-  margin-top: 12px;
-  padding: 5px 9px;
-  border-radius: 6px;
-  background: rgba(139, 147, 161, 0.1);
-  font-size: 11px;
-}
-
-.gdh-fomo__gstate.is-ok { color: #4ade80; }
-.gdh-fomo__gstate.is-bad { color: #f0a05a; }
-
-.gdh-fomo__gacts {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 12px;
-}
-
-.gdh-fomo__gopen {
-  flex: 1 1 auto;
-  padding: 6px 12px;
-  border-radius: 7px;
-  background: #f5b83d;
-  color: #1a1200;
-  font-size: 12px;
-  font-weight: 700;
-  text-align: center;
-  text-decoration: none;
-}
-
-.gdh-fomo__gopen:hover { opacity: 0.88; }
-
-.gdh-fomo__retry {
-  padding: 3px 12px;
-  border: 1px solid rgba(139, 147, 161, 0.45);
-  border-radius: 6px;
-  background: transparent;
-  color: #d6d9df;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.gdh-fomo__retry:hover { border-color: rgba(245, 184, 61, 0.7); color: #fff; }
-
-.gdh-fomo__item {
-  padding: 9px 11px;
-  border-bottom: 1px solid rgba(139, 147, 161, 0.12);
-}
-
-.gdh-fomo__head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.gdh-fomo__avatar {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  object-fit: cover;
-  background: #23262d;
-  flex: 0 0 auto;
-}
-
-.gdh-fomo__name {
-  color: #fff;
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 130px;
-}
-
-.gdh-fomo__pnl { font-weight: 700; font-size: 12px; }
-.gdh-fomo__pnl.is-up { color: #43c07a; }
-.gdh-fomo__pnl.is-down { color: #ef5350; }
-.gdh-fomo__size { color: #b48ae0; font-size: 11px; }
-
-.gdh-fomo__time {
-  margin-left: auto;
-  color: #8b93a1;
-  font-size: 11px;
-  flex: 0 0 auto;
-}
-
-/* Holders 表 */
-.gdh-fomo__hrow {
-  padding: 8px 11px;
-  border-bottom: 1px solid rgba(139, 147, 161, 0.12);
-}
-
-.gdh-fomo__hwho {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.gdh-fomo__hhold {
-  color: #8b93a1;
-  font-size: 11px;
-}
-
-/* FOMO 静态人物标签 */
-.gdh-fomo__profile-tag {
-  flex: 0 0 auto;
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 15px;
-  white-space: nowrap;
-  color: var(--gdh-rank-ink);
-  background: color-mix(in srgb, var(--gdh-rank-accent) 14%, transparent);
-  cursor: default;
-}
-
-
-/* 翻译开关与已翻译的正文 */
-.gdh-fomo__tr {
-  border: 0;
-  background: none;
-  color: #6b7280;
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  padding: 0 4px;
-}
-
-.gdh-fomo__tr.is-on {
-  color: #60a5fa;
-}
-
-.gdh-fomo__tr.is-off {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.gdh-fomo__tr.is-wait {
-  color: #fbbf24;
-}
-
 /* 译文：接在原文下面，缩进并压暗，一眼能分清哪句是原文 */
 .gdh-fomo__zh {
   margin-top: 3px;
@@ -1141,92 +777,6 @@ button.gdh-fomo-footer__state { cursor: pointer; text-decoration: underline; }
   font-size: 12px;
   line-height: 1.45;
   word-break: break-word;
-}
-
-/* 持仓者的 7 天盈亏标记：档位越高越亮 */
-.gdh-fomo__tag {
-  flex: 0 0 auto;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 16px;
-  white-space: nowrap;
-  cursor: default;
-}
-
-.gdh-fomo__tag.is-loading,
-.gdh-fomo__tag.is-none {
-  color: #6b7280;
-  background: rgba(107, 114, 128, 0.12);
-}
-
-.gdh-fomo__tag.is-t4 {
-  color: var(--gdh-rank-ink);
-  background: color-mix(in srgb, var(--gdh-rank-accent) 16%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gdh-rank-accent) 34%, transparent);
-}
-
-.gdh-fomo__tag.is-t3 {
-  color: #4ade80;
-  background: rgba(74, 222, 128, 0.14);
-}
-
-.gdh-fomo__tag.is-t2 {
-  color: #9aa3b2;
-  background: rgba(154, 163, 178, 0.12);
-}
-
-.gdh-fomo__tag.is-t1 {
-  color: #f87171;
-  background: rgba(248, 113, 113, 0.14);
-}
-
-.gdh-fomo__tag.is-t0 {
-  color: #fca5a5;
-  background: rgba(239, 68, 68, 0.22);
-  box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.4);
-}
-
-.gdh-fomo__hnums {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin-top: 3px;
-  padding-left: 26px;
-}
-
-.gdh-fomo__hpos { color: #fff; font-weight: 700; font-size: 12px; }
-.gdh-fomo__hpnl { font-size: 12px; color: #8b93a1; }
-.gdh-fomo__hpnl.is-up { color: #43c07a; font-weight: 700; }
-.gdh-fomo__hpnl.is-down { color: #ef5350; font-weight: 700; }
-
-.gdh-fomo__hentry {
-  margin-left: auto;
-  color: #8b93a1;
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.gdh-fomo__htext {
-  margin-top: 4px;
-  padding-left: 26px;
-  color: #d6d9df;
-  word-break: break-word;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.gdh-fomo__text {
-  margin-top: 4px;
-  color: #d6d9df;
-  word-break: break-word;
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 /* 添加钱包弹窗内联的特别关注设置 */
@@ -2009,216 +1559,6 @@ button.gdh-fomo-footer__state { cursor: pointer; text-decoration: underline; }
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.5);
 }
 
-/* GMGN 热门面板内的 fomo 当前热门标签。独立滚动，不碰原生虚拟列表尺寸。 */
-.gdh-fomo-trending-native-hidden {
-  display: none !important;
-}
-
-.gdh-fomo-trending-panel {
-  display: none;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: hidden;
-  color: var(--color-text-100, #f2f4f7);
-  background: var(--color-bg-100, #101114);
-  contain: layout paint;
-}
-
-.gdh-fomo-trending-panel.is-active {
-  display: flex;
-  flex-direction: column;
-}
-
-.gdh-fomo-trending__meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex: 0 0 auto;
-  min-height: 30px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--color-line-100, rgba(128, 135, 150, 0.18));
-  color: var(--color-text-300, #8a93a6);
-  font-size: 11px;
-  line-height: 1;
-}
-
-.gdh-fomo-trending__meta-actions {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.gdh-fomo-trending__meta-actions button {
-  padding: 2px 5px;
-  border: 1px solid var(--color-line-200, rgba(128, 135, 150, 0.25));
-  border-radius: 5px;
-  color: var(--color-text-300, #8a93a6);
-  background: transparent;
-  font: inherit;
-  line-height: 1.2;
-  cursor: pointer;
-}
-
-.gdh-fomo-trending__meta-actions button:hover {
-  color: var(--color-text-100, #f2f4f7);
-  background: var(--color-hover-100, rgba(128, 135, 150, 0.09));
-}
-
-.gdh-fomo-trending__list {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-
-.gdh-fomo-trending__row {
-  appearance: none;
-  display: grid;
-  grid-template-columns: 18px 32px minmax(0, 1fr) auto 22px;
-  align-items: center;
-  width: 100%;
-  min-height: 52px;
-  margin: 0;
-  padding: 6px 12px 6px 6px;
-  border: 0;
-  border-bottom: 1px solid var(--color-line-100, rgba(128, 135, 150, 0.13));
-  color: inherit;
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.gdh-fomo-trending__row:hover {
-  background: var(--color-hover-100, rgba(128, 135, 150, 0.09));
-}
-
-.gdh-fomo-trending__row:focus-visible {
-  outline: 1px solid var(--color-primary, #8b6cff);
-  outline-offset: -1px;
-}
-
-.gdh-fomo-trending__block {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  margin-left: 4px;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  color: var(--color-text-300, #8a93a6);
-  background: transparent;
-  font-size: 11px;
-  line-height: 1;
-  opacity: 0.52;
-  cursor: pointer;
-}
-
-.gdh-fomo-trending__row:hover .gdh-fomo-trending__block,
-.gdh-fomo-trending__block:focus-visible,
-.gdh-fomo-trending__block:hover {
-  color: var(--color-red, #ff5b62);
-  background: rgba(255, 91, 98, 0.1);
-  opacity: 1;
-  outline: none;
-}
-
-.gdh-fomo-trending__rank {
-  color: var(--color-text-400, #697184);
-  font-size: 10px;
-  text-align: center;
-}
-
-.gdh-fomo-trending__icon {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  overflow: hidden;
-  border: 1px solid var(--color-line-200, rgba(128, 135, 150, 0.25));
-  border-radius: 50%;
-  color: var(--color-text-200, #c9cfda);
-  background: var(--color-bg-200, #191b20);
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.gdh-fomo-trending__icon img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.gdh-fomo-trending__identity,
-.gdh-fomo-trending__stats {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.gdh-fomo-trending__identity strong,
-.gdh-fomo-trending__stats strong {
-  overflow: hidden;
-  color: var(--color-text-100, #f2f4f7);
-  font-size: 12px;
-  line-height: 14px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.gdh-fomo-trending__identity > span,
-.gdh-fomo-trending__stats > span {
-  color: var(--color-text-300, #8a93a6);
-  font-size: 11px;
-  line-height: 13px;
-}
-
-.gdh-fomo-trending__stats {
-  align-items: flex-end;
-  padding-left: 8px;
-  text-align: right;
-}
-
-.gdh-fomo-trending__stats > span[data-tone="up"] {
-  color: var(--color-green, #25d987);
-}
-
-.gdh-fomo-trending__stats > span[data-tone="down"] {
-  color: var(--color-red, #ff5b62);
-}
-
-.gdh-fomo-trending__state {
-  display: flex;
-  flex: 1 1 auto;
-  min-height: 150px;
-  padding: 28px 20px;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: 8px;
-  color: var(--color-text-300, #8a93a6);
-  font-size: 12px;
-  line-height: 18px;
-  text-align: center;
-}
-
-.gdh-fomo-trending__state strong {
-  color: var(--color-text-100, #f2f4f7);
-  font-size: 13px;
-}
-
-.gdh-fomo-trending__state button {
-  margin-top: 6px;
-  padding: 6px 10px;
-  border: 1px solid var(--color-line-300, rgba(128, 135, 150, 0.35));
-  border-radius: 6px;
-  color: var(--color-text-100, #f2f4f7);
-  background: var(--color-bg-200, #191b20);
-  cursor: pointer;
-}
-
 .gdh-token-relation {
   display: inline-flex;
   flex: 0 0 auto;
@@ -2517,88 +1857,6 @@ html[data-theme="light"] .gdh-similar-token__current { color: #087a49; }
   color: #f5b83d;
 }
 
-/* fomo 持仓者的「链上第几名」徽章 */
-.gdh-fomo-rank {
-  flex: 0 0 auto;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--gdh-rank-accent) 14%, transparent);
-  color: var(--gdh-rank-ink);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 15px;
-  white-space: nowrap;
-  cursor: default;
-}
-
-.gdh-fomo-rank.is-top {
-  background: color-mix(in srgb, var(--gdh-rank-accent) 22%, transparent);
-  color: var(--gdh-rank-ink);
-}
-
-.gdh-fomo-rank.is-out {
-  background: rgba(139, 147, 161, 0.14);
-  color: #8b93a1;
-}
-
-/* fomo 持仓者并入 GMGN 持有者列表时插入的行（0.26.x 起不再插入，样式保留兼容） */
-.gdh-fomo-holder {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 0;
-  border-left: 2px solid rgba(180, 138, 224, 0.75);
-  padding-left: 6px;
-  background: rgba(180, 138, 224, 0.07);
-  font-size: 12px;
-}
-
-.gdh-fomo-holder__who {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.gdh-fomo-holder__avatar {
-  flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  object-fit: cover;
-  background: #23262d;
-}
-
-.gdh-fomo-holder__name {
-  min-width: 0;
-  overflow: hidden;
-  color: #e6e8ee;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.gdh-fomo-holder__tag {
-  flex: 0 0 auto;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: rgba(180, 138, 224, 0.2);
-  color: #b48ae0;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 15px;
-}
-
-.gdh-fomo-holder__nums {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.gdh-fomo-holder__pct { color: #e6e8ee; }
-.gdh-fomo-holder__usd { color: #8b93a1; font-size: 11px; }
-
 /* 标注人物持仓徽章：这个币被几个被标注的人持有 */
 .gdh-marked {
   display: inline-flex;
@@ -2656,18 +1914,6 @@ html[data-theme="light"] .gdh-similar-token__current { color: #087a49; }
   white-space: nowrap;
   cursor: default;
   font-variant-numeric: tabular-nums;
-}
-
-.gdh-token-header-fomo {
-  border-color: color-mix(in srgb, var(--gdh-fomo-accent) 42%, transparent);
-  background: color-mix(in srgb, var(--gdh-fomo-accent) 14%, transparent);
-  color: var(--gdh-fomo-ink);
-}
-
-html[data-theme="light"] .gdh-token-header-fomo {
-  border-color: color-mix(in srgb, var(--gdh-fomo-accent) 36%, transparent);
-  background: color-mix(in srgb, var(--gdh-fomo-accent) 10%, transparent);
-  color: var(--gdh-fomo-ink);
 }
 
 /* Flap 代币税收徽章：带边框的小 chip，按税收去向着色 */
@@ -2930,53 +2176,6 @@ html[data-theme="light"] .gdh-robinhood-rwa-popover__grid dt { color: #778395; }
 html[data-theme="light"] .gdh-robinhood-rwa-popover__close:hover,
 html[data-theme="light"] .gdh-robinhood-rwa-popover__close:focus-visible { background: rgba(40, 95, 145, 0.09); }
 
-/* fomo 浮窗顶部的数据统计条 */
-.gdh-fomo__stats {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 1px;
-  background: rgba(139, 147, 161, 0.16);
-  border-bottom: 1px solid rgba(139, 147, 161, 0.16);
-}
-
-.gdh-fomo__stats:empty {
-  display: none;
-}
-
-.gdh-fomo__stat {
-  padding: 8px 10px;
-  background: #14171c;
-}
-
-.gdh-fomo__stat-label {
-  color: #7fb6e8;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.gdh-fomo__stat-value {
-  margin-top: 2px;
-  color: #fff;
-  font-size: 17px;
-  font-weight: 700;
-  line-height: 1.2;
-  font-variant-numeric: tabular-nums;
-}
-
-.gdh-fomo__stat-value.is-accent {
-  color: #7fb6e8;
-}
-
-.gdh-fomo__stat-sub {
-  margin-top: 2px;
-  color: #6b7280;
-  font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* 徽章可点：指向 flap 官方税收详情页 */
 .gdh-flap:hover {
   filter: brightness(1.25);
@@ -3234,26 +2433,6 @@ html[data-theme="light"] .gdh-fomofeed-details { background: #fff; color: #242b3
   min-height: 24px !important;
   overflow: visible !important;
 }
-
-/* fomo 面板折叠：只保留两块统计（持有人数 / 持仓占比） */
-.gdh-fomo__fold {
-  border: none;
-  background: transparent;
-  color: #8a93a6;
-  font-size: 14px;
-  line-height: 1;
-  padding: 2px 6px;
-  cursor: pointer;
-  border-radius: 4px;
-}
-.gdh-fomo__fold:hover { color: #f5b83d; background: rgba(245, 184, 61, 0.12); }
-.gdh-fomo-panel.is-folded { height: auto !important; min-height: 0 !important; resize: none; }
-.gdh-fomo-panel.is-folded .gdh-fomo__list,
-.gdh-fomo-panel.is-folded .gdh-fomo__tabs { display: none !important; }
-.gdh-fomo-panel.is-folded .gdh-fomo__stats { margin-bottom: 0; }
-/* 折叠时出错（最常见是登录态过期）：列表必须放出来，否则引导和修复按钮全被藏住，
-   只剩一条点不动的空白横条。用户存的折叠偏好不动，错误一消失就自动收回去。 */
-.gdh-fomo-panel.is-folded.has-error .gdh-fomo__list { display: block !important; }
 
 /* 添加钱包：跨链提示（粘了别的链的地址时出现） */
 .gdh-addw-cross { display: none; }

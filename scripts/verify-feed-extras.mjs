@@ -265,7 +265,7 @@ try {
     .replace(/<script[^>]*src="(?:popup|buy-strategies).js"[^>]*><\/script>/g, ''));
   await popup.addScriptTag({ content: `
     window.saved = null;
-    window.stored = { enableGeniusBadge: false, enableTrackerSideColor: false,
+    window.stored = { enableGeniusBadge: false, enableTrackerSideColor: false, enableFomoShareBadge: true,
       feedSound: { on: true, kind: 'radar', volume: 100 } };
     window.chrome = { runtime: { getManifest: () => ({ version: '0.0.0' }), sendMessage: (m, cb) => cb?.({}) },
       storage: { local: {
@@ -280,7 +280,9 @@ try {
     flapTax: document.querySelector('#enable-flap-tax-badge').checked,
     rhPool: document.querySelector('#enable-rh-pool-badge').checked,
     rhDividend: document.querySelector('#enable-rh-dividend-badge').checked,
-    fomoShare: document.querySelector('#enable-fomo-share-badge').checked,
+    hasFomoShare: !!document.querySelector('#enable-fomo-share-badge'),
+    fomoFeed: document.querySelector('#enable-fomo-feed').checked,
+    pumpFeed: document.querySelector('#enable-pump-feed').checked,
     nativePool: document.querySelector('#enable-native-pool-badge').checked,
     sideColor: document.querySelector('#enable-tracker-side-color').checked,
     soundOn: document.querySelector('#feed-sound-on').checked,
@@ -288,7 +290,8 @@ try {
     soundVolume: document.querySelector('#feed-sound-volume').value,
   }));
   assert.deepEqual(loaded, {
-    genius: false, flapTax: true, rhPool: true, rhDividend: true, fomoShare: true, nativePool: true,
+    genius: false, flapTax: true, rhPool: true, rhDividend: true, nativePool: true,
+    hasFomoShare: false, fomoFeed: false, pumpFeed: true,
     sideColor: false, soundOn: true, soundKind: 'radar', soundVolume: '100',
   }, 'stored values reach every new control');
   checks++;
@@ -296,21 +299,26 @@ try {
   const saved = await popup.evaluate(async () => {
     document.querySelector('#enable-genius-badge').checked = true;
     document.querySelector('#enable-rh-dividend-badge').checked = false;
+    document.querySelector('#enable-fomo-feed').checked = true;
+    document.querySelector('#enable-pump-feed').checked = false;
     document.querySelector('#enable-tracker-side-color').checked = true;
     document.querySelector('#feed-sound-on').checked = false;
     document.querySelector('#feed-sound-kind').value = 'chime';
     document.querySelector('#feed-sound-volume').value = '30';
-    for (const id of ['enable-genius-badge', 'enable-rh-dividend-badge', 'enable-tracker-side-color', 'feed-sound-on', 'feed-sound-kind', 'feed-sound-volume']) {
+    for (const id of ['enable-genius-badge', 'enable-rh-dividend-badge', 'enable-fomo-feed', 'enable-pump-feed',
+      'enable-tracker-side-color', 'feed-sound-on', 'feed-sound-kind', 'feed-sound-volume']) {
       document.getElementById(id).dispatchEvent(new Event('change', { bubbles: true }));
     }
     document.querySelector('#save').click();
     await new Promise(resolve => setTimeout(resolve, 50));
     const s = window.saved || {};
     return { genius: s.enableGeniusBadge, rhDividend: s.enableRhDividendBadge,
+      wroteFomoShare: Object.hasOwn(s, 'enableFomoShareBadge'), fomoFeed: s.enableFomoFeed, pumpFeed: s.enablePumpFeed,
       sideColor: s.enableTrackerSideColor, sound: s.feedSound };
   });
   assert.deepEqual(saved, {
     genius: true, rhDividend: false, sideColor: true,
+    wroteFomoShare: false, fomoFeed: true, pumpFeed: false,
     sound: { on: false, kind: 'chime', volume: 30 },
   }, 'every new control is written back on save');
   checks++;

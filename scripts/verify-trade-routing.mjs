@@ -40,6 +40,41 @@ for (const url of [first+'?next=bad', first+'#x', first+'/buy', gm+'sol/token/'+
 }
 console.log('PASS split, window and platform priority, recent tab, isolation, chain and address validation');
 
+// The GMGN projection must not leak wallet data or cross browsing modes.
+{
+  let now = 1;
+  const db = {}, notified = [];
+  const index = vm.runInNewContext(section(bg,'const QUICK_985_ORIGINS =','function quickProfileHandle(') +
+    section(bg,'// BEGIN 985 TRACKED TOKEN INDEX','// END 985 TRACKED TOKEN INDEX') + ';updateTrackedTokens', {
+    URL, Date:{now:()=>now}, GdhMonitorFeedFilters:filters, chrome:{runtime:{id:'test'},
+      storage:{session:{get:async()=>db, set:async obj=>Object.assign(db,obj)}},
+      tabs:{query:async()=>[{id:1,incognito:true},{id:2,incognito:false}],
+        sendMessage:async id=>notified.push(id)}
+    }
+  });
+  const from = (url,incognito=false)=>({id:'test',url,frameId:0,tab:{id:3,url,incognito}});
+  const readIndex = incognito => index({type:'985-track-read'},from(monitor,incognito));
+  const publish = (tokens,source=from(gm))=>index({type:'985-track-publish',tokens},source);
+  const row = n=>({chain:'eth', address:'0x'+n.toString(16).padStart(40,'0'),symbol:'T'+n, maker:'private'});
+  await publish([row(1)],from(monitor));
+  await publish([row(1)],{...from(gm),frameId:2});
+  await publish([{...row(1),symbol:'<bad>'},{...row(2),address:'bad'}]);
+  assert.equal((await readIndex(false)).length,0);
+  await Promise.all([publish(Array.from({length:300},(_,i)=>row(i))),publish([row(300)])]);
+  const all=await readIndex(false);
+  assert.equal(all.length,300);
+  assert.equal(all.some(t=>t.symbol==='T0'||'maker' in t),false);
+  assert.equal(all.some(t=>t.symbol==='T300'),true);
+  assert.equal((await readIndex(true)).length,0);
+  assert.deepEqual(notified,[2,2]);
+  await publish([row(401)],from(gm,true));
+  assert.equal((await readIndex(true))[0].symbol,'T401');
+  assert.equal(notified.at(-1),1);
+  now+=3600001;
+  assert.equal((await readIndex(true)).length+(await readIndex(false)).length,0);
+  console.log('PASS tracked index sender, cap, serialized merge, validation, isolation, expiry');
+}
+
 // Chromium has no tabs API to create a split. Exercise the real dispatcher with
 // synthetic split metadata, including the no-focus rule and a create race.
 const tabList = [tab(2,gm),tab(3,db,{splitViewId:4})], routes = [], activated = [];
@@ -131,6 +166,81 @@ try {
   assert.equal(await dbPage.evaluate(()=>calls.length), 1);
   assert.equal(ctx.pages().length,3);
   console.log('PASS GMGN preferred, same token does not push twice, original site not reloaded');
+  // Exercise real isolated-world fetch + MV3 responses against synthetic GMGN
+  // search fixtures. Never interact with a live account in this regression.
+  const intera = '0x834727eb96df5ad1e0957cce260bf470f4f287c0';
+  const wallet = '0x'+'12'.repeat(20), both = '0x'+'13'.repeat(20);
+  const miss = '0x'+'14'.repeat(20), blocked = '0x'+'15'.repeat(20);
+  const late = '0x'+'16'.repeat(20);
+  const calls = [];
+  await ctx.route('https://gmgn.ai/vas/api/v1/search_v3?*', async route => {
+    const url = new URL(route.request().url()), address = url.searchParams.get('q');
+    assert.equal(url.search, '?q='+address);
+    assert.equal(route.request().method(),'GET');
+    calls.push(address);
+    if (address === blocked) return route.fulfill({status:429});
+    const coin = chain => ({chain,address});
+    const coins = address===intera || address===late ? [coin('robinhood')]
+      : address===both ? [coin('eth'),coin('robinhood')]
+      : [{address:both,chain:'base',symbol:address}];
+    const wallets = [{address,chain:'base',last_active_time:0},
+      {address,chain:'eth',last_active_time:address===miss?0:1234}];
+    return route.fulfill({json:{code:0,data:{coins,wallets}}});
+  });
+  const add = async (id,address,source='twitter',text='') => page.evaluate(({id,address,source,text})=>{
+    const el=document.createElement('article');
+    el.className='card'; el.dataset.source=source;
+    el.innerHTML='<blockquote class="em-body">'+text+'<mark class="token-ca-highlight">'+address+'</mark>'+
+      '<a class="ca-trade-btn" id="'+id+'" data-ca="'+address+'" data-chain-pending="1" href="https://dexscreener.com/search?q='+address+'" target="_blank">交易</a></blockquote>';
+    document.body.append(el);
+  },{id,address,source,text});
+  const result = (id,part) => page.waitForFunction(([id,part])=>document.getElementById(id)?.innerText.includes(part),[id,part]);
+  await page.bringToFront();
+  await add('private',intera,'wechat');
+  await add('quote',intera,'twitter','$INTERA 在 Robinhood Chain 上线。合约地址：');
+  await add('repeat',intera);
+  await result('quote','Robinhood');
+  await result('repeat','Robinhood');
+  assert.ok((await page.locator('#private').getAttribute('href')).startsWith('https://dexscreener.com/'));
+  assert.equal(await page.locator('#quote').getAttribute('href'),gm+'robinhood/token/'+intera);
+  assert.deepEqual(calls,[intera]);
+  await page.locator('#quote').click();
+  await gmPage.waitForURL(gm+'robinhood/token/'+intera);
+  assert.equal(await gmPage.evaluate(()=>performance.timeOrigin),gmOrigin);
+  await page.bringToFront();
+  await add('account',wallet);
+  await result('account','查看钱包');
+  assert.equal(await page.locator('#account').getAttribute('href'),gm+'eth/address/'+wallet);
+  await add('multi',both);
+  await add('hint',both,'twitter','Robinhood Chain: ');
+  await result('multi','▾');
+  await result('hint','Robinhood');
+  await page.locator('#multi').click();
+  assert.equal(await page.locator('#gdh-ca-options a').count(),2);
+  await page.locator('#gdh-ca-options a').first().click();
+  await gmPage.waitForURL(gm+'eth/token/'+both);
+  assert.equal(await gmPage.evaluate(()=>performance.timeOrigin),gmOrigin);
+  await page.bringToFront();
+  await add('unknown',miss);
+  await gmPage.waitForRequest('**/search_v3?q='+miss);
+  await new Promise(resolve=>setTimeout(resolve,500));
+  await add('newest',late);
+  await page.locator('#newest').click();
+  await gmPage.waitForURL(gm+'robinhood/token/'+late);
+  await result('newest','Robinhood');
+  await page.bringToFront();
+  assert.ok((await page.locator('#unknown').getAttribute('href')).startsWith('https://dexscreener.com/'));
+  await new Promise(resolve=>setTimeout(resolve,470));
+  await add('limited',blocked);
+  await gmPage.waitForRequest('**/search_v3?q='+blocked);
+  await add('afterLimit',tokenB);
+  await new Promise(resolve=>setTimeout(resolve,730));
+  assert.deepEqual(calls,[intera,wallet,both,miss,late,blocked]);
+  assert.ok((await page.locator('#limited').getAttribute('href')).startsWith('https://dexscreener.com/'));
+  await page.evaluate(()=>document.querySelectorAll('.card').forEach(n=>n.remove()));
+  await ca.click();await gmPage.waitForURL(second); await page.bringToFront();
+  console.log('PASS exact contract before wallets, cross-chain, public quotes only, dedup, false positive, chain choice, unknown and 429');
+
   await gmPage.evaluate(()=>{ window.next={}; });
   await page.bringToFront(); await trade.click();
   await page.waitForSelector('#gdh-trade-error');

@@ -1,206 +1,167 @@
-// Offline tab-lifecycle fixtures. Never opens FOMO or reads real credentials.
+// Run the actual service worker with synthetic Chrome APIs, no network or native host.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-const source = fs.readFileSync(new URL('../background.js', import.meta.url), 'utf8');
-const audit = fs.readFileSync(new URL('./verify-audit-fixes.mjs', import.meta.url), 'utf8');
-const extract = vm.runInNewContext(audit.slice(audit.indexOf('function extractFunction('), audit.indexOf('function evaluate(')) + ';extractFunction', { assert });
-const names = ['fomoTabUrl', 'fomoOpenTabs', 'fomoPageWasKeeper', 'fomoRecoverKeeper', 'fomoSelectSdkOwner', 'fomoEnsureSdkOwner', 'fomoKeeperHealth'];
-const keeperUrl = 'https://fomo.family/token?gdh_keeper=1';
-const appUrl = 'https://fomo.family/tokens/bnb/fixture';
-let count = 0;
-const pass = name => console.log(`PASS ${++count}: ${name}`);
-function fixture(initial = []) {
-  const state = { tabs: initial.map(t => ({ pinned: false, active: false, discarded: false, ...t })), ops: [], session: {}, fail: '', statuses: {}, next: 100, beforeGet: null };
-  const chrome = {
-    storage: { session: {
-      get: async () => { if (state.fail === 'storage') throw Error('storage'); return structuredClone(state.session); },
-      set: async values => { if (state.fail === 'write') throw Error('write'); Object.assign(state.session, structuredClone(values)); },
-    } },
-    scripting: { executeScript: async ({ target }) => {
-      state.ops.push(['inspect', target.tabId]);
-      return [{ result: !!state.tabs.find(t => t.id === target.tabId)?.initialKeeper }];
-    } },
-    tabs: {
-      query: async () => { if (state.fail === 'query') throw Error('query'); return structuredClone(state.tabs); },
-      get: async id => {
-        state.beforeGet?.(id);
-        if (state.fail === 'get') throw Error('get');
-        const tab = state.tabs.find(t => t.id === id); if (!tab) throw Error('closed'); return { ...tab };
-      },
-      create: async opts => { const tab = { id: state.next++, discarded: false, ...opts }; state.tabs.push(tab); state.ops.push(['create', tab.id]); return { ...tab }; },
-      update: async (id, opts) => {
-        if (state.fail === 'update') throw Error('update');
-        const tab = state.tabs.find(t => t.id === id); if (!tab) throw Error('closed'); Object.assign(tab, opts);
-        state.ops.push(['update', id, opts]); return { ...tab };
-      },
-      reload: async id => { state.ops.push(['reload', id]); state.tabs.find(t => t.id === id).discarded = false; },
-      remove: async ids => {
-        if (state.fail === 'remove') throw Error('remove');
-        for (const id of [ids].flat()) { state.ops.push(['remove', id]); state.tabs = state.tabs.filter(t => t.id !== id); }
-      },
+
+const read = file => fs.readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+const manifest = JSON.parse(read('manifest.json'));
+const legacy = ['985gmgn-fomo-keepalive', '985gmgn-fomo-expiry'];
+const alarms = new Set(legacy), reads = [], calls = [], tabs = [], pushes = [];
+const local = {
+  enabled: true, enableFomoFeed: true, enablePumpFeed: true,
+  enableFomoPanel: true, fomoPanelOpen: true, enableFomoTrending: true, enableFomoShareBadge: true,
+  fomoToken: { token: 'fixture', exp: 1 }, fomoPage: { tabId: 99, keeper: true },
+  retiredBoardsClearedV1: true, monitor985SessionV1: { token: 'mock-session', expiresAt: Date.now() + 3600000 },
+};
+const session = { fomoKeeperTabsV1: [99] };
+function storage(area) {
+  return {
+    async get(keys) {
+      const defaults = keys && typeof keys === 'object' && !Array.isArray(keys) ? keys : {};
+      const names = keys == null ? Object.keys(area) : typeof keys === 'string' ? [keys]
+        : Array.isArray(keys) ? keys : Object.keys(keys);
+      reads.push(...names);
+      return Object.fromEntries(names.map(k => [k, area[k] ?? defaults[k]]));
     },
+    async set(patch) { Object.assign(area, structuredClone(patch)); },
+    async remove(keys) { for (const key of [keys].flat()) delete area[key]; },
   };
-  state.restart = () => {
-    state.ctx = vm.createContext({ URL, Set, Date, Promise, setTimeout, clearTimeout, chrome, FOMO_KEEPER_URL: keeperUrl,
-      FOMO_KEEPER_STATE_KEY: 'fomoKeeperTabsV1', fomoOwnerInFlight: null, fomoAuthNote: async () => {},
-      fomoSdkAccess: async id => { state.ops.push(['probe', id]); return { status: state.statuses[id] || 'ready' }; },
-    });
-    vm.runInContext(names.filter(n => source.includes(`function ${n}(`)).map(n => extract(source, n)).join('\n'), state.ctx);
+}
+const event = () => {
+  const listeners = [];
+  return {
+    addListener(fn) { listeners.push(fn); },
+    fire(...args) { assert.ok(listeners.length); return listeners.map(fn => fn(...args)); },
   };
-  state.ensure = () => state.ctx.fomoEnsureSdkOwner();
-  state.health = (id, status) => state.ctx.fomoKeeperHealth(id, status);
-  state.restart(); return state;
+};
+const record = op => async () => { tabs.push(op); };
+const chrome = {
+  storage: { local: storage(local), session: storage(session), onChanged: event() },
+  runtime: {
+    onInstalled: event(), onStartup: event(), onMessage: event(), getManifest: () => manifest,
+    connectNative() { throw Error('Native host disabled for test'); },
+  },
+  action: { async setBadgeText() {}, async setTitle() {} },
+  alarms: {
+    async get(name) { return alarms.has(name) ? { name } : null; },
+    async create(name) { alarms.add(name); },
+    async clear(name) { return alarms.delete(name); },
+    onAlarm: event(),
+  },
+  tabs: {
+    async query(options, done) {
+      const patterns = [options.url].flat();
+      if (!options.url || patterns.some(url => /fomo\.family/.test(url))) tabs.push('lookup');
+      if (done) done([{ id: 17 }, { id: 18 }]);
+      return [];
+    },
+    create: record('create'), update: record('update'), reload: record('reload'), remove: record('remove'),
+    sendMessage(id, message, done) { pushes.push([id, message.type]); done?.(); },
+  },
+  windows: { create: record('window') }, scripting: { executeScript: record('inject') },
+};
+const fomo = { key: 'fb', eventType: 'FOMO_BUY', ts: 10000, chainName: 'bnb', symbol: 'ONE', usd: 7 };
+const pump = { key: 'ps', eventType: 'PUMP_TRADE', ts: 11000,
+  content: { pumpTrade: { side: 'sell', chain: 'sol', mint: 'mint', wallet: 'who', symbol: 'TWO', amountUsd: 9 } } };
+let stream;
+async function fetch(url) {
+  calls.push(url);
+  switch (new URL(url).pathname) {
+    case '/api/extension/config': return Response.json({ ok: true, config: { connected: true, account: { userId: 'who' } } });
+    case '/api/extension/fomo-events': return Response.json({ events: [fomo] });
+    case '/api/extension/pump-trade-events': return Response.json({ events: [pump] });
+    case '/api/extension/events-stream':
+      return new Response(new ReadableStream({ start(controller) { stream = controller; } }));
+    default: throw Error('Unexpected request');
+  }
 }
+const worker = vm.createContext({
+  chrome, fetch, URL, AbortController, TextDecoder, setTimeout, clearTimeout, console,
+  importScripts(...files) { for (const file of files) vm.runInContext(read(file), worker, { filename: file }); },
+});
+vm.runInContext(read(manifest.background.service_worker), worker, { filename: manifest.background.service_worker });
+const flush = () => new Promise(resolve => setImmediate(resolve));
+await flush();
+assert.ok(!('fomoToken' in local) && !('fomoPage' in local) && !('fomoKeeperTabsV1' in session));
+assert.ok(legacy.every(name => !alarms.has(name)));
+assert.equal(local.enableFomoFeed, true);
+assert.equal(local.enablePumpFeed, true);
+assert.deepEqual(tabs, []);
+assert.deepEqual(calls, []);
+console.log('PASS 1: 完整后台启动后清除过期会话、旧闹钟和守护页记录，不查找、打开或关闭 FOMO 页');
 
-const f = fixture();
-const first = await f.ensure();
-Object.assign(f.tabs[0], { url: appUrl, initialKeeper: true });
-await f.ensure(); f.restart(); await f.ensure();
-assert.equal(f.ops.filter(o => o[0] === 'create').length, 1);
-assert.equal((await f.ensure()).id, first.id);
-assert.equal(f.ops.filter(o => o[0] === 'reload').length, 0);
-pass('守护页跳到 /tokens 并丢失标记，跨后台重启仍只创建一次');
-
-const ordinary = fixture([{ id: 1, url: appUrl, pinned: true }, { id: 2, url: 'https://fomo.family/profile/user', active: true }]);
-assert.equal((await ordinary.ensure()).id, 2); assert.equal(ordinary.ops.filter(o => ['create', 'remove', 'reload'].includes(o[0])).length, 0);
-assert.deepEqual(ordinary.session.fomoKeeperTabsV1.owned, []);
-pass('用户已打开的代币页和个人页可复用，普通固定页不变成插件所有');
-
-const legacy = fixture([{ id: 1, url: appUrl, active: true }, { id: 2, url: appUrl, pinned: true, initialKeeper: true }, { id: 3, url: appUrl, pinned: true }]);
-await legacy.ensure(); assert.deepEqual(legacy.ops.filter(o => o[0] === 'remove'), [['remove', 2]]);
-const inspections = legacy.ops.filter(o => o[0] === 'inspect').length;
-await legacy.ensure(); assert.equal(legacy.ops.filter(o => o[0] === 'inspect').length, inspections);
-pass('从初始加载标记找回旧版遗留页，只清理已确认的多余守护页，身份检查不反复注入');
-
-const adopted = fixture([{ id: 1, url: keeperUrl, pinned: true }]);
-await adopted.ensure(); adopted.tabs[0].pinned = false; await adopted.ensure();
-adopted.tabs[0].pinned = true;
-adopted.tabs.push({ id: 2, url: appUrl, active: true }); await adopted.ensure();
-assert.deepEqual(adopted.session.fomoKeeperTabsV1.owned, []);
-assert.equal(adopted.ops.filter(o => o[0] === 'remove').length, 0);
-pass('用户取消固定后接管页面，即使再次固定也不会自动关闭');
-
-const active = fixture([{ id: 1, url: appUrl, active: true }, { id: 2, url: keeperUrl, pinned: true, active: true }]);
-await active.ensure(); assert.equal(active.ops.filter(o => o[0] === 'remove').length, 0);
-pass('其他窗口正在看的守护页也不自动关闭');
-
-for (const change of [{ pinned: false }, { active: true }, { url: 'https://example.org/' }, { pendingUrl: 'https://example.org/' }]) {
-  const race = fixture([{ id: 1, url: appUrl, active: true }, { id: 2, url: keeperUrl, pinned: true }]);
-  race.beforeGet = id => { if (id === 2) Object.assign(race.tabs[1], change); };
-  await race.ensure(); assert.equal(race.ops.filter(o => o[0] === 'remove').length, 0);
+chrome.runtime.onInstalled.fire({ reason: 'update' });
+chrome.runtime.onStartup.fire();
+await flush();
+assert.deepEqual([...alarms].sort(), ['985gmgn-account-sync', '985gmgn-update-check']);
+assert.equal(calls.filter(url => url.endsWith('/config')).length, 1);
+const sender = { tab: { id: 17 }, frameId: 0, url: 'https://gmgn.ai/' };
+for (const name of legacy) chrome.alarms.onAlarm.fire({ name });
+chrome.storage.onChanged.fire({ fomoToken: { newValue: { exp: 1 } } }, 'local');
+for (const type of ['fomo-page-heartbeat', 'fomo-force-refresh', 'fomo-token-feed', 'fomo-user-pnl', 'fomo-trending']) {
+  const result = chrome.runtime.onMessage.fire({ type }, sender, () => assert.fail(type));
+  assert.ok(result.every(x => !x), type);
 }
-pass('关闭前重新确认：取消固定、激活或离开 FOMO 的竞态均不误关');
+await flush();
+assert.ok(legacy.every(name => !alarms.has(name)));
+assert.ok(!reads.some(key => ['fomoToken', 'fomoPage', 'fomoKeeperTabsV1', 'fomoSessionRecoveryV1'].includes(key)));
+assert.deepEqual(tabs, []);
+console.log('PASS 2: 模拟安装、浏览器启动、旧闹钟迟到、旧页面消息与设置更新，不再读取凭据或操作页面');
 
-for (const status of ['not-ready', 'signed-out', 'sdk-missing', 'page-unavailable']) {
-  const loading = fixture([{ id: 1, url: appUrl }, { id: 2, url: keeperUrl, pinned: true }]);
-  loading.statuses = { 1: status, 2: status };
-  await loading.ensure(); await loading.ensure();
-  assert.equal(loading.ops.filter(o => ['create', 'remove'].includes(o[0])).length, 0);
-  const onlyUser = fixture([{ id: 3, url: appUrl }]); onlyUser.statuses[3] = status;
-  await onlyUser.ensure(); await onlyUser.ensure(); assert.equal(onlyUser.ops.filter(o => o[0] === 'create').length, 0);
-}
-pass('页面加载中、未登录或 SDK 暂不可用时复用等待，不继续开页或提前清理');
+const feed = type => new Promise(resolve => {
+  const result = chrome.runtime.onMessage.fire({ type }, sender, resolve);
+  assert.ok(result.includes(true), type);
+});
+const snapshot = await Promise.all([feed('fomo-feed'), feed('pump-feed')]);
+for (const result of snapshot) assert.equal(result.ok, true);
+const cards = responses => responses.flatMap(result => Array.from(result.events, e => [e.source, e.type, e.symbol, e.usd]));
+assert.deepEqual(cards(snapshot), [['fomo', 'buy', 'ONE', 7], ['pump', 'sell', 'TWO', 9]]);
+await new Promise(resolve => setTimeout(resolve, 10)); // Drain the queued account-sync stream restart.
+assert.ok(stream, '缺少 985 的共用 SSE');
+const frame = (name, event) => 'event: ' + name + '\ndata: ' + JSON.stringify({ event }) + '\n\n';
+stream.enqueue(new TextEncoder().encode(
+  frame('fomo', { ...fomo, key: 'fs', ts: 21000, eventType: 'FOMO_SELL' }) +
+  frame('pump-trade', { ...pump, key: 'pb', ts: 22000, content: { pumpTrade: { ...pump.content.pumpTrade, side: 'buy' } } }),
+));
+await flush();
+assert.deepEqual(pushes, [[17, 'gdh-fomo-push'], [18, 'gdh-fomo-push'], [17, 'gdh-pump-push'], [18, 'gdh-pump-push']]);
+const latest = await Promise.all([feed('fomo-feed'), feed('pump-feed')]);
+assert.deepEqual(cards(latest), [
+  ['fomo', 'sell', 'ONE', 7], ['fomo', 'buy', 'ONE', 7], ['pump', 'buy', 'TWO', 9], ['pump', 'sell', 'TWO', 9],
+]);
+assert.ok(calls.every(url => new URL(url).origin === 'https://www.985monitor.xyz'));
+assert.deepEqual(calls.map(url => new URL(url).pathname.split('/').at(-1)).sort(),
+  ['config', 'events-stream', 'fomo-events', 'pump-trade-events']);
+assert.deepEqual(tabs, []);
+console.log('PASS 3: 两路快照和买卖增量通过 985 的单条 SSE 到达两页，不重复拉取或访问 FOMO');
 
-const pending = fixture([{ id: 1, url: 'about:blank', pendingUrl: keeperUrl, pinned: true, status: 'loading' }]);
-await pending.ensure(); await pending.ensure(); assert.equal(pending.ops.filter(o => o[0] === 'create').length, 0);
-pass('导航尚未完成的 pendingUrl 也能识别，不重复创建');
-
-const root = fixture([{ id: 1, url: 'https://fomo.family/?gdh_keeper=1', pinned: true }]);
-assert.equal((await root.ensure()).url, keeperUrl);
-assert.equal(root.ops.filter(o => o[0] === 'create').length, 0);
-assert.equal(f.ops.filter(o => o[0] === 'update' && o[2].url).length, 0);
-pass('仅旧营销首页守护页迁移到应用，已进入代币详情页不被重置');
-
-const discarded = fixture([{ id: 1, url: appUrl, discarded: true }]);
-await discarded.ensure(); await discarded.ensure();
-assert.equal(discarded.ops.filter(o => o[0] === 'reload').length, 1);
-assert.equal(discarded.ops.filter(o => o[0] === 'create').length, 0);
-pass('被浏览器丢弃的原页面原位恢复，不增开标签页');
-
-for (const error of ['query', 'storage', 'write']) {
-  const failure = fixture(); failure.fail = error;
-  assert.equal(await failure.ensure(), null); assert.equal(await failure.ensure(), null);
-  assert.equal(failure.ops.filter(o => o[0] === 'create').length, 0);
-}
-pass('读取标签页或身份存储失败时安全停止，不把失败当成零页面');
-
-for (const error of ['get', 'update', 'remove']) {
-  const failure = fixture([{ id: 1, url: appUrl }, { id: 2, url: keeperUrl, pinned: true }]); failure.fail = error;
-  await failure.ensure(); assert.equal(failure.ops.filter(o => ['create', 'remove'].includes(o[0])).length, 0);
-}
-pass('页面操作或清理失败不误删、不通过另开页面重试');
-
-const parallel = fixture(); const results = await Promise.all([parallel.ensure(), parallel.ensure(), parallel.ensure()]);
-assert.equal(new Set(results.map(r => r.id)).size, 1); assert.equal(parallel.ops.filter(o => o[0] === 'create').length, 1);
-pass('并发 owner 请求合并为一次创建');
-
-const closed = fixture([{ id: 1, url: appUrl }, { id: 2, url: keeperUrl, pinned: true }]);
-closed.beforeGet = id => { if (id === 1) closed.tabs = closed.tabs.filter(t => t.id !== id); };
-await closed.ensure(); assert.equal(closed.ops.filter(o => o[0] === 'remove').length, 0);
-pass('接管页面中途关闭时保留原守护页');
-
-const nav = vm.createContext({ URL, performance: { getEntriesByType: () => [{ name: keeperUrl }] } });
-vm.runInContext(extract(source, 'fomoPageWasKeeper'), nav);
-assert.equal(nav.fomoPageWasKeeper(), true);
-for (const url of [appUrl, 'https://example.org/?gdh_keeper=1', 'https://fomo.family/?gdh_keeper=0']) {
-  nav.performance.getEntriesByType = () => [{ name: url }]; assert.equal(nav.fomoPageWasKeeper(), false);
-}
-pass('旧 keeper 恢复只认准确的 FOMO 初始地址和标记值');
-
-console.log(`FOMO keeper lifecycle: ${count} checks passed.`);
-
-// ---- keeper 页坏掉（CF 验证页 / 水合失败空壳）必须自愈 ----
-// 实测线上日志：01:39→02:49 连续 sdk-missing，同一张 keeper 被每 5 分钟原样重试、永不恢复。
-{
-  const f = fixture();
-  const owner = await f.ensure();                       // 自建一张 keeper
-  f.ops.length = 0;
-  await f.health(owner.id, 'sdk-missing');              // 第一次坏：重载
-  assert.deepEqual(f.ops.filter(o => o[0] === 'reload'), [['reload', owner.id]]);
-  assert.equal(f.ops.filter(o => o[0] === 'remove').length, 0);
-  pass('keeper 探不到 SDK 时先重载，而不是继续原样复用');
-
-  await f.health(owner.id, 'sdk-missing');              // 重载后仍坏：换一张
-  assert.deepEqual(f.ops.filter(o => o[0] === 'remove'), [['remove', owner.id]]);
-  assert.equal(f.tabs.find(t => t.id === owner.id), undefined);
-  pass('重载后仍无 SDK 就关掉这张 keeper');
-
-  const fresh = await f.ensure();                       // 下一轮应新建，而不是复活旧 id
-  assert.notEqual(fresh.id, owner.id);
-  pass('回收后下一轮会新建一张干净的 keeper');
-}
-
-// 恢复正常要清零计数，否则偶发一次失败会在很久以后凑成第二次、误杀好页面
-{
-  const f = fixture();
-  const owner = await f.ensure();
-  await f.health(owner.id, 'sdk-missing');
-  await f.health(owner.id, 'ready');
-  f.ops.length = 0;
-  await f.health(owner.id, 'sdk-missing');
-  assert.deepEqual(f.ops.filter(o => o[0] === 'reload'), [['reload', owner.id]]);
-  assert.equal(f.ops.filter(o => o[0] === 'remove').length, 0);
-  pass('中间恢复过一次就清零计数，不会把偶发失败累积成误杀');
-}
-
-// signed-out / not-ready 是正常状态，换页也解决不了，绝不能拿来churn标签
-{
-  const f = fixture();
-  const owner = await f.ensure();
-  f.ops.length = 0;
-  for (const status of ['signed-out', 'not-ready', 'signed-out', 'not-ready']) await f.health(owner.id, status);
-  assert.equal(f.ops.filter(o => o[0] === 'reload' || o[0] === 'remove').length, 0);
-  pass('未登录/加载中不回收 keeper（换页也没用，只会反复开标签）');
-}
-
-// 用户自己打开的 FOMO 页不是我们的 keeper，坏了也不许碰
-{
-  const f = fixture([{ id: 7, url: appUrl, pinned: false }]);
-  f.ops.length = 0;
-  await f.health(7, 'sdk-missing');
-  await f.health(7, 'sdk-missing');
-  assert.equal(f.ops.filter(o => o[0] === 'reload' || o[0] === 'remove').length, 0);
-  assert.ok(f.tabs.find(t => t.id === 7));
-  pass('只回收自己开的 keeper，绝不重载或关闭用户自己的 FOMO 页');
-}
+// This handler used to wake the FOMO keeper on every message. An accepted
+// alert may forward to an existing GMGN page, never create a tab or reconnect.
+const forwarded = [];
+chrome.tabs.query = async options => {
+  assert.equal(options.active, true);
+  assert.equal(options.windowId, 7);
+  assert.equal(options.url, 'https://gmgn.ai/*');
+  return [{ id: 18 }];
+};
+chrome.tabs.sendMessage = async (id, msg, options) => {
+  forwarded.push({ id, msg, frame: options.frameId });
+  return { shown: true };
+};
+const surge = { type: 'holding-native-alert', hidden: true, item: {
+  href: '/bsc/token/0x' + 'c'.repeat(40), tag: '持仓暴涨', symbol: 'TOKEN', value: '+21%', extra: 'discard',
+} };
+const sendSurge = id => new Promise(resolve => {
+  chrome.runtime.onMessage.fire(surge, { ...sender, tab: { id, windowId: 7 } }, resolve);
+});
+const accepted = await Promise.all([sendSurge(17), sendSurge(19)]);
+assert.equal(accepted.filter(x => x.accepted && x.forwarded).length, 1);
+assert.equal(forwarded.length, 1);
+assert.equal(forwarded[0].id, 18);
+assert.equal(forwarded[0].frame, 0);
+assert.equal(forwarded[0].msg.type, 'holding-native-show');
+assert.equal(forwarded[0].msg.item.extra, undefined);
+assert.equal(local.notificationHistoryV1.filter(x => x.tag === surge.item.tag).length, 1);
+assert.deepEqual(tabs, []);
+assert.equal(calls.length, 4);
+console.log('PASS 4: 后台页同币并发提醒仅转送前台一次、历史一条，不创建标签或额外请求');

@@ -57,7 +57,7 @@ try {
   await page.evaluate(() => gdhSpaNavigate('/arc/token/0x' + '3'.repeat(40)));
   await page.waitForURL('**/arc/token/0x' + '3'.repeat(40));
   assert.equal(await page.evaluate(() => performance.timeOrigin), origin);
-  pass('热门榜共用入口默认也使用 SPA，Arc 链内跳转保留页面实例');
+  pass('共用跳转入口默认使用 SPA，Arc 链内跳转保留页面实例');
   await page.evaluate(() => { window.next.router.push=()=>Promise.reject(new Error('route failed')); gdhSpaNavigate('/arc/token/0x'+'4'.repeat(40)); });
   await page.waitForFunction(() => navigationErrors === 1);
   assert.ok(page.url().endsWith('3'.repeat(40)));

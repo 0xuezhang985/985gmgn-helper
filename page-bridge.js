@@ -5,6 +5,37 @@
   window.__gdhPageBridgeStarted = true;
 
   const trackerRecycler = globalThis.GdhTrackingRecycler?.create();
+  // Pass only public token fields through the bridge. Native lists are
+  // virtualized: the recycler sees more rows than the mounted DOM does.
+  let trackIndexAt = 0, trackIndexSignature = '', trackIndexSentAt = 0;
+  function publishTrackedTokens(rows) {
+    const now = Date.now();
+    if (!rows.length || now - trackIndexAt < 700) return;
+    trackIndexAt = now;
+    const tokens = new Map();
+    for (const row of rows) {
+      if (!row || !['buy','sell'].includes(row.side) ||
+          !(row.maker || row.maker_info_address || row.maker_info?.address) ||
+          !(Number(row.timestamp) > 0)) continue;
+      const address = row.base_address || row.base_token?.address || row.token_address;
+      const chain = row.chain;
+      if (!chain || !address) continue;
+      const key = chain + ':' + address;
+      if (tokens.has(key)) continue;
+      tokens.set(key, {chain, address, symbol:String(row.base_symbol || row.base_token?.symbol || '').slice(0,32),
+        name:String(row.base_name || row.base_token?.name || row.base_token_name || '').slice(0,64)});
+      if (tokens.size === 300) break;
+    }
+    if (!tokens.size) return;
+    const detail = JSON.stringify([...tokens.values()]);
+    if (detail === trackIndexSignature && now - trackIndexSentAt < 60000) return;
+    trackIndexSignature = detail;
+    trackIndexSentAt = now;
+    document.dispatchEvent(new CustomEvent('gdh-tracked-public-tokens', {detail}));
+  }
+  document.addEventListener('gdh-track-request', () => {
+    trackIndexAt=0; trackIndexSignature=''; syncTrackerRecycler();
+  });
   function syncTrackerRecycler() {
     if (!trackerRecycler || !document.documentElement) return;
     try {
@@ -12,7 +43,9 @@
         blocked: JSON.parse(document.documentElement.getAttribute('data-gdh-tracker-blocks') || '[]'),
         feeds: JSON.parse(document.documentElement.getAttribute('data-gdh-tracker-feeds') || '[]'),
       });
-      trackerRecycler.scan();
+      const snapshots = [];
+      trackerRecycler.scan(document, rows => snapshots.push(rows));
+      if (snapshots.length && Date.now()-trackIndexAt>=700) publishTrackedTokens(snapshots.flat());
     } catch { /* 未知原生布局或无效配置不接管，保留旧版兼容路径。 */ }
   }
   document.addEventListener('gdh-tracker-projection', syncTrackerRecycler);
@@ -142,13 +175,20 @@
     if (message?.channel !== 'token_stat' || !Array.isArray(message.data)) return;
     const chains = tokenStatChains.get(socket) || new Map();
     for (const item of message.data) {
-      const chain = String(item?.chain || item?.c || '').trim().toLowerCase();
+      const chain = String(item?.chain || item?.n || item?.c || '').trim().toLowerCase();
       const addresses = Array.isArray(item?.addresses) ? item.addresses : [item?.addresses || item?.address || item?.a];
       for (const rawAddress of addresses) {
         const address = normalizeTokenStatAddress(rawAddress);
         if (!address) continue;
-        if (message.action === 'unsubscribe') chains.delete(address);
-        else if (message.action === 'subscribe' && chain) chains.set(address, chain);
+        const networks = chains.get(address) || new Set();
+        if (message.action === 'unsubscribe') {
+          if (chain) networks.delete(chain);
+          else networks.clear();
+          if (!networks.size) chains.delete(address);
+        } else if (message.action === 'subscribe' && chain) {
+          networks.add(chain);
+          chains.set(address, networks);
+        }
       }
     }
     tokenStatChains.set(socket, chains);
@@ -160,34 +200,376 @@
     try { message = JSON.parse(data); } catch { return; }
     if (message?.channel !== 'token_stat' || !Array.isArray(message.data)) return;
     const chains = tokenStatChains.get(socket);
-    const items = message.data.slice(0, 200).map((raw) => {
+    const items = message.data.map((raw) => {
       const address = normalizeTokenStatAddress(raw?.a || raw?.address);
-      const chain = String(raw?.c || raw?.chain || chains?.get(address) || '').trim().toLowerCase();
+      // GMGN 的 token_stat 解码器以 n 为链、a 为合约。无链时不能在同地址多链间猜测。
+      const networks = chains?.get(address);
+      const chain = String(raw?.n || raw?.chain || raw?.c || (networks?.size === 1 ? networks.values().next().value : '')).trim().toLowerCase();
       const price = Number(raw?.p ?? raw?.price);
       const price5m = Number(raw?.p5m ?? raw?.price_5m);
-      const pct5m = Number(raw?.pcp5m ?? raw?.price_change_percent5m);
-      if (!address || !chain || !(price > 0) || (!(price5m > 0) && !Number.isFinite(pct5m))) return null;
-      return { chain, address, price, price5m: price5m > 0 ? price5m : 0, pct5m: Number.isFinite(pct5m) ? pct5m : null };
+      const pct5m = Number(raw?.pcp5m ?? raw?.pcp_5m ?? raw?.price_change_percent5m ?? raw?.price_change_percent_5m ?? NaN);
+      if (!address || !chain || !Number.isFinite(price) || !(price > 0)) return null;
+      return { chain, address, price, price5m: Number.isFinite(price5m) && price5m > 0 ? price5m : 0, pct5m: Number.isFinite(pct5m) ? pct5m : null };
     }).filter(Boolean);
     if (!items.length || !document.documentElement) return;
-    document.documentElement.setAttribute(TOKEN_STAT_ATTRIBUTE, JSON.stringify(items));
-    document.dispatchEvent(new Event(TOKEN_STAT_EVENT));
-    document.documentElement.removeAttribute(TOKEN_STAT_ATTRIBUTE);
+    for (let offset = 0; offset < items.length; offset += 200) {
+      document.documentElement.setAttribute(TOKEN_STAT_ATTRIBUTE, JSON.stringify(items.slice(offset, offset + 200)));
+      try { document.dispatchEvent(new Event(TOKEN_STAT_EVENT)); }
+      finally { document.documentElement.removeAttribute(TOKEN_STAT_ATTRIBUTE); }
+    }
+  }
+
+  // Mirror native requests and subscriptions only. No second fetch, WS or subscribe.
+  // A wallet is represented by a page-local number outside this closure.
+  const nativeWalletIds = new Map();
+  let nextWalletId = 0;
+  let holdingRequestId = 0;
+  let holdingGeneration = 0;
+  let holdingBridgeOn = null;
+  const earlyHoldingEvents = [];
+  const walletSockets = new Map();
+  function walletNumber(raw) {
+    const address = normalizeTokenStatAddress(raw);
+    if (!address) return 0;
+    if (!nativeWalletIds.has(address)) nativeWalletIds.set(address, ++nextWalletId);
+    return nativeWalletIds.get(address);
+  }
+
+  function sendHoldingEvent(event) {
+    if (holdingBridgeOn === false) return;
+    if (holdingBridgeOn === null) {
+      if (earlyHoldingEvents.length < 128) earlyHoldingEvents.push(event);
+      return;
+    }
+    document.dispatchEvent(new CustomEvent('gdh-native-positions', { detail: JSON.stringify(event) }));
+  }
+
+  function stopNativeHoldings() {
+    holdingBridgeOn = false;
+    holdingGeneration++;
+    earlyHoldingEvents.length = 0;
+    nativeWalletIds.clear();
+    lastTableSignature = '';
+    lastPositionScan = 0;
+    walletSockets.clear();
+  }
+  const holdingInitTimeout = window.setTimeout(() => {
+    if (holdingBridgeOn === null) stopNativeHoldings();
+  }, 30000);
+  document.addEventListener('gdh-holding-watch', e => {
+    window.clearTimeout(holdingInitTimeout);
+    if (e.detail !== 'on') return stopNativeHoldings();
+    holdingBridgeOn = true;
+    for (const event of earlyHoldingEvents.splice(0)) sendHoldingEvent(event);
+  });
+
+  const holdingPath = '/td/api/v1/wallets/holdings';
+  const hybridPath = '/td/api/v1/wallets/hybrid/holdings';
+  const pricePath = '/api/v1/mutil_window_token_info';
+  function nativeHoldingRequest(input, init) {
+    const raw = typeof input === 'string' ? input : input?.href || input?.url;
+    if (!raw || (!raw.includes('/wallets/') && !raw.includes(pricePath))) return;
+    const url = new URL(raw, location.href);
+    if (url.origin !== location.origin) return;
+    const method = String(init?.method || input?.method || 'GET').toUpperCase();
+    const hybrid = url.pathname === hybridPath;
+    const prices = url.pathname === pricePath;
+    let groups, query;
+    if ((hybrid || prices) && method === 'POST') {
+      if (typeof init?.body !== 'string' || init.body.length > 131072) return;
+      query = JSON.parse(init.body);
+      if (prices) return { prices: true, chain: query?.chain, at: Date.now() };
+      groups = query?.chain_wallets;
+    } else if (url.pathname === holdingPath && method === 'GET') {
+      query = Object.fromEntries(url.searchParams);
+      groups = [{ chain: query.chain, wallet_addresses: url.searchParams.getAll('wallet_addresses') }];
+    } else return;
+    // Token detail lookups and subsequent result pages aren't whole-wallet selections.
+    if (query.token_address || query.cursor || +query.offset > 0 || +query.page > 1 ||
+        !Array.isArray(groups) || !groups.length || groups.length > 64) return;
+    const scopes = [];
+    for (const group of groups) {
+      const chain = String(group?.chain || '').toLowerCase();
+      const addresses = group?.wallet_addresses;
+      if (!/^[a-z0-9]{2,20}$/.test(chain) || !Array.isArray(addresses) || !addresses.length || addresses.length > 250) continue;
+      const wallets = [...new Set(addresses.map(walletNumber))];
+      if (!wallets.includes(0)) scopes.push({ chain, wallets });
+    }
+    if (!scopes.length) return;
+    const request = ++holdingRequestId;
+    sendHoldingEvent({ type: 'start', request, scopes, hybrid, at: Date.now() });
+    return { request, scopes, hybrid, limit: Math.max(1, Math.min(100, Number(query.limit) || 100)) };
+  }
+
+  function slimPosition(row, wallet) {
+    return {
+      wallet, address: normalizeTokenStatAddress(row?.token_address || row?.token_basic_stats?.address),
+      symbol: String(row?.token_basic_stats?.symbol || row?.symbol || '').slice(0, 32),
+      balance: row?.balance, accu_cost: row?.accu_cost, accu_amount: row?.accu_amount, accu_fee: row?.accu_fee,
+      avg_cost: row?.avg_cost, block: Number(row?.last_block) || 0,
+    };
+  }
+
+  function nativeHoldingResponse(req, body) {
+    const data = body?.code === 0 ? body.data : null;
+    if (req.prices) {
+      if (!Array.isArray(data)) return;
+      const items = [];
+      for (const token of data) {
+        const p = token?.price;
+        const address = normalizeTokenStatAddress(token?.address || p?.address);
+        if (!address || !p || (token.chain && token.chain !== req.chain)) continue;
+        items.push({ chain: req.chain, address, price: Number(p.price), price5m: Number(p.price_5m) });
+      }
+      if (items.length) sendHoldingEvent({ type: 'quotes', items, at: req.at });
+      return;
+    }
+    for (const { chain, wallets } of req.scopes) {
+      const part = req.hybrid ? data?.list?.find?.(item => item?.chain === chain) : data;
+      const rows = part?.holdings;
+      const event = { type: 'snapshot', chain, request: req.request, rows: [], failed: !Array.isArray(rows) };
+      if (!event.failed) {
+        event.partial = rows.length >= req.limit || !!part.next || !!part.has_more || +part.total > rows.length;
+        for (const row of rows) {
+          const wallet = row?.wallet_address ? walletNumber(row.wallet_address) : wallets.length === 1 ? wallets[0] : 0;
+          const rowChain = row?.chain || row?.token_basic_stats?.chain;
+          if (!wallets.includes(wallet) || (rowChain && rowChain !== chain)) { event.partial = true; continue; }
+          event.rows.push(slimPosition(row, wallet));
+        }
+      }
+      sendHoldingEvent(event);
+    }
+  }
+
+  if (typeof window.fetch === 'function') {
+    window.fetch = new Proxy(window.fetch, {
+      apply(target, receiver, args) {
+        const result = Reflect.apply(target, receiver, args);
+        if (holdingBridgeOn === false) return result;
+        try {
+          const req = nativeHoldingRequest(args[0], args[1]);
+          if (!req) return result;
+          const generation = holdingGeneration;
+          result.then(response => {
+            if (generation !== holdingGeneration || !response.ok ||
+                (response.url && new URL(response.url).origin !== location.origin)) return null;
+            return response.clone().json();
+          }).catch(() => null).then(body => {
+            if (generation === holdingGeneration) nativeHoldingResponse(req, body);
+          }).catch(() => {});
+        } catch { /* Observation must not change the native call or response. */ }
+        return result;
+      },
+    });
+  }
+
+  function updateWalletStream(socket, data) {
+    if (holdingBridgeOn === false) return;
+    if (data == null) {
+      const pairs = walletSockets.get(socket);
+      if (!pairs) return;
+      walletSockets.delete(socket);
+      for (const [key, pair] of pairs) {
+        if (![...walletSockets.values()].some(s => s.has(key))) sendHoldingEvent({ type: 'stream', ...pair, active: false });
+      }
+      return;
+    }
+    if (typeof data !== 'string' || !data.includes('wallet_trade_data')) return;
+    let msg;
+    try { msg = JSON.parse(data); } catch { return; }
+    if (msg?.channel !== 'wallet_trade_data' || !Array.isArray(msg.data)) return;
+    const pairs = walletSockets.get(socket) || new Map();
+    walletSockets.set(socket, pairs);
+    for (const row of msg.data) {
+      const chains = Array.isArray(row?.chains) ? row.chains : [row?.chain];
+      const addresses = Array.isArray(row?.addresses) ? row.addresses : [row?.addresses];
+      for (const chain of chains) for (const address of addresses) {
+        const wallet = walletNumber(address);
+        if (!chain || !wallet) continue;
+        const key = chain + ':' + wallet;
+        if (msg.action === 'subscribe' && !pairs.has(key)) {
+          pairs.set(key, { chain, wallet });
+          sendHoldingEvent({ type: 'stream', chain, wallet, active: true });
+        } else if (msg.action === 'unsubscribe' && pairs.delete(key) && ![...walletSockets.values()].some(s => s.has(key))) {
+          sendHoldingEvent({ type: 'stream', chain, wallet, active: false });
+        }
+      }
+    }
+  }
+
+  function forwardWalletHoldings(data) {
+    if (holdingBridgeOn === false || typeof data !== 'string' || !data.includes('wallet_trade_data')) return;
+    let msg;
+    try { msg = JSON.parse(data); } catch { return; }
+    if (msg?.channel !== 'wallet_trade_data' || !Array.isArray(msg.data)) return;
+    for (const batch of msg.data) {
+      if (batch?.t !== 'holding' || !Array.isArray(batch.d)) continue;
+      const chain = batch.ch, wallet = walletNumber(batch.wa);
+      if (!wallet || !chain) continue;
+      const rows = batch.d.map(row => ({
+        wallet, address: normalizeTokenStatAddress(row?.ta), balance: row?.b,
+        accu_amount: row?.aca, accu_cost: row?.acc, accu_fee: row?.acf,
+        block: Number(batch.h || row?.lb) || 0, index: Number(batch.ti) || 0, advance: !!row?.adv,
+      }));
+      sendHoldingEvent({ type: 'update', chain, wallet, rows });
+    }
+  }
+
+  // A restored PositionView may already have data before any observable request.
+  // The rendered rows are virtualized; read the backing table, never the public
+  // holders list. Only the current React tree is allowed to contribute.
+  let lastPositionScan = 0, lastTableSignature = '';
+  function positionTableRows(element) {
+    const fiberKey = Object.keys(element).find(k => k.startsWith('__reactFiber$'));
+    const fiber = element[fiberKey];
+    if (!fiber) return;
+    let root = fiber;
+    while (root.return) root = root.return;
+    const active = root.stateNode?.current;
+    let node = active && active !== root ? fiber.alternate : fiber;
+    for (let depth = 0; node && depth < 36; depth++, node = node.return) {
+      const data = node.memoizedProps?.data;
+      if (Array.isArray(data) && data[0]?.wallet_address && data[0]?.token_address &&
+          data[0].balance != null && Array.isArray(data[0].details)) return data;
+    }
+  }
+
+  function scanPositionView() {
+    if (holdingBridgeOn !== true || Date.now() - lastPositionScan < 1500) return;
+    lastPositionScan = Date.now();
+    const tables = new Set();
+    for (const el of document.querySelectorAll('[data-sentry-component="PositionView"] [data-testid="position-table-floating"] [data-sentry-component="SmToken"]')) {
+      const rows = positionTableRows(el);
+      if (rows) tables.add(rows);
+    }
+    const groups = new Map();
+    for (const data of tables) for (const row of data) {
+      const chain = String(row?.chain || '').toLowerCase();
+      const address = normalizeTokenStatAddress(row?.token_address);
+      if (!/^[a-z0-9]{2,20}$/.test(chain) || !address || !(+row.balance > 0) || !Array.isArray(row.details)) continue;
+      const entries = new Map();
+      let total = 0;
+      for (const part of row.details) {
+        const wallet = walletNumber(part?.address);
+        const amount = Number(part?.balance);
+        if (!wallet || !Number.isFinite(amount) || amount < 0 || entries.has(wallet)) { total = NaN; break; }
+        if (amount === 0) continue;
+        total += amount;
+        entries.set(wallet, { wallet, address, symbol: String(row.symbol || '').slice(0, 32), balance: amount,
+          accu_cost: part.accu_cost, accu_amount: part.accu_amount, accu_fee: part.accu_fee });
+      }
+      // Don't attribute a combined balance to the wallet on the first row.
+      if (!entries.size || !(Math.abs(total / Number(row.balance) - 1) < 1e-6)) continue;
+      if (!groups.has(chain)) groups.set(chain, new Map());
+      const coins = groups.get(chain);
+      if (!coins.has(address)) coins.set(address, [...entries.values()]);
+    }
+    const chains = [...groups].map(([chain, coins]) => ({ chain, rows: [...coins.values()].flat() }));
+    const signature = JSON.stringify(chains);
+    if (signature === lastTableSignature || (!chains.length && !lastTableSignature)) return;
+    lastTableSignature = signature;
+    sendHoldingEvent({ type: 'table', chains, request: ++holdingRequestId, at: Date.now() });
   }
 
   if (typeof nativeWebSocket === 'function') {
     window.WebSocket = new Proxy(nativeWebSocket, {
       construct(Target, args) {
         const socket = new Target(...args);
-        socket.addEventListener('message', (event) => forwardTokenStatMessage(socket, event.data));
+        socket.addEventListener('message', (event) => {
+          try {
+            if (holdingBridgeOn !== false) forwardTokenStatMessage(socket, event.data);
+            forwardWalletHoldings(event.data);
+            if (graduationBridgeOn) forwardGraduationMessage(event.data);
+          } catch { /* Never interfere with the page's own message listeners. */ }
+        });
+        socket.addEventListener('close', () => updateWalletStream(socket, null));
         const nativeSend = socket.send;
         socket.send = function gdhTokenStatSend(data) {
-          rememberTokenStatSubscription(socket, data);
-          return nativeSend.call(socket, data);
+          const result = nativeSend.call(socket, data);
+          try {
+            rememberTokenStatSubscription(socket, data);
+            updateWalletStream(socket, data);
+          } catch { /* Observation must not make a successful send appear to fail. */ }
+          return result;
         };
         return socket;
       },
     });
+  }
+
+  // ---- Graduation bridge: only completed additions, never progress / price patches ----
+  let graduationBridgeOn = false;
+  document.addEventListener('gdh-graduation-config', () => {
+    graduationBridgeOn = document.documentElement?.getAttribute('data-gdh-graduation-on') === '1';
+  });
+
+  function publishGraduationRows(rows, source) {
+    if (!rows.length || !document.documentElement) return;
+    const items = rows.slice(0, 60).map(({ token, address, chain }) => ({
+      address: String(address || '').slice(0, 64), chain: String(chain || '').slice(0, 10),
+      symbol: String(token.symbol || token.s || token.name || token.nm || '').slice(0, 32),
+      platform: String(token.launchpad_platform || token.lpp || token.launchpad || token.lp || '').slice(0, 40),
+      opened: Number(token.open_timestamp_us || token.open_timestamp || token.ot),
+    }));
+    document.documentElement.setAttribute('data-gdh-graduation', JSON.stringify({ source, items }));
+    try { document.dispatchEvent(new Event('gdh-graduation')); }
+    finally { document.documentElement.removeAttribute('data-gdh-graduation'); }
+  }
+
+  function forwardGraduationMessage(data) {
+    if (typeof data !== 'string' || (!data.includes('trenches_delta') && !data.includes('trs_delta') && !data.includes('new_launched_info'))) return;
+    let msg;
+    try { msg = JSON.parse(data); } catch { return; }
+    const rows = [];
+    if (msg?.channel === 'trenches_delta' || msg?.channel === 'trs_delta') {
+      for (const batch of Array.isArray(msg.data) ? msg.data : [msg.data]) {
+        if (!String(batch?.fid).includes('_cp_') || !Array.isArray(batch.a) || !Array.isArray(batch.t)) continue;
+        const added = new Set(batch.a);
+        for (const row of batch.t) {
+          if (row?.f && added.has(row.a)) rows.push({ token: row.f, address: row.a, chain: row.c || row.n || row.f.n });
+        }
+      }
+    } else if (msg?.channel === 'new_launched_info' && Array.isArray(msg.data)) {
+      for (const token of msg.data) {
+        if (token?.ba) rows.push({ token, address: token.ba, chain: token.c });
+      }
+    }
+    publishGraduationRows(rows, 'ws');
+  }
+
+  // SharedWorker connections do not pass through window.WebSocket. Reuse the
+  // mounted cards' decoded objects, matching the actual link even on recycled rows.
+  const graduatedCards = new WeakMap();
+  let graduationScanAt = 0;
+  function scanGraduationCards() {
+    if (!graduationBridgeOn) return;
+    const now = Date.now();
+    if (now - graduationScanAt < 1000) return;
+    graduationScanAt = now;
+    const rows = [];
+    for (const card of document.querySelectorAll('[data-testid="trench-token-card"], [data-sentry-source-file="TokenItem.tsx"][href*="/token/"]')) {
+      const link = card.getAttribute('href') || card.querySelector('a[href*="/token/"]')?.getAttribute('href');
+      const match = link?.match(/\/(bsc|sol)\/token\/([a-zA-Z0-9]+)(?:[/?#]|$)/);
+      if (!match || graduatedCards.get(card) === match[0]) continue;
+      const [, chain, address] = match;
+      const key = Object.keys(card).find(k => k.startsWith('__reactFiber$'));
+      let fiber = key && card[key];
+      find: for (let i = 0; fiber && i < 14; i++, fiber = fiber.return) {
+        for (const props of [fiber.memoizedProps, fiber.alternate?.memoizedProps]) {
+          if (!props) continue;
+          for (const token of [props, props.data, props.item, props.token, props.data?.token, props.item?.token]) {
+            if (!token?.address || !(Number(token.open_timestamp_us || token.open_timestamp) > 0)
+                || !(token.launchpad_platform || token.launchpad)) continue;
+            const same = chain === 'bsc' ? String(token.address).toLowerCase() === address.toLowerCase() : token.address === address;
+            if (!same || (token.chain && token.chain !== chain)) continue;
+            rows.push({ token, address, chain });
+            graduatedCards.set(card, match[0]);
+            break find;
+          }
+        }
+      }
+    }
+    publishGraduationRows(rows, 'cards');
   }
 
   // 战壕卡：GMGN 自己写的 testid 优先，构建期的 sentry 标记作兼容
@@ -203,12 +585,10 @@
   // 也当成持仓行收进暴涨提醒清单，弹出"自己根本没有的币"。
   // 锚点取自真实页面实测：持仓行的 data-sentry-source-file 是
   // PositionTableColumns{Sol,Evm,...}.tsx，外层是 <table> + virtuoso 滚动容器。
-  const HOLDING_PANEL_SELECTOR = '[data-sentry-source-file^="PositionTable"], [data-sentry-source-file="Holding.tsx"]';
+  const HOLDING_PANEL_SELECTOR = '[data-testid="position-table-floating"], [data-sentry-source-file^="PositionTable"], [data-sentry-source-file="Holding.tsx"]';
   const HOLDING_ROW_FALLBACK = 'a[href*="/token/"]';
   const TRACKER_ITEM_SELECTOR = '[data-sentry-component="TrackerListItem"]';
   const TRACKER_TABLE_ITEM_SELECTOR = '[data-sentry-component="TrackingBody"] [data-sentry-component="TableItem"][href*="/token/"]';
-  // 代币页「持有者」表格的行（实测自线上 DOM，不是紧凑列表的 HolderItemView）
-  const HOLDER_ROW_SELECTOR = '[data-testid="token-detail-holders-row"]';
   const ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
   let scanScheduled = false;
 
@@ -498,31 +878,35 @@
       const n = Number(v);
       return Number.isFinite(n) && n >= 0 ? n : 0;
     };
-    const balance = num(hit.balance) || num(hit.amount_cur) || num(hit.amount);
+    const balance = num(hit.balance ?? hit.amount_cur ?? hit.amount);
     if (!balance) return 0; // 已清仓只剩 history_* 时不是当前持仓
     const accuAmount = num(hit.accu_amount);
     const accuCost = num(hit.accu_cost);
     if (accuAmount && accuCost) return (accuCost + nonNegative(hit.accu_fee)) / accuAmount;
     const direct = num(hit.avg_cost);
     if (direct) return direct;
-    const total = num(hit.total_cost) || num(hit.cost) || num(hit.accu_cost);
-    if (total) return total / balance;
-    // 仅兼容仍把当前均价放在 history_avg_cost 的旧构建；上面的 balance 守卫确保
-    // 真正的已清仓历史记录不会进入提醒清单。
-    return num(hit.history_avg_cost);
+    return num(hit.total_cost) / balance;
   }
 
   function readHoldingToken(element) {
     const fiberKey = Object.keys(element).find((key) => key.startsWith('__reactFiber$'));
     if (!fiberKey) return null;
+    // 虚拟行换币后旧 fiber 可能仍在，禁止把上一个币或整张表的第一条记录当成本行。
+    const href = element.getAttribute?.('href') || element.querySelector?.('a[href*="/token/"]')?.getAttribute('href');
+    const route = href?.match(/\/([a-z0-9]+)\/token\/([^/?#]+)/i);
+    const expectedAddress = normalizeTokenStatAddress(route?.[2]);
     const pick = (value, depth) => {
-      if (!value || typeof value !== 'object' || depth > 4) return null;
+      if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 4) return null;
       // 光有 {chain,address,symbol} 不够——战壕卡/搜索结果的代币对象也长这样,
       // 曾把满屏别人的币当成"我的持仓"报暴涨。必须再带一个"我的余额"类字段。
-      if (value.address && value.symbol && value.chain
-        && (value.balance !== undefined || value.usd_value !== undefined
-          || value.amount !== undefined || value.holding !== undefined
-          || value.unrealized_profit !== undefined)) return value;
+      const token = value.token_basic_stats;
+      const address = normalizeTokenStatAddress(value.token_address || token?.address || value.address);
+      const chain = value.chain || token?.chain;
+      const symbol = token?.symbol || value.symbol;
+      if (address && symbol && chain && (value.balance != null || value.amount_cur != null || value.amount != null)) {
+        if (expectedAddress && (address !== expectedAddress || String(chain).toLowerCase() !== route[1].toLowerCase())) return null;
+        return { address, symbol, chain, balance: Number(value.balance ?? value.amount_cur ?? value.amount), cost: readHoldingCost(value) };
+      }
       let keys;
       try { keys = Object.keys(value); } catch { return null; }
       for (const key of keys.slice(0, 50)) {
@@ -543,11 +927,12 @@
         for (const props of [node.memoizedProps, node.pendingProps]) {
           const hit = pick(props, 0);
           if (hit) {
+            if (!(hit.balance > 0) || !Number.isFinite(hit.balance)) return null;
             return {
               chain: String(hit.chain || '').slice(0, 16),
               address: String(hit.address || '').slice(0, 64),
               symbol: String(hit.symbol || '').slice(0, 24),
-              cost: readHoldingCost(hit),
+              cost: hit.cost,
             };
           }
         }
@@ -604,6 +989,8 @@
           if (hit) {
             return {
               address: String(hit.base_address || hit.base_token?.address || hit.token_address || '').slice(0, 64),
+              ...(hit.base_name || hit.base_token?.name || hit.base_token_name
+                ? { name: String(hit.base_name || hit.base_token?.name || hit.base_token_name).slice(0, 64) } : {}),
               symbol: String(hit.base_symbol || hit.base_token?.symbol || '').slice(0, 24),
               chain: String(hit.chain || '').slice(0, 16),
               // 与原生 TrackerListItem / TableItem 相同的市值计算，不使用成交金额。
@@ -644,6 +1031,8 @@
     const data = suppliedData || readTrackerRecord(element);
     if (data && data.address) {
         setAttribute(element, 'data-gdh-track-addr', data.address);
+      if (data.name) setAttribute(element, 'data-gdh-track-name', data.name);
+      else element.removeAttribute('data-gdh-track-name');
       if (data.symbol) setAttribute(element, 'data-gdh-track-symbol', data.symbol);
       else element.removeAttribute('data-gdh-track-symbol');
       if (data.maker) setAttribute(element, 'data-gdh-track-maker', data.maker);
@@ -669,7 +1058,7 @@
     if (match) setAttribute(element, 'data-gdh-track-addr', match[2]);
     else element.removeAttribute('data-gdh-track-addr');
     for (const attr of [
-      'data-gdh-track-symbol', 'data-gdh-track-maker', 'data-gdh-track-nick',
+      'data-gdh-track-name', 'data-gdh-track-symbol', 'data-gdh-track-maker', 'data-gdh-track-nick',
       'data-gdh-track-chain', 'data-gdh-track-side', 'data-gdh-track-tx',
       'data-gdh-track-usd', 'data-gdh-track-ts', 'data-gdh-track-mc',
     ]) element.removeAttribute(attr);
@@ -724,50 +1113,7 @@
     setAttribute(element, 'data-gdh-hold-chain', data.chain);
     setAttribute(element, 'data-gdh-hold-addr', data.address);
     setAttribute(element, 'data-gdh-hold-symbol', data.symbol);
-    if (data.cost > 0) setAttribute(element, 'data-gdh-hold-cost', String(data.cost));
-  }
-
-  /**
-   * 代币页「持有者」表格行：字段实测自线上 DOM 的 React fiber ——
-   * { address, balance（持币数量）, amount_percentage（小数占比）, usd_value, ... }。
-   * 只把排序要用的持币数量和地址透出来，供插入 fomo 持仓者时定位。
-   */
-  function scanHolderRow(element) {
-    const fiberKey = Object.keys(element).find((key) => key.startsWith('__reactFiber$'));
-    if (!fiberKey) return;
-    const pick = (value, depth) => {
-      if (!value || typeof value !== 'object' || depth > 4) return null;
-      if (typeof value.address === 'string' && value.address && value.balance !== undefined) return value;
-      let keys;
-      try { keys = Object.keys(value); } catch { return null; }
-      for (const key of keys.slice(0, 50)) {
-        if (['_owner', 'return', 'child', 'sibling', 'alternate', 'stateNode'].includes(key)) continue;
-        let child;
-        try { child = value[key]; } catch { continue; }
-        if (child && typeof child === 'object') {
-          const hit = pick(child, depth + 1);
-          if (hit) return hit;
-        }
-      }
-      return null;
-    };
-    let fiber = element[fiberKey];
-    for (let level = 0; fiber && level < 12; level += 1) {
-      for (const node of [fiber, fiber.alternate]) {
-        if (!node) continue;
-        for (const props of [node.memoizedProps, node.pendingProps]) {
-          const hit = pick(props, 0);
-          if (hit) {
-            setAttribute(element, 'data-gdh-holder-addr', String(hit.address).slice(0, 64));
-            setAttribute(element, 'data-gdh-holder-balance', String(hit.balance ?? ''));
-            // 行里没有 total_supply，但 amount_percentage 是小数占比，可反推总量
-            if (hit.amount_percentage !== undefined) setAttribute(element, 'data-gdh-holder-pct', String(hit.amount_percentage));
-            return;
-          }
-        }
-      }
-      fiber = fiber.return;
-    }
+    setAttribute(element, 'data-gdh-hold-cost', data.cost > 0 ? String(data.cost) : '');
   }
 
   // 虚拟列表滚动时每帧回收/重建行，mutation 风暴会让 fiber 深遍历（每卡 16 层
@@ -845,6 +1191,7 @@
     scanScheduled = false;
     scanRafId = 0;
     scanWalletFollowControls();
+    try { scanPositionView(); } catch { /* A missing native table cannot block tracking. */ }
     const holdingRows = new Set(document.querySelectorAll(HOLDING_ROW_SELECTOR));
     // 兜底：持仓面板里指向代币页的链接，往上找到能读出 {chain,address,symbol} 的那层。
     // fiber 读不到就不标记，不会误伤别处（战壕/搜索的链接读不出这三件套）。
@@ -864,9 +1211,14 @@
       });
     });
     holdingRows.forEach(scanHoldingRow);
+    // 虚拟行重用时，失去持仓链接或余额的旧行不再参与兜底扫描。
+    document.querySelectorAll('[data-gdh-hold-addr]').forEach((row) => {
+      if (holdingRows.has(row)) return;
+      for (const key of ['chain','addr','symbol','cost']) row.removeAttribute('data-gdh-hold-' + key);
+    });
     scanTrackerRows();
-    document.querySelectorAll(HOLDER_ROW_SELECTOR).forEach(scanHolderRow);
     document.querySelectorAll(CARD_SELECTOR).forEach(scanCard);
+    if (graduationBridgeOn) scanGraduationCards();
     document.querySelectorAll(CALLOUT_SELECTOR).forEach((element) => {
       scanCallerElement(element, 'callout');
     });
@@ -959,7 +1311,11 @@
       attributeFilter: ['href', 'data-gmgn-fee-mode-card'],
     });
     scheduleScan();
-    window.setInterval(scheduleScan, 2500);
+    window.setInterval(() => {
+      if (document.visibilityState === 'hidden') {
+        try { scanPositionView(); } catch { /* Table may be unmounted. */ }
+      } else scheduleScan();
+    }, 2500);
   }
   if (document.documentElement) startDomScanner();
   else document.addEventListener('DOMContentLoaded', startDomScanner, { once: true });

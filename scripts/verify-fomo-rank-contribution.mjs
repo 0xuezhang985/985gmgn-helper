@@ -18,16 +18,16 @@ function take(name) {
 }
 assert.doesNotMatch(source,/\/v2\/leaderboard|\/api\/(?:extension\/fomo-rank|fomo-ranks)|accept-fomo-update-notice|fomo-rank-collect|gdh-fomo-ranks|fomoRankUpdatedAt|FOMO_COLLECT_BOARDS|collectFomoRankTask|fomoRankCollectorEligible|ensureFomoRankSnapshot|applyFomoRankSnapshotToEvent/);
 assert.match(source,/clearRetiredBoardState\(\)\.catch/);
-assert.match(take('fomoFetchTrending'),/\/proxy\/trendingTokens/);
-pass('扩展已移除公开榜单请求、采集任务、上传、旧授权与快照入口；热门币保留');
+assert.doesNotMatch(source,/fomoFetchTrending|\/proxy\/trendingTokens|prod-api\.fomo\.family/);
+pass('扩展已移除公开榜单请求、采集任务、上传、旧授权与快照入口；不再直连请求热门币');
 
 const old={
   enableFomoRankContribution:true, fomoRankCollectorConsentV1:{version:1,acceptedAt:1},
   fomoRankCollectorLastLeaseV1:'test', fomoRankSnapshotV1:{updatedAt:1,ranks:[]},
   fomoRankCollectorStatusV1:{status:'uploaded'},
 };
-const keep={enableFomoFeed:true,enableFomoTrending:true,enableFomoShareBadge:true,fomoTranslate:true,
-  fomoToken:{fixture:true},specialWallets:[],monitor985SessionV1:{fixture:true}};
+const keep={enableFomoFeed:true,enablePumpFeed:true,
+  specialWallets:[],monitor985SessionV1:{fixture:true}};
 const store={...keep,...old},reads=[],removed=[],cleared=[];
 let failOnce=true;
 const local={
@@ -51,7 +51,7 @@ assert.deepEqual(cleared,['985gmgn-fomo-rank-collect']);
 assert.deepEqual([...new Set(removed)].sort(),Object.keys(old).sort());
 assert.deepEqual(store,{...keep,retiredBoardsClearedV1:true});
 assert.ok(reads.every(k=>k==='retiredBoardsClearedV1'));
-pass('不读取旧授权或缓存内容；只移除旧榜单键和专用闹钟，失败可重试，不重置会话及推送');
+pass('不读取旧授权或缓存内容；只移除旧榜单键和专用闹钟，失败可重试，不重置 985 会话及推送');
 
 const endpoint='https://fixture.invalid/api/extension/events-stream';
 const stream=[

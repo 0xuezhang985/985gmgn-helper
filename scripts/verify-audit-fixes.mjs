@@ -71,7 +71,7 @@ function extractFunction(source, name) {
 }
 
 function evaluate(functions, expression, extras = {}) {
-  const context = vm.createContext({ GdhMonitorFeedFilters, monitor985ChannelPrefs: null, ...extras });
+  const context = vm.createContext({ URL, GdhMonitorFeedFilters, monitor985ChannelPrefs: null, ...extras });
   return vm.runInContext(`${functions.join('\n')}\n(${expression})`, context);
 }
 
@@ -86,9 +86,7 @@ await test('追踪与持仓不读取公开收益榜，也不显示旧快照或�
   assert.doesNotMatch(content, /FOMO_BOARD|FOMO_FEED_RANK_BOARD|fomoRankBoard|fomoFeedRankMark|gdh-fomo-ranks/);
   assert.doesNotMatch(background, /applyFomoRankSnapshotToEvent|fomoSseIngestRanks|fomoRankUpdatedAt/);
   assert.doesNotMatch(styles, /\.gdh-fomofeed__rank/);
-  assert.ok(content.includes('function onchainRank('));
-  assert.ok(content.includes('function attachFomoProfileTag('));
-  assert.doesNotMatch(content.match(/const FOMO_PROFILE_TAGS = (.*);/)[1], /:"[awmds]\d/);
+  assert.doesNotMatch(content, /function (?:onchainRank|attachFomoProfileTag)\(|FOMO_PROFILE_TAGS/);
 });
 
 await test('隐藏闪电交易按钮默认关闭且已保存选择仍优先', () => {
@@ -127,10 +125,10 @@ await test('持仓暴涨同时校验购买成本收益和最近 5 分钟涨幅',
   assert.equal(evaluate([fiveMinuteFn], "holdingFiveMinuteChange({ pct5m: -2 }, 1.05)"), -2);
   assert.equal(Number.isNaN(evaluate([fiveMinuteFn], "holdingFiveMinuteChange({}, 1.05)")), true);
   const handler = extractFunction(content, 'handleHoldingPriceUpdate');
-  assert.ok(handler.includes('holdingCostChange(price, meta?.cost)'));
-  assert.ok(handler.includes('holdingFiveMinuteChange(update, price)'));
+  assert.ok(handler.includes('holdingCostChange(price, meta.cost)'));
+  assert.ok(handler.includes('holdingFiveMinuteChange({ ...update, price5m }, price)'));
   assert.ok(handler.includes('pct5m > 0'));
-  assert.ok(content.includes('price5m: Number(p.price_5m)'));
+  assert.ok(bridge.includes('price5m: Number(p.price_5m)'));
 });
 
 await test('购买成本实质变化会重置提醒基准，微小数值抖动不会', () => {
@@ -139,12 +137,12 @@ await test('购买成本实质变化会重置提醒基准，微小数值抖动�
   assert.equal(evaluate([fn], 'holdingCostMateriallyChanged(1, 1.0005)'), false);
   assert.equal(evaluate([fn], 'holdingCostMateriallyChanged(1, 1.002)'), true);
   assert.equal(evaluate([fn], 'holdingCostMateriallyChanged(1, 0)'), false);
-  const put = extractFunction(content, 'putHolding');
-  assert.ok(put.includes('holdingAlertedAt.delete(key)'));
-  assert.ok(put.includes('holdingAlertLevel.delete(key)'));
-  const rebuild = extractFunction(content, 'rebuildHoldingWatch');
-  assert.ok(rebuild.includes('holdingCostMateriallyChanged(old.cost, item.cost)'));
-  assert.ok(rebuild.includes('if (next.has(key)) continue'));
+  const put = extractFunction(content, 'updateHoldingTotal');
+  assert.ok(put.includes('holdingCostMateriallyChanged(old.cost, cost)'));
+  assert.ok(put.includes('resetHoldingKey(key)'));
+  const reset = extractFunction(content, 'resetHoldingKey');
+  assert.ok(reset.includes('holdingAlertedAt.delete(key)'));
+  assert.ok(reset.includes('holdingAlertLevel.delete(key)'));
 });
 
 await test('持仓暴涨首包静默、越档提醒、回落后可再次提醒', () => {
@@ -159,31 +157,32 @@ await test('持仓暴涨首包静默、越档提醒、回落后可再次提醒',
   assert.deepEqual(JSON.parse(JSON.stringify(call('1', 5))), { nextLevel: 0, alert: false });
 });
 
-await test('持仓暴涨候选必须经当前正余额确认，清仓或接口失败不提醒', async () => {
-  const confirm = extractFunction(content, 'confirmHoldingStillOwned');
-  const run = (apiResult, stillCached = true) => evaluate(
-    [confirm],
-    "confirmHoldingStillOwned('bsc', 'bsc:0xabc')",
-    {
-      holdingAlertConfirming: new Set(),
-      syncHoldingWatchFromApi: async () => apiResult,
-      holdingWatchMap: new Map(stillCached ? [['bsc:0xabc', { cost: 1 }]] : []),
-    },
-  );
-  assert.equal(await run({ ok: true, present: true }), true);
-  assert.equal(await run({ ok: true, present: false }), false);
-  assert.equal(await run({ ok: false, present: false }), false);
-  assert.equal(await run({ ok: true, present: true }, false), false);
+await test('只复用原生持仓和价格，缺批、清仓、连接失效均不能触发', () => {
+  const confirm = extractFunction(content, 'confirmedHolding');
+  const run = (balance, status, unverified = false) => evaluate(
+    [confirm], "confirmedHolding('bsc', 'bsc:0xabc')", {
+      holdingWatchMap: new Map([['bsc:0xabc', {balance, unverified}]]),
+      nativeHoldingChains: new Map([['bsc',{keys:new Set(['bsc:0xabc']), wallets:new Set([1,2])}]]),
+      holdingSourceStatus: () => status,
+    });
+  assert.equal(run(1,'ok'),true);
+  assert.equal(run(0,'ok'),false);
+  assert.equal(run(1,'ok',true),false);
+  assert.equal(run(1,'stale'),false);
+  assert.equal(run(1,'partial'),false);
+  const monitor = content.slice(content.indexOf('  // ---- 持仓暴涨提醒 ----'), content.indexOf('  function scanRemindToasts('));
+  assert.ok(monitor.includes('confirmedHolding(chain, key)'));
+  assert.doesNotMatch(monitor, /\bfetch\s*\(|setInterval\(|new WebSocket|syncHoldingWatchFromApi|pollHoldingSurge/);
+  assert.ok(bridge.includes('response.clone().json()'));
+});
 
-  const handler = extractFunction(content, 'handleHoldingPriceUpdate');
-  assert.ok(handler.startsWith('async function'));
-  assert.ok(handler.includes('await confirmHoldingStillOwned(chain, key)'));
-  assert.ok(handler.indexOf('await confirmHoldingStillOwned') < handler.indexOf('showRemindCard'));
-  const sync = extractFunction(content, 'syncHoldingWatchFromApi');
-  assert.ok(sync.includes('if (!(balance > 0)) continue'));
-  assert.ok(sync.includes('present: expectedKey ? result.seen?.has(expectedKey) === true : null'));
-  const start = extractFunction(content, 'startHoldingPoll');
-  assert.ok(start.includes('await syncHoldingWatchFromApi()'));
+await test('转发图片使用 985 缓存，不自动向 FOMO 站点加载资源', () => {
+  const fn = extractFunction(background, 'monitorFeedImageUrl');
+  const image = url => evaluate([fn], 'monitorFeedImageUrl(input, true)', { input: url });
+  assert.equal(image('/media-cache/p.png'), 'https://www.985monitor.xyz/media-cache/p.png');
+  assert.equal(image('https://example.test/user.png'), 'https://example.test/user.png');
+  assert.equal(image('https://FOMO.family/avatar.png'), '');
+  assert.equal(image('https://cdn.fomo.family./avatar.png'), '');
 });
 
 await test('FOMO 退款/失败事件不再被未知类型过滤', () => {
@@ -406,11 +405,10 @@ await test('长期缓存按容量淘汰最老条目', () => {
   assert.equal(result.map, 'b,c');
   assert.equal(result.set, 'b,c');
   assert.ok(content.includes('setBoundedMap(fomoTrCache'));
-  assert.ok(content.includes('setBoundedMap(fomoPnlCache'));
+  assert.doesNotMatch(content, /fomoPnlCache/);
   assert.ok(content.includes('rememberBoundedSet(fomoFeedSeen'));
-  assert.ok(background.includes('setBoundedMap(fomoCache'));
+  assert.doesNotMatch(background, /fomoCache|supplyCache/);
   assert.ok(background.includes('setBoundedMap(flapCache'));
-  assert.ok(background.includes('setBoundedMap(supplyCache'));
 });
 
 await test('Robinhood 搜索底池优先使用当前池并兼容原生 ETH 与自定义计价币', () => {
@@ -695,7 +693,18 @@ await test('同一轮全量扫描复用追踪卡枚举并降低空闲兜底频�
   });
   assert.equal(`${result.same}|${result.first}|${result.third}|${result.calls}`, 'true|1|1|6');
   assert.match(content, /window\.setInterval\(\(\) => \{\s*if \(document\.visibilityState !== 'hidden'\) scanVisibleCards\(\);\s*\}, 2500\);/);
-  assert.match(bridge, /window\.setInterval\(scheduleScan, 2500\);/);
+  const scans = [];
+  let tick;
+  const page = { documentElement: {}, visibilityState: 'visible' };
+  evaluate([extractFunction(bridge, 'startDomScanner')], 'startDomScanner()', {
+    document: page, MutationObserver: class { observe() {} },
+    scheduleScan() { scans.push('all'); }, scanPositionView() { scans.push('positions'); },
+    window: { setInterval(callback, ms) { assert.equal(ms, 2500); assert.equal(tick, undefined); tick = callback; } },
+  });
+  tick();
+  page.visibilityState = 'hidden';
+  tick();
+  assert.deepEqual(scans, ['all', 'all', 'positions']);
 });
 
 await test('全部底池缓存有容量上限且 DeBot 滚动复用已知容器', () => {
@@ -1018,19 +1027,13 @@ await test('相似币浮窗默认开启（老用户一次性迁移）、设置�
   assert.match(styles, /\.gdh-similar-token__pool\s*\{/);
 });
 
-await test('GMGN 白色主题的 Fomo 标签与徽章颜色可配置且保持对比度', () => {
-  for (const id of ['fomo-label-color', 'rank-badge-color', 'marked-badge-color']) {
-    assert.ok(popupHtml.includes(`id="${id}"`));
-  }
+await test('白色主题保留标注徽章颜色，去掉直连专用颜色设置', () => {
+  assert.ok(popupHtml.includes('id="marked-badge-color"'));
+  assert.doesNotMatch(popupHtml, /id="(?:fomo-label|rank-badge)-color"/);
   assert.ok(popup.includes('badgeColorInputs'));
   assert.ok(popup.includes('badgeColors: Object.fromEntries'));
   const scanCards = extractFunction(content, 'scanCards');
-  for (const cssVar of ['--gdh-fomo-accent', '--gdh-rank-accent', '--gdh-marked-accent']) {
-    assert.ok(scanCards.includes(cssVar));
-  }
-  assert.match(styles, /html\[data-theme="light"\][\s\S]*?--gdh-fomo-ink:[^;]+#111827/);
-  assert.match(styles, /\.gdh-token-header-fomo[\s\S]*?var\(--gdh-fomo-ink\)/);
-  assert.match(styles, /\.gdh-fomo-rank[\s\S]*?var\(--gdh-rank-ink\)/);
+  assert.ok(scanCards.includes('--gdh-marked-accent'));
   assert.match(styles, /\.gdh-marked[\s\S]*?var\(--gdh-marked-ink\)/);
 
   const channel = (value) => {
@@ -1110,7 +1113,7 @@ await test('GMGN 默认站内导航不因暂未到目标路径而强制整页刷
   assert.equal(location.href, '');
 });
 
-await test('DeBot 只注入追踪、FOMO 与独立 Brew 浮窗模块', () => {
+await test('DeBot 只注入追踪、985 卡片与独立 Brew 浮窗模块', () => {
   assert.ok(manifest.host_permissions.includes('https://debot.ai/*'));
   const debotScripts = manifest.content_scripts.filter((entry) => entry.matches.includes('https://debot.ai/*'));
   assert.equal(debotScripts.length, 2);
@@ -1332,49 +1335,13 @@ await test('DeBot 特别关注置顶复刻原生行而不是重新拼文本卡',
   assert.ok(debotStyles.includes('.gdh-debot-special-pin-native'));
 });
 
-await test('DeBot FOMO 小窗复用现有接口且登录入口不展示推荐码', () => {
-  assert.ok(debotContent.includes("type: 'fomo-token-feed'"));
-  assert.ok(debotContent.includes("type: 'fomo-user-pnl'"));
-  assert.ok(debotContent.includes("type: 'token-supply'"));
-  assert.ok(debotContent.includes("open.href = 'https://fomo.family/';"));
-  assert.ok(debotContent.includes("window.open('https://fomo.family/r/Unipioneer'"));
-  assert.ok(!debotContent.includes("textContent = 'Unipioneer'"));
-  assert.ok(debotContent.includes("? '需要登录 fomo'"));
-  assert.ok(debotContent.includes("['确认已登录', '未登录就完成登录；已经登录则刷新一次页面']"));
-  assert.ok(debotContent.includes("['返回 DeBot', '插件会自动同步，不需要复制任何令牌']"));
-  assert.ok(debotStyles.includes('.gdh-debot-fomo__guide-steps'));
-  assert.ok(debotContent.includes("['holders', '持仓者']"));
-  assert.ok(debotContent.includes("['thesis', '观点']"));
-  assert.ok(debotContent.includes("['swaps', '交易']"));
-});
-
-await test('DeBot FOMO 持仓占比优先读取同源代币详情总供应量', async () => {
-  const fn = extractFunction(debotContent, 'loadDebotTokenSupply');
-  const address = '0xfdae23ce76018da62507bb5ef20e6ef5450e8312';
-  const cache = new Map();
-  const supply = await evaluate([fn], `loadDebotTokenSupply({ chain: 'robinhood', address: '${address}' })`, {
-    debotSupplyCache: cache,
-    location: { origin: 'https://debot.ai' },
-    normalizeAddress: (value) => String(value || '').toLowerCase(),
-    fetch: async (url, options) => {
-      assert.equal(url.origin, 'https://debot.ai');
-      assert.equal(url.pathname, '/api/dashboard/token/detail');
-      assert.equal(url.searchParams.get('chain'), 'robinhood');
-      assert.equal(url.searchParams.get('token'), address);
-      assert.match(url.searchParams.get('request_id'), /^gdh_/);
-      assert.equal(options.credentials, 'include');
-      return {
-        ok: true,
-        json: async () => ({ code: 0, data: { pair: { chain: 'robinhood', tokenAddress: address, totalSupply: 1_000_000_000 } } }),
-      };
-    },
-    URL,
-    Date,
-    Math,
-  });
-  assert.equal(supply, 1_000_000_000);
-  assert.equal(cache.get(`robinhood|${address}`).supply, 1_000_000_000);
-  assert.match(privacy, /DeBot 已公开展示的代币详情总供应量/);
+await test('两站移除直连面板和登录引导，985 转发的交易卡片仍可使用', () => {
+  for (const source of [content, debotContent]) {
+    assert.doesNotMatch(source, /fomo-token-feed|fomo-user-pnl|fomo-force-refresh|fomo-trending'|token-supply|enableFomoPanel|loadDebotTokenSupply/);
+    assert.doesNotMatch(source, /window\.open\(['"]https:\/\/fomo\.family/);
+    assert.match(source, /'fomo-feed'/);
+    assert.match(source, /'pump-feed'/);
+  }
 });
 
 await test('DeBot Robinhood 池资产按原生地址精确匹配 RWA 并显示同页浮窗', () => {
@@ -1662,89 +1629,11 @@ await test('FOMO 插卡按账号名单、屏蔽、类型、代币和最低成交
   assert.equal(run({ ...base, globalTradeMinUsd: 30 }), false);
 });
 
-await test('FOMO keeper 由真实后台页承担且禁止 Chrome 丢弃', async () => {
-  const calls = [];
-  const chrome = { storage: { session: { get: async () => ({}), set: async () => {} } }, tabs: {
-    query: async () => [],
-    get: async id => ({ id, url: 'https://fomo.family/token?gdh_keeper=1', pinned: true }),
-    create: async (options) => { calls.push(['create', options]); return { id: 7, url: options.url, discarded: false }; },
-    update: async (id, options) => { calls.push(['update', id, options]); return { id, url: 'https://fomo.family/token?gdh_keeper=1', discarded: false }; },
-    reload: async () => {},
-  } };
-  const fn = ['fomoTabUrl', 'fomoSelectSdkOwner', 'fomoEnsureSdkOwner'].map(name => extractFunction(background, name)).join('\n');
-  const result = evaluate([fn], 'fomoEnsureSdkOwner(true)', {
-    chrome, URL,
-    FOMO_KEEPER_STATE_KEY: 'fomoKeeperTabsV1', fomoOwnerInFlight: null,
-    fomoSdkAccess: async () => ({ status: 'not-ready' }),
-    FOMO_KEEPER_URL: 'https://fomo.family/token?gdh_keeper=1',
-    fomoOpenTabs: async () => [],
-    fomoAuthNote: async () => {},
-  });
-  await result;
-  assert.equal(calls[0][1].active, false);
-  assert.equal(calls[0][1].pinned, true);
-  assert.equal(calls[1][2].autoDiscardable, false);
-  const frozenCalls = [];
-  const frozenChrome = { storage: chrome.storage, tabs: {
-    query: async () => [],
-    get: chrome.tabs.get,
-    create: async (options) => { frozenCalls.push(['create', options]); return { id: 8, url: options.url, discarded: false }; },
-    update: async (id, options) => ({ id, url: 'https://fomo.family/token?gdh_keeper=1', discarded: false, ...options }),
-    reload: async () => {},
-  } };
-  await evaluate([fn], 'fomoEnsureSdkOwner(true)', {
-    chrome: frozenChrome, URL,
-    FOMO_KEEPER_STATE_KEY: 'fomoKeeperTabsV1', fomoOwnerInFlight: null,
-    fomoSdkAccess: async () => ({ status: 'not-ready' }),
-    FOMO_KEEPER_URL: 'https://fomo.family/token?gdh_keeper=1',
-    fomoOpenTabs: async () => [{ id: 3, url: 'https://fomo.family/', discarded: false, status: 'complete' }],
-    fomoAuthNote: async () => {},
-  });
-  assert.equal(frozenCalls.length, 1);
-  const closed = [];
-  const heartbeatFn = extractFunction(background, 'recordFomoPageHeartbeat');
-  await evaluate([heartbeatFn], "recordFomoPageHeartbeat({ visible: true, keeper: false }, { tab: { id: 10, url: 'https://fomo.family/' } })", {
-    URL,
-    Date,
-    chrome: { storage: { local: { set: async () => {} } }, tabs: { remove: async (ids) => closed.push(...ids) } },
-    fomoOpenTabs: async () => [
-      { id: 10, url: 'https://fomo.family/' },
-      { id: 11, url: 'https://fomo.family/token?gdh_keeper=1' },
-    ],
-    fomoAuthNote: async () => {},
-  });
-  assert.deepEqual(closed, []); // 主页心跳不能关闭真实 SDK 守护页。
-});
-
-await test('FOMO HTTP 200 鉴权错误被识别', () => {
-  const fn = extractFunction(background, 'fomoBodyUnauthed');
-  assert.equal(evaluate([fn], "fomoBodyUnauthed({ success: false, statusCode: 401 })"), true);
-  assert.equal(evaluate([fn], "fomoBodyUnauthed({ statusCode: 403 })"), true);
-  assert.equal(evaluate([fn], "fomoBodyUnauthed({ error: 'unauthorized' })"), true);
-  assert.equal(evaluate([fn], "fomoBodyUnauthed({ message: 'Unauthenticated request' })"), true);
-  assert.equal(evaluate([fn], "fomoBodyUnauthed({ error: 'request headers too large' })"), false);
-  assert.equal(evaluate([fn], "fomoBodyUnauthed({ success: true, statusCode: 200 })"), false);
-});
-
-await test('FOMO 非 2xx 的 430/431 unauthorized 也进入登录引导', async () => {
-  const bodyFn = extractFunction(background, 'fomoBodyUnauthed');
-  const responseFn = extractFunction(background, 'fomoResponseUnauthed');
-  const unauthorized = {
-    status: 431,
-    clone() { return this; },
-    async json() { return { error: 'unauthorized' }; },
-  };
-  const unrelated = {
-    status: 431,
-    clone() { return this; },
-    async json() { return { error: 'request headers too large' }; },
-  };
-  assert.equal(await evaluate([bodyFn, responseFn], 'fomoResponseUnauthed(response)', { response: unauthorized }), true);
-  assert.equal(await evaluate([bodyFn, responseFn], 'fomoResponseUnauthed(response)', { response: unrelated }), false);
-  assert.match(background, /if \(!res\.ok && unauthed && !token\)[\s\S]{0,160}reason: 'no-token'/);
-  assert.match(background, /unauthed \? \(token \? 'expired' : 'no-token'\)/);
-  // 插件自己的每小时额度在前面单独分支（budget-limited），fomo 的 429 仍映射为 rate-limited
-  assert.match(background, /reason: budgetLimited \? 'budget-limited' : rateLimited \? 'rate-limited'/);
+await test('升级不再申请 FOMO 专用权限、不再注册页面注入或保活', () => {
+  assert.doesNotMatch(JSON.stringify(manifest), /fomo\.family|fomo-early\.js/i);
+  assert.doesNotMatch(background, /fomo\.family|fomoKeepAlive|fomoForceRefresh|fomoAuthedFetch|gdh_keeper|fomo-page-heartbeat|fomo-force-refresh/);
+  assert.match(background, /retireDirectFomo\(\)\.catch/);
+  assert.doesNotMatch(extractFunction(background, 'retireDirectFomo'), /tabs\.|storage\.\w+\.get|enableFomoFeed|monitor985Session|enablePumpFeed/);
 });
 
 await test('后台不再裸调 Privy sessions 或携带公开标注口令', () => {
@@ -1757,14 +1646,6 @@ await test('下载页不使用 innerHTML 且严格绑定版本化同源文件名
   assert.ok(!site.includes('.innerHTML ='));
   assert.ok(site.includes('exe === expectedExe'));
   assert.ok(site.includes('zip === expectedZip'));
-});
-
-await test('FOMO 登录按钮无感使用推荐注册链接', () => {
-  const fn = extractFunction(content, 'buildFomoErrorBox');
-  assert.ok(fn.includes("link.href = 'https://fomo.family/';"));
-  assert.ok(fn.includes("window.open('https://fomo.family/r/Unipioneer', '_blank', 'noopener,noreferrer');"));
-  assert.ok(fn.includes("link.textContent = '打开 fomo 并登录 →';"));
-  assert.ok(!fn.includes("textContent = 'Unipioneer'"));
 });
 
 await test('下载同步脚本拒绝恶意版本参数', () => {
@@ -1796,40 +1677,6 @@ await test('/bgm 同步只使用 GitHub Release 原始资产并校验 SHA256', (
   assert.ok(publicVersion, 'public download version must be explicit');
   assert.ok(site.includes(`985gmgn-helper-setup-v${publicVersion}.exe`));
   assert.ok(site.includes(`985gmgn-helper-v${publicVersion}.zip`));
-});
-
-await test('Solana 供应量缓存键不再统一小写', () => {
-  assert.ok(background.includes("const normalizedAddress = looksEvm ? String(address).toLowerCase() : String(address);"));
-});
-
-await test('FOMO 持仓占比在 GMGN 同源页面取全链供应量', async () => {
-  const fn = extractFunction(content, 'loadFomoSupply');
-  assert.ok(fn.includes('https://gmgn.ai/api/v1/mutil_window_token_info?'));
-  assert.ok(fn.includes("body: JSON.stringify({ chain: route.chain, addresses: [route.address] })"));
-  assert.ok(fn.includes('item?.total_supply ?? item?.max_supply ?? item?.circulating_supply'));
-  assert.ok(fn.indexOf('await fetch(') < fn.indexOf("type: 'token-supply'"));
-  assert.ok(fn.includes('fomoStats.key === statKey'));
-
-  const address = '0xfdae23ce76018da62507bb5ef20e6ef5450e8312';
-  const stats = { key: `robinhood|${address}`, holders: null, thesisCount: null, supply: 0 };
-  let backgroundCalls = 0;
-  let renders = 0;
-  await evaluate([fn], `loadFomoSupply({ chain: 'robinhood', address: '${address}' })`, {
-    fomoStats: stats,
-    fomoSupplyLoadingKey: '',
-    gmgnApiQuery: () => 'device_id=live-page',
-    settings: {},
-    fetch: async () => ({
-      ok: true,
-      json: async () => ({ code: 0, data: [{ total_supply: '1000000000' }] }),
-    }),
-    chrome: { runtime: { sendMessage: async () => { backgroundCalls += 1; return { ok: false }; } } },
-    renderFomoStats: () => { renders += 1; },
-    renderTokenHeaderBadges: () => {},
-  });
-  assert.equal(stats.supply, 1_000_000_000);
-  assert.equal(backgroundCalls, 0);
-  assert.equal(renders, 1);
 });
 
 await test('FOMO 翻译只跳过纯中文，混合中英和日韩文字继续翻译', () => {
@@ -1868,21 +1715,12 @@ await test('FOMO 短句低置信度与语言检测器异常都有翻译语言回
   assert.equal(detectorFailed, 'en');
 });
 
-await test('FOMO 持仓占比以独立徽章显示在 GMGN 代币表头', () => {
+await test('代币页只保留标注人物与原生底池，不查询 FOMO 供应量或占比', () => {
   const scan = extractFunction(content, 'scanTokenHeaderBadges');
-  const render = extractFunction(content, 'renderTokenHeaderBadges');
-  const load = extractFunction(content, 'loadFomoHeaderStats');
-  // 原生底池徽章搬到底池徽章那一行后，GMGN 自己的地址锚点改由这个函数持有。
-  const nativePool = extractFunction(content, 'renderNativePoolBadge');
-  assert.ok(scan.includes('renderTokenHeaderBadges()'));
-  assert.ok(scan.includes('loadFomoHeaderStats(route)'));
-  assert.ok(scan.includes('renderNativePoolBadge(route)'));
-  assert.ok(nativePool.includes("#token-base-address[data-addr]"));
-  assert.ok(render.includes('`fomo ${fomoShare}`'));
-  assert.ok(load.includes("kind: 'holders'"));
-  assert.ok(load.includes('FOMO_REFRESH_MS'));
-  assert.match(styles, /\.gdh-token-header-badges\s*\{/);
-  assert.match(styles, /\.gdh-token-header-fomo\s*\{/);
+  assert.match(scan, /renderTokenMarkedBadge\(\)/);
+  assert.match(scan, /renderNativePoolBadge\(route\)/);
+  assert.doesNotMatch(content, /loadFomoHeaderStats|fomoHoldingSummary|enableFomoShareBadge/);
+  assert.doesNotMatch(background, /function (?:gmgnTokenSupply|tokenSupply)\(/);
 });
 
 await test('标注人物徽章显示合计持仓占比并兼容部分旧数据', () => {
@@ -1912,14 +1750,12 @@ await test('设置面板按职责分组并展示全部功能开关', () => {
     'enabled', 'show-dev-performance', 'show-dev-tooltip', 'enable-dev-bookmark',
     'enable-callout-blacklist', 'enable-manifesto-toast', 'enable-manifesto-tab',
     'enable-special-wallet', 'special-wallet-default-highlight', 'special-wallet-default-pin',
-    'enable-fomo-feed', 'enable-pump-feed', 'fomo-feed-chain-only', 'enable-fomo-panel',
-    'enable-fomo-trending',
-    'fomo-translate', 'enable-marked-holders', 'enable-merge-fomo-holders',
+    'enable-fomo-feed', 'enable-pump-feed', 'fomo-feed-chain-only', 'enable-marked-holders',
     'enable-flap-tax', 'enable-all-pools', 'enable-holding-surge',
     'enable-remind-alert', 'hide-lightning-trade', 'enable-brew-panel',
   ];
   ids.forEach((id) => assert.ok(popupHtml.includes(`id="${id}"`), `missing setting ${id}`));
-  assert.ok(popup.includes("fomoTranslate: document.querySelector('#fomo-translate')"));
+  assert.doesNotMatch(popupHtml, /id="(?:enable-fomo-(?:panel|trending)|enable-merge-fomo-holders)"/);
   assert.ok(popup.includes('addWalletStarPref: {'));
   assert.match(popupHtml, /<h2>Dev 与喊单<\/h2>/);
   assert.match(popupHtml, /<h2>追踪流与特别关注<\/h2>/);
@@ -2021,7 +1857,6 @@ await test('Brew 浮窗、设置、权限、隐私与发布包完整接线', () 
   }
   assert.match(brewStyles, /\.gdh-brew-launcher\s*\{[\s\S]*?bottom:\s*44px/);
   assert.match(brewStyles, /\.gdh-brew-launcher\.is-debot\s*\{[\s\S]*?bottom:\s*18px/);
-  assert.match(debotStyles, /\.gdh-debot-fomo-launcher\s*\{[\s\S]*?bottom:\s*60px/);
   assert.ok(popup.includes("enableBrewPanel: document.querySelector('#enable-brew-panel')"));
   assert.ok(releaseBuild.includes("'brew-content.js'"));
   assert.ok(releaseBuild.includes("'brew-styles.css'"));
@@ -2283,21 +2118,6 @@ await test('Brew 本地 GMGN 行情换算市值、涨幅与官方池字段', () 
   assert.equal(pair.dexId, 'pancake_v3');
 });
 
-await test('DeBot FOMO 翻译支持混合文本、缓存重绘和真实点击下载', () => {
-  const probe = extractFunction(debotContent, 'translationForeignProbe');
-  assert.equal(evaluate([probe], "translationForeignProbe('中文 HODL and wait')"), 'HODL and wait');
-  assert.equal(evaluate([probe], "translationForeignProbe('纯中文')"), '');
-  const paint = extractFunction(debotContent, 'paintTranslatedText');
-  assert.ok(paint.includes('element?.parentNode'));
-  assert.ok(!paint.includes('element.isConnected'));
-  assert.ok(debotContent.includes('primeVisibleTranslators(root);'));
-  assert.ok(debotContent.includes("new Set(['en', ...translationPendingLangs])"));
-  assert.ok(content.includes("new Set(['en', ...fomoTrPendingLangs])"));
-  assert.ok(!debotContent.includes("/[一-鿿]/.test(raw)"));
-  assert.ok(content.includes('primeVisibleFomoTranslators();'));
-  assert.ok(content.includes('`${fomoStats.thesisCount} 条观点`'));
-});
-
 await test('StonkFun RWA 目录只接受 xstock 且保留 Solana mint 大小写', () => {
   const fn = extractFunction(background, 'compactStonkfunRwaCatalog');
   const mint = 'XsaBXg8dU5cPM6ehmVctMkVqoiRG2ZjMo1cyBJ3AykQ';
@@ -2348,182 +2168,14 @@ await test('StonkFun 底池按精确 mint 匹配并在同页浮窗展示 Solana 
   assert.ok(show.includes("['底池创建'"));
 });
 
-await test('FOMO 当前热门通过用户登录态 POST 拉取并压缩公开代币字段', () => {
-  const fn = extractFunction(background, 'compactFomoTrendingItems');
-  const items = evaluate([fn], `compactFomoTrendingItems([
-    { change24: '-0.1307', holders: 100, liquidity: '2000', marketCap: '3000', priceUSD: '0.82', volume24: '4000', createdAt: 123,
-      token: { address: '0x39dbed3a2bd333467115de45665cc57f813c4571', networkId: 4663, symbol: 'PONS', name: 'Pons', info: { imageSmallUrl: 'https://img.example/pons.png' } } },
-    { change24: '0.2', marketCap: '5000', priceUSD: '0.01',
-      token: { address: '9cwDTUQAEp2917QFBXkatiiUkpqGrPLi2QfF5HsxTEii', networkId: 1399811149, symbol: 'MENTOS', name: 'Mentos', info: {} } },
-    { token: { address: 'bad', networkId: 4663, symbol: 'FAKE' } }
-  ])`);
-  assert.equal(items.length, 2);
-  assert.equal(items[0].chain, 'robinhood');
-  assert.equal(items[0].change24Ratio, -0.1307);
-  assert.equal(items[1].chain, 'sol');
-  assert.equal(items[1].address, '9cwDTUQAEp2917QFBXkatiiUkpqGrPLi2QfF5HsxTEii');
-  const fetchTrending = extractFunction(background, 'fomoFetchTrending');
-  assert.ok(fetchTrending.includes("'/proxy/trendingTokens'"));
-  assert.ok(fetchTrending.includes("{ method: 'POST' }"));
-  assert.ok(fetchTrending.includes("reason: 'no-token'"));
-  assert.ok(fetchTrending.includes('if (fomoTrendingPending) return fomoTrendingPending'));
-  assert.ok(fetchTrending.includes('fomoTrendingPending = null'));
-  assert.ok(background.includes("message?.type === 'fomo-trending'"));
-});
-
-await test('GMGN 热门面板新增 fomo 标签且登录失败时提供推荐登录引导', () => {
-  const mount = extractFunction(content, 'fomoTrendingMount');
-  const scan = extractFunction(content, 'scanFomoTrendingTab');
-  const poll = extractFunction(content, 'pollFomoTrending');
-  const render = extractFunction(content, 'renderFomoTrendingPanel');
-  const blockKey = extractFunction(content, 'fomoTrendingBlockKey');
-  assert.ok(mount.includes('[data-testid="filter-tag-trending"]'));
-  assert.ok(mount.includes('let cursor = tabs.parentElement'));
-  assert.ok(mount.includes('child.getBoundingClientRect().height >= 80'));
-  assert.ok(scan.includes("tab.textContent = 'fomo'"));
-  assert.ok(scan.includes('activateFomoTrending'));
-  const remove = extractFunction(content, 'removeFomoTrendingUi');
-  assert.ok(remove.includes('[data-testid="gdh-fomo-trending"], .gdh-fomo-trending-panel'));
-  assert.ok(remove.includes('.gdh-fomo-trending-native-hidden'));
-  assert.ok(poll.includes("type: 'fomo-trending'"));
-  assert.ok(render.includes("window.open('https://fomo.family/r/Unipioneer'"));
-  assert.ok(render.includes('gdhSpaNavigate(`/${targetChain}/token/${item.address}`)'));
-  assert.ok(render.includes('fomoTrendingItems.filter((item) => !isFomoTrendingBlocked(item))'));
-  assert.ok(render.includes("block.className = 'gdh-fomo-trending__block'"));
-  assert.ok(render.includes('blockFomoTrendingToken(item)'));
-  assert.ok(render.includes('persistFomoTrendingBlockedTokens([])'));
-  assert.ok(!render.includes('toggleBlockedToken(item.address, item.symbol)'));
-  const blockKeys = evaluate([blockKey], `({
-    bsc: fomoTrendingBlockKey(56, '0xAbCd'),
-    base: fomoTrendingBlockKey(8453, '0xAbCd'),
-    sol: fomoTrendingBlockKey(1399811149, 'AbCd'),
-  })`);
-  assert.deepEqual(JSON.parse(JSON.stringify(blockKeys)), {
-    bsc: '56:0xabcd', base: '8453:0xabcd', sol: '1399811149:AbCd',
-  });
-  assert.ok(styles.includes('.gdh-fomo-trending-native-hidden'));
-  assert.ok(styles.includes('.gdh-fomo-trending-panel.is-active'));
-  assert.ok(styles.includes('.gdh-fomo-trending__block'));
-  assert.ok(styles.includes('.gdh-fomo-trending__meta-actions'));
-  assert.ok(popup.includes("enableFomoTrending: document.querySelector('#enable-fomo-trending')"));
-  assert.ok(content.includes('enableFomoTrending: false'));
-  assert.ok(content.includes('fomoTrendingBlockedTokens: []'));
-});
-
-await test('FOMO 官方接口全局串行且 429 后断路退避', async () => {
-  const functions = [
-    extractFunction(background, 'fomoLoadRateLimit'),
-    extractFunction(background, 'fomoRetryAfterMs'),
-    extractFunction(background, 'fomoBackoffResponse'),
-    extractFunction(background, 'fomoLoadBudget'),
-    extractFunction(background, 'fomoBudgetWaitMs'),
-    extractFunction(background, 'fomoBudgetResponse'),
-    extractFunction(background, 'fomoQueuedFetch'),
-  ];
-  const persisted = [];
-  const result = await evaluate(functions, `(async () => {
-    let active = 0;
-    let maxActive = 0;
-    let calls = 0;
-    const request = async (status) => {
-      calls += 1;
-      active += 1;
-      maxActive = Math.max(maxActive, active);
-      await new Promise((resolve) => setTimeout(resolve, 8));
-      active -= 1;
-      return new Response('', {
-        status,
-        headers: status === 429 ? { 'Retry-After': '120' } : {},
-      });
-    };
-    const normal = await Promise.all([
-      fomoQueuedFetch(() => request(200)),
-      fomoQueuedFetch(() => request(200)),
-    ]);
-    const limited = await fomoQueuedFetch(() => request(429));
-    let blockedCalls = 0;
-    const blocked = await fomoQueuedFetch(() => {
-      blockedCalls += 1;
-      return request(200);
-    });
-    return {
-      maxActive,
-      calls,
-      normal: normal.map((response) => response.status),
-      limited: limited.status,
-      blocked: blocked.status,
-      blockedCalls,
-      synthetic: blocked.headers.get('X-GDH-Fomo-Backoff'),
-      retryAfter: Number(blocked.headers.get('Retry-After')),
-      persisted: persisted.filter((value) => 'fomoRateLimitStateV1' in value).length,
-      budgetWrites: persisted.filter((value) => 'fomoRequestBudgetV1' in value).length,
-    };
-  })()`, {
-    Response,
-    setTimeout,
-    FOMO_REQUEST_GAP_MS: 5,
-    FOMO_REQUEST_JITTER_MS: 0,
-    FOMO_HOURLY_BUDGET: 100,
-    FOMO_BUDGET_WINDOW_MS: 60 * 60 * 1000,
-    FOMO_BUDGET_KEY: 'fomoRequestBudgetV1',
-    fomoBudgetStamps: [],
-    fomoBudgetReady: null,
-    FOMO_429_BASE_MS: 60 * 1000,
-    FOMO_429_MAX_MS: 30 * 60 * 1000,
-    FOMO_RATE_LIMIT_KEY: 'fomoRateLimitStateV1',
-    fomoRequestTail: Promise.resolve(),
-    fomoNextRequestAt: 0,
-    fomoRateLimitUntil: 0,
-    fomoRateLimitLevel: 0,
-    fomoRateLimitLastAt: 0,
-    fomoRateLimitReady: null,
-    persisted,
-    chrome: {
-      storage: { local: {
-        get: async () => ({}),
-        set: async (value) => { persisted.push(value); },
-      } },
-    },
-  });
-  assert.equal(result.maxActive, 1);
-  assert.deepEqual([...result.normal], [200, 200]);
-  assert.equal(result.limited, 429);
-  assert.equal(result.blocked, 429);
-  assert.equal(result.blockedCalls, 0);
-  assert.equal(result.calls, 3);
-  assert.equal(result.synthetic, '1');
-  assert.ok(result.retryAfter >= 60);
-  assert.equal(result.persisted, 1);
-  assert.equal(result.budgetWrites, 3, '每次真实请求都要记入每小时额度');
-  assert.ok(background.includes("rateLimited ? 'rate-limited'"));
-  assert.ok(content.includes("reason === 'rate-limited'"));
-  assert.ok(debotContent.includes("reason === 'rate-limited'"));
-
-  const sharedState = { calls: 0 };
-  const shared = await evaluate(
-    [extractFunction(background, 'fomoFetchTokenShared')],
-    `(async () => {
-      const payload = { kind: 'holders', networkId: 56, tokenAddress: '0xabc' };
-      const values = await Promise.all([fomoFetchTokenShared(payload), fomoFetchTokenShared(payload)]);
-      return { values, pending: fomoTokenPending.size };
-    })()`,
-    {
-      fomoTokenPending: new Map(),
-      fomoFetchToken: async () => {
-        sharedState.calls += 1;
-        await new Promise((resolve) => setTimeout(resolve, 8));
-        return { ok: true, count: 1 };
-      },
-      setTimeout,
-    },
-  );
-  assert.equal(sharedState.calls, 1);
-  assert.equal(shared.values.length, 2);
-  assert.equal(shared.pending, 0);
-  assert.match(background, /FOMO_CACHE_MS = 90 \* 1000/);
-  assert.match(content, /FOMO_REFRESH_MS = 2 \* 60 \* 1000/);
-  assert.match(content, /FOMO_TRENDING_REFRESH_MS = 60 \* 1000/);
-  assert.match(debotContent, /PANEL_REFRESH_MS = 2 \* 60 \* 1000/);
+await test('不再调度 FOMO 热门或直连请求，后台保留更新与 985 同步闹钟', () => {
+  assert.doesNotMatch(background, /fomoQueuedFetch|fomoFetchToken|fomoFetchTrending|FOMO_API|FOMO_KEEPALIVE_ALARM/);
+  assert.doesNotMatch(content, /fomoTrendingFooter|scanFomoPanel|FOMO_REFRESH_MS/);
+  assert.doesNotMatch(debotContent, /PANEL_REFRESH_MS|enableFomoPanel/);
+  for (const name of ['UPDATE_ALARM', 'MONITOR985_SYNC_ALARM']) {
+    assert.ok(background.includes('chrome.alarms.create(' + name));
+    assert.ok(background.includes('alarm.name === ' + name));
+  }
 });
 
 await test('GMGN 监控全链聚合完整接线且不触碰既有 FOMO/Pump 路径', () => {
@@ -2543,7 +2195,7 @@ await test('GMGN 监控全链聚合完整接线且不触碰既有 FOMO/Pump 路�
   assert.ok(monitorAggregateStyles.includes('[data-gdh-monitor-content-host="1"] > :not(.gdh-monitor-aggregate)'));
   assert.ok(monitorAggregate.includes("const NAV_ATTR = 'data-gdh-nav'"));
   assert.ok(monitorAggregate.includes("document.dispatchEvent(new Event('gdh-navigate'))"));
-  for (const selector of ['.gdh-fomo-trending-panel', '.gdh-monitor-aggregate', '.gdh-flap-row']) {
+  for (const selector of ['.gdh-monitor-aggregate', '.gdh-flap-row']) {
     assert.ok(content.includes(selector));
   }
   const scanner = extractFunction(bridge, 'startDomScanner');
@@ -2912,10 +2564,10 @@ await test('独立扫描异常不再阻断 FOMO/Pump 等后续模块', () => {
   const calls = [];
   const extras = { lastFullScanAt: 0, scanCostEma: 0, trackerCardsScanCache: null, trackerCardsScanCacheActive: false,
     CARD_SELECTOR: '.card', performance: { now: () => 1 }, document: { querySelectorAll: () => [], documentElement: { getAttribute() {}, setAttribute() {} } } };
-  for (const name of ['applyCardState','scanCalloutBlacklist','scanManifestoToasts','ensureManifestoTab','scanSpecialWallets','scanTrackerTokenRelations','scanTrackerSideColors','scanMarkedBadges','scanTokenHeaderBadges','scanFlapBadges','scanRobinhoodSearchBadges','scanRobinhoodRwaPoolLinks','scanFrontrunLightning','scanRemindToasts','scanHoldingSurge','scanFomoPanel','scanFomoTrendingTab','scanFomoTrendingFooter','scanFomoFeed','scanAllPools']) extras[name] = () => calls.push(name);
+  for (const name of ['applyCardState','scanCalloutBlacklist','scanManifestoToasts','ensureManifestoTab','scanSpecialWallets','scanTrackerTokenRelations','scanTrackerSideColors','sendTrackProjection','scanMarkedBadges','scanTokenHeaderBadges','scanFlapBadges','scanRobinhoodSearchBadges','scanRobinhoodRwaPoolLinks','scanFrontrunLightning','scanRemindToasts','scanHoldingSurge','ensureNotificationLauncher','scanFomoFeed','scanAllPools']) extras[name] = () => calls.push(name);
   extras.scanSimilarTokenPanel = () => { throw new Error('simulated DOM replacement'); };
   evaluate([extractFunction(content, 'scanVisibleCards')], 'scanVisibleCards()', extras);
-  assert.ok(calls.includes('scanFomoFeed') && calls.includes('scanAllPools'));
+  assert.ok(calls.includes('sendTrackProjection') && calls.includes('ensureNotificationLauncher') && calls.includes('scanFomoFeed') && calls.includes('scanAllPools'));
 });
 
 await test('原生黑名单只按链增删 ca，保留其它类别、满额拒绝且超时不写入', async () => {
