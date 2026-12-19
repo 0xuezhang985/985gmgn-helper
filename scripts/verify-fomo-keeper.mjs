@@ -149,11 +149,20 @@ chrome.tabs.sendMessage = async (id, msg, options) => {
   return { shown: true };
 };
 const surge = { type: 'holding-native-alert', hidden: true, item: {
-  href: '/bsc/token/0x' + 'c'.repeat(40), tag: '持仓暴涨', symbol: 'TOKEN', value: '+21%', extra: 'discard',
+  href: '/bsc/token/0x' + 'c'.repeat(40), tag: '持仓暴涨', symbol: 'TOKEN', value: '成本 +50.0% · 5m +10.0%', extra: 'discard',
 } };
 const sendSurge = id => new Promise(resolve => {
   chrome.runtime.onMessage.fire(surge, { ...sender, tab: { id, windowId: 7 } }, resolve);
 });
+local.holdingSurgeThreshold = 50;
+local.holdingSurge5mThreshold = 10;
+for (const [pct, pct5m] of [[undefined, undefined], [49.99, 15], [60, 9.99], [60, undefined]]) {
+  Object.assign(surge, { pct, pct5m });
+  assert.equal((await sendSurge(17)).accepted, false);
+}
+assert.equal(forwarded.length, 0);
+assert.ok(!local.notificationHistoryV1?.some(x => x.tag === surge.item.tag));
+Object.assign(surge, { pct: 50, pct5m: 10 });
 const accepted = await Promise.all([sendSurge(17), sendSurge(19)]);
 assert.equal(accepted.filter(x => x.accepted && x.forwarded).length, 1);
 assert.equal(forwarded.length, 1);

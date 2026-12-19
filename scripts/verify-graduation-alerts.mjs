@@ -103,7 +103,7 @@ try {
       forwardGraduationMessage(
         JSON.stringify({
           channel: 'new_launched_info',
-          data: [{ ba: sol, c: 'sol', lpp: 'Pump.fun', ot: t, s: 'SOL' }],
+          data: [{ ba: sol, c: 'sol', lpp: 'Pump.fun', ot: t, s: 'SOL', ct: t - 8000, bdrr: .1, hd: 80, t10: .15 }],
         }),
       );
     const flush = () => new Promise((res) => setTimeout(res, 0));
@@ -191,7 +191,7 @@ try {
     parallel: [1, 0, 0],
     sol: '/sol/token/' + 'aBcD'.repeat(9),
     dest: [5, 5, 5, 5, 5],
-    visible: 3,
+    visible: 5,
     chains: ['bsc', 'sol'],
   });
   console.log(
@@ -272,6 +272,118 @@ try {
     }),
     [null, false, false, true],
   );
+  // GMGN reports the same lp on ordinary Pump and Mayhem. Replay the actual
+  // subtypes observed for wApe and TRUMPX with current fixture timestamps.
+  const pumpOnly = await page.evaluate(async () => {
+    now += 2500;
+    const variants = [
+      { a: 'A8og5JiekGANVRqKPuGPpik5NeAoU2ZfFLtbG3bzpump', s: 'wApe', lpp: 'pump_mayhem' },
+      { a: '4p5gdtg4ZJr5b52kNionQpi8pwvU6MVL6BVyqzwrpump', s: 'TRUMPX', lpp: 'pump_mayhem' },
+      { a: 'A'.repeat(36), lpp: 'pump_agent' },
+      { a: 'B'.repeat(36), lpp: 'pump_mayhem_agent' },
+      { a: 'C'.repeat(36) }, // family only: neither confirms nor rules out Mayhem
+      { a: 'D'.repeat(36), launchpad_platform: 'Pump.fun', lpp: 'pump_mayhem' },
+    ].map(t => ({ lp: 'Pump.fun', ot: now, ...t }));
+    const ordinary = { a: 'E'.repeat(36), lp: 'pump', lpp: 'Pump.fun', ot: now, s: 'NORMAL', ct: now - 13000, bdrr: 0, hd: 80, t10: .2 };
+    const snapshot = tokens => graduationSnapshot({ data: [{ chain: 'sol', completed: { tokens } }] }, ['sol']);
+    const variantOnly = snapshot(variants);
+    const mixed = snapshot([...variants, ordinary]);
+    const valid = mixed.items.filter(t => graduationRow(t, now, false)).map(t => t.address);
+    forwardGraduationMessage(JSON.stringify({ channel: 'new_launched_info',
+      data: variants.map(t => ({ ...t, c: 'sol', ba: t.a })) }));
+    forwardGraduationMessage(JSON.stringify({ channel: 'trs_delta',
+      data: { fid: 'sol_cp_1', a: variants.map(t => t.a), t: variants.map(t => ({ c: 'sol', a: t.a, f: t })) } }));
+    for (const [index, label] of ['pump_mayhem', 'pump_agent', 'pump_mayhem_agent', '', 'Pump.fun'].entries()) {
+      const address = String(index + 1).repeat(36);
+      const card = document.createElement('a');
+      card.href = '/sol/token/' + address;
+      card.dataset.testid = 'trench-token-card';
+      card['__reactFiber$test'] = { memoizedProps: { item: {
+        address, symbol: 'CARD' + index, launchpad: 'Pump.fun', launchpad_platform: label, open_timestamp: now,
+        created_timestamp: now - 15000, bundler_trader_amount_rate: .1, holder_count: 100, top_10_holder_rate: .15,
+      } } };
+      document.body.appendChild(card);
+    }
+    scanGraduationCards();
+    submitGraduationRows(mixed.items, 'snapshot');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return {
+      variantOnly: variantOnly === null,
+      valid,
+      filters: req.params.find(p => p.chain === 'sol').completed.launchpad_platform,
+      stored: state.notificationHistoryV1.filter(t => t.id.startsWith('grad:sol:')).map(t => t.symbol).sort(),
+      seen: variants.some(t => graduationRecent.has('sol:' + t.a) || state.graduationSeenV1['sol:' + t.a]),
+    };
+  });
+  assert.deepEqual(pumpOnly, {
+    variantOnly: true, valid: ['E'.repeat(36)], filters: ['Pump.fun'], stored: ['CARD4', 'NORMAL'], seen: false,
+  });
+  console.log('PASS ordinary Pump only: GMGN filters, mixed snapshots, live deltas, cards, dedup and history');
+  const filterResults = await page.evaluate(async () => {
+    const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+    now += 20000;
+    const good = { ct: now - 5000, hd: 30, bdrr: '0.3999', t10: '0.50' };
+    const id = a => 'sol:' + a;
+    const seen = a => !!state.graduationSeenV1[id(a)];
+    const symbol = s => state.notificationHistoryV1.some(t => t.symbol === s);
+    const live = (a, s, fields) => forwardGraduationMessage(JSON.stringify({
+      channel: 'new_launched_info', data: [{ ba: a, s, c: 'sol', lpp: 'Pump.fun', ot: now, ...fields }],
+    }));
+    const snap = rows => submitGraduationRows(graduationSnapshot({data:[{chain:'sol', completed:{
+      tokens: rows.map(([a, s, fields]) => ({ a, s, lpp: 'Pump.fun', ot: now, ...fields })),
+    }}]}, ['sol']).items, 'snapshot');
+    const claude = 'ErpLqEnRVLYNbyNCDsbkdyh4HHyZXH9QRKHqkdXgpump';
+    const key = c => c.repeat(36);
+    const sentBefore = sent.length;
+    live(claude, 'Claude', { ct: now, hd: 13, bdrr: .896, t10: .897 });
+    live(key('G'), 'BUNDLE', { ...good, bdrr: .4 });
+    live(key('H'), 'FAST', { ...good, ct: (now - 4000) * 1000 });
+    live(key('J'), 'CONCENTRATED', { ...good, hd: 29 });
+    live(key('K'), 'INCOMPLETE', { ...good, bdrr: null });
+    live(key('L'), 'INVALID', { ...good, bdrr: '', ct: 0, hd: false, t10: 78 });
+    live(key('M'), 'PARTIAL-RISK', { bdrr: .9 });
+    const card = document.createElement('a');
+    card.href = '/sol/token/' + key('N');
+    card.dataset.testid = 'trench-token-card';
+    card['__reactFiber$test'] = { memoizedProps: { item: {
+      address: key('N'), symbol: 'BAD-CARD', launchpad_platform: 'Pump.fun', open_timestamp: now,
+      created_timestamp: now - 36000, holder_count: 100, top_10_holder_rate: .1, bundler_trader_amount_rate: .41,
+    } } };
+    document.body.appendChild(card);
+    scanGraduationCards();
+    await tick();
+    const noToast = sentBefore === sent.length;
+    const deferred = [key('K'), key('L')].every(a => !seen(a) && !graduationRecent.has(id(a)));
+    const blocked = [claude, ...[...'GHJMN'].map(key)].every(seen);
+    graduationRecent.clear(); // Another tab sees later values, including lower bundled ownership.
+    snap([[claude, 'Claude', { ...good, ct: now, hd: 118, bdrr: .4445, t10: .5583 }],
+      [key('G'), 'BUNDLE', good], [key('K'), 'RECOVERED', good], [key('P'), 'SNAP-BAD', { ...good, bdrr: .7 }],
+      [key('Q'), 'SMALL', { ...good, hd: 12, t10: .4999, bdrr: 0 }]]);
+    await tick();
+    state.graduatePumpBundle = 65;
+    state.graduatePumpMinSeconds = 15;
+    state.graduatePumpMinHolders = 60;
+    state.graduatePumpTop10 = 30;
+    live(key('R'), 'CUSTOM-PASS', { ...good, ct: now - 15000, bdrr: .60, hd: 60 });
+    live(key('S'), 'CUSTOM-FAST', good);
+    live(key('T'), 'CUSTOM-TOP', { ...good, ct: now - 15000, hd: 45, t10: .31 });
+    live(key('U'), 'CUSTOM-BUNDLE', { ...good, ct: now - 15000, hd: 60, bdrr: .65 });
+    await tick();
+    state.graduatePumpFilter = false;
+    live(key('V'), 'UNFILTERED', {});
+    await tick();
+    delete state.graduatePumpFilter;
+    state.graduatePumpBundle = state.graduatePumpMinSeconds = state.graduatePumpMinHolders = 0;
+    live(key('W'), 'ZERO', {});
+    await tick();
+    return { noToast, deferred, blocked,
+      accepted: ['RECOVERED','SMALL','CUSTOM-PASS','UNFILTERED','ZERO'].filter(symbol),
+      wrong: ['Claude','BUNDLE','FAST','CONCENTRATED','PARTIAL-RISK','BAD-CARD','INVALID','INCOMPLETE',
+        'SNAP-BAD','CUSTOM-FAST','CUSTOM-TOP','CUSTOM-BUNDLE'].filter(symbol) };
+  });
+  assert.deepEqual(filterResults, { noToast: true, deferred: true, blocked: true,
+    accepted: ['RECOVERED','SMALL','CUSTOM-PASS','UNFILTERED','ZERO'], wrong: [] });
+  console.log('PASS Pump bundle filter: three sources, missing fields, thresholds, custom/off, no cross-tab replay');
   assert.deepEqual(errors, []);
   console.log(
     'PASS native alert entry, separate local list, open token, original controls and clear without replay',

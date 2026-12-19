@@ -157,6 +157,10 @@ try {
   pp.setDefaultTimeout(5800);
   await pp.goto('chrome-extension://' + id + '/popup.html');
   await pp.locator('#graduate-four').check({ force: true });
+  await pp.locator('#graduate-pump').check({ force: true });
+  assert.equal(await pp.locator('#graduate-pump-filter').isChecked(), true);
+  await pp.locator('#holding-surge-threshold').selectOption('50');
+  await pp.locator('#holding-surge-5m').selectOption('10');
   await pp.locator('#save').click();
   await pp.waitForFunction(() => chrome.storage.local.get('graduateFour').then((x) => x.graduateFour === true));
   const g = await ctx.newPage();
@@ -204,15 +208,18 @@ try {
   push('trenches_delta', [
     { fid: 'bsc_cp_1', a: [ca], t: [{ c: 'bsc', a: ca, f: { lpp: 'fourmeme', s: 'GRAD', ot: Date.now() } }] },
   ]);
-  push('token_stat', [{ n: 'bsc', a: holding, p: 1.26, p5m: 1.01 }]);
+  push('token_stat', [{ n: 'bsc', a: holding, p: 1.49, p5m: 1 }]);
+  push('token_stat', [{ n: 'bsc', a: holding, p: 1.52, p5m: 1.5 }]);
+  push('token_stat', [{ n: 'bsc', a: holding, p: 1.50, p5m: 1.50 / 1.1 }]);
   await surges.first().waitFor();
-  assert.match(await surges.first().innerText(), /\+26\.0%/); // average cost across both batches = $1
+  assert.match(await surges.first().innerText(), /\+50\.0%/); // average cost across both batches = $1
+  assert.match(await surges.first().innerText(), /\+10\.0%/);
   assert.equal(await cards.count(), 1);
   push('wallet_trade_data', [balance(wallets[0], 102, 0), balance(wallets[10], 102, 0)]);
   await coverage(1, 1);
   // Delayed older balance must not resurrect the token after both wallets exit.
   push('wallet_trade_data', [balance(wallets[0], 101, 10)]);
-  await g.waitForFunction(() => window.frames === 5);
+  await g.waitForFunction(() => window.frames === 7);
   assert.equal(await g.evaluate(() => window.leakedWallet), false);
   await coverage(1, 1);
   await g.locator('.gdh-remind-card__close').evaluateAll((nodes) => nodes.forEach((n) => n.click()));
@@ -225,6 +232,30 @@ try {
   );
   assert.deepEqual(tags.sort(), ['毕业提醒', '持仓暴涨'].sort());
   await coverage(1, 1);
+  const claude = 'ErpLqEnRVLYNbyNCDsbkdyh4HHyZXH9QRKHqkdXgpump';
+  const ordinary = 'h'.repeat(36);
+  const sendPump = (address, symbol, fields) => push('new_launched_info', [
+    { ba: address, c: 'sol', s: symbol, ot: Date.now(), lpp: 'Pump.fun', ...fields },
+  ]);
+  sendPump(claude, 'Claude', { ct: Date.now() - 12000, bdrr: .896, hd: 100, t10: .10 });
+  sendPump(ordinary, 'ORDINARY', { ct: Date.now() - 12000, bdrr: .12, hd: 100, t10: .10 });
+  await cards.filter({ hasText: 'ORDINARY' }).first().waitFor();
+  assert.equal(await cards.filter({ hasText: 'Claude' }).count(), 0);
+  const stored = await sw.evaluate(async () => chrome.storage.local.get(['graduationSeenV1','notificationHistoryV1']));
+  assert.ok(stored.graduationSeenV1['sol:' + claude], 'known risky graduation should be suppressed across tabs');
+  assert.equal(stored.notificationHistoryV1.some(x => x.symbol === 'Claude'), false);
+  assert.equal(stored.notificationHistoryV1.filter(x => x.symbol === 'ORDINARY').length, 1);
+  await pp.locator('#pump-filter-settings summary').click();
+  await pp.locator('#pump-bundle').fill('10');
+  await pp.locator('#save').click();
+  await pp.waitForFunction(() => chrome.storage.local.get('graduatePumpBundle').then(x => x.graduatePumpBundle === 10));
+  await pp.reload();
+  assert.equal(await pp.locator('#pump-bundle').inputValue(), '10');
+  await g.bringToFront();
+  sendPump('j'.repeat(36), 'CUSTOM-RISK', { ct: Date.now() - 12000, bdrr: .12, hd: 100, t10: .10 });
+  await pp.waitForFunction(() => chrome.storage.local.get('graduationSeenV1').then(x => x.graduationSeenV1['sol:' + 'j'.repeat(36)]));
+  assert.equal(await cards.filter({ hasText: 'CUSTOM-RISK' }).count(), 0);
+  console.log('PASS MV3 ordinary Pump filter (new launch, saved threshold after popup reload, no suppressed notifications)');
   assert.deepEqual(requests, walletGroups);
   assert.deepEqual(extra, []);
   assert.deepEqual(

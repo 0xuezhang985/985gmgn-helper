@@ -12,6 +12,13 @@ const fallbackVersion = site.match(/id="release-version">v(\d+\.\d+\.\d+)</)?.[1
 assert.ok(fallbackVersion, 'versioned static download fallback is required');
 const popup = read('popup.html');
 const manifest = JSON.parse(read('manifest.json'));
+// An unpublished extension must leave all download links on the last release.
+const versions = read('CHANGELOG.md').split(/\r?\n/);
+const local = versions.find(line => line.startsWith(`## v${manifest.version} (`))?.includes('本地试用，未发布');
+const publicVersion = local
+  ? versions.map(line => line.match(/^## v(\d+\.\d+\.\d+) \(\d{4}-\d{2}-\d{2}\)$/)?.[1]).find(Boolean)
+  : manifest.version;
+assert.equal(fallbackVersion, publicVersion);
 const sync = read('scripts/sync-bgm-download.py');
 const nginx = read('site/nginx-bettergmgn.conf');
 const pluginHome = 'https://www.985monitor.xyz/bgm';
@@ -64,7 +71,7 @@ try {
     assert.equal(await page.locator('#mac-ready').evaluate(el=>el.hidden), !ready);
     assert.equal(await page.locator('#mac-pending').evaluate(el=>el.hidden), ready);
     assert.equal(await page.locator('#mac-source').evaluate(el=>el.hidden), ready);
-    assert.ok((await page.locator('#mac-source').getAttribute('href')).endsWith('/blob/v'+manifest.version+'/native-updater/mac/README.md'));
+    assert.ok((await page.locator('#mac-source').getAttribute('href')).endsWith('/blob/v'+publicVersion+'/native-updater/mac/README.md'));
     assert.equal(await page.locator('#mac-package').getAttribute('href'),ready ? 'https://github.com/0xuezhang985/985gmgn-helper/releases/download/v0.46.99/985gmgn-helper-setup-v0.46.99.pkg' : null);
     assert.ok(requests.some(url => url.startsWith('https://bettergmgn.com/version.json?')));
     assert.ok(!requests.some(url => url.includes('untrusted.invalid')));

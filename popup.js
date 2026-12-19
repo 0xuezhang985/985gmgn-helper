@@ -21,8 +21,12 @@ const DEFAULTS = {
   graduateFour: false,
   graduateFlap: false,
   graduatePump: false,
+  graduatePumpFilter: true, graduatePumpBundle: 40, graduatePumpMinSeconds: 5,
+  graduatePumpMinHolders: 30, graduatePumpTop10: 50,
   holdingSurgeFollowApp: false,
-  holdingSurgePriceFallback: false,
+  holdingSurge5mThreshold: 5,
+  alertDurationSec: 15,
+  holdingSurgeHidePanel: false,
   enableHoldingSurge: true,
   holdingSurgeThreshold: 20,
   holdingSurgeCooldown: 60,
@@ -83,8 +87,9 @@ const featureInputs = {
   graduateFour: document.querySelector('#graduate-four'),
   graduateFlap: document.querySelector('#graduate-flap'),
   graduatePump: document.querySelector('#graduate-pump'),
+  graduatePumpFilter: document.querySelector('#graduate-pump-filter'),
   holdingSurgeFollowApp: document.querySelector('#holding-follow-app'),
-  holdingSurgePriceFallback: document.querySelector('#holding-price-fallback'),
+  holdingSurgeHidePanel: document.querySelector('#holding-hide-panel'),
   enableHoldingSurge: document.querySelector('#enable-holding-surge'),
   enableMarkedHolders: document.querySelector('#enable-marked-holders'),
   enableFlapTax: document.querySelector('#enable-flap-tax'),
@@ -115,6 +120,22 @@ const badgeColorInputs = {
   marked: document.querySelector('#marked-badge-color'),
 };
 const surgeThresholdInput = document.querySelector('#holding-surge-threshold');
+// Keep all settings and drafts mounted when jumping between sections.
+const sectionLinks = [...document.querySelectorAll('.settings-nav a')];
+function syncSectionLink() {
+  const active = sectionLinks.findLast(link => document.querySelector(link.hash).getBoundingClientRect().top <= 60) || sectionLinks[0];
+  for (const link of sectionLinks) {
+    if (link === active) link.setAttribute('aria-current', 'location');
+    else link.removeAttribute('aria-current');
+  }
+}
+if (sectionLinks.length) {
+  document.addEventListener('scroll', syncSectionLink, { passive: true });
+  syncSectionLink();
+}
+
+const surge5mInput = document.querySelector('#holding-surge-5m');
+const durationInput = document.querySelector('#alert-duration-sec');
 const surgeCooldownInput = document.querySelector('#holding-surge-cooldown');
 const similarTokenCacheInput = document.querySelector('#similar-token-cache-minutes');
 const transparencyInputs = {
@@ -361,13 +382,38 @@ function formatDevList(entries) {
     .join('\n');
 }
 
+const pumpFilterInputs = {
+  graduatePumpBundle: document.querySelector('#pump-bundle'),
+  graduatePumpMinSeconds: document.querySelector('#pump-seconds'),
+  graduatePumpMinHolders: document.querySelector('#pump-holders'),
+  graduatePumpTop10: document.querySelector('#pump-top10'),
+};
+
+function renderPumpFilterSummary() {
+  const summary = document.querySelector('#pump-filter-summary');
+  const [bundle, seconds, holders, top10] = Object.values(pumpFilterInputs).map(input => input.valueAsNumber);
+  if (!featureInputs.graduatePumpFilter.checked) summary.textContent = '过滤已关闭';
+  else if (Object.values(pumpFilterInputs).some(input => !input.validity.valid)) summary.textContent = '请检查参数';
+  else summary.textContent = [
+    bundle && '捆绑 ≥' + bundle + '%',
+    seconds && '耗时 <' + seconds + 's',
+    holders && top10 && ('<' + holders + '人且前十 ≥' + top10 + '%'),
+  ].filter(Boolean).join(' · ') || '未启用规则';
+}
+
+function setPumpInput(key, value) {
+  const input = pumpFilterInputs[key];
+  input.value = Number.isInteger(value) && value >= 0 && value <= Number(input.max) ? value : DEFAULTS[key];
+}
+
 // Track explicit user edits, not the stale snapshot from when this popup opened.
 const settingEdits = new Map();
 let settingEditRevision = 0;
 const settingControls = {
-  ...featureInputs, ...transparencyInputs,
+  ...featureInputs, ...transparencyInputs, ...pumpFilterInputs,
   watchedDevs: devListInput, highlightColor: colorInput,
   holdingSurgeThreshold: surgeThresholdInput, holdingSurgeCooldown: surgeCooldownInput,
+  holdingSurge5mThreshold: surge5mInput, alertDurationSec: durationInput,
   similarTokenCacheMinutes: similarTokenCacheInput, flapRpc: flapRpcInput,
   markedHolders: markedListInput,
   ...Object.fromEntries(Object.entries(badgeColorInputs).map(([key, input]) => [`badgeColors.${key}`, input])),
@@ -386,6 +432,20 @@ for (const [key, input] of Object.entries(settingControls)) {
     refreshAlertHealth();
   });
 }
+for (const input of [featureInputs.graduatePumpFilter, ...Object.values(pumpFilterInputs)]) {
+  input.addEventListener('input', renderPumpFilterSummary);
+}
+document.querySelector('#pump-filter-reset').addEventListener('click', () => {
+  featureInputs.graduatePumpFilter.checked = true;
+  settingEdits.set('graduatePumpFilter', ++settingEditRevision);
+  for (const key of Object.keys(pumpFilterInputs)) {
+    setPumpInput(key, DEFAULTS[key]);
+    settingEdits.set(key, ++settingEditRevision);
+  }
+  renderPumpFilterSummary();
+  refreshAlertHealth();
+});
+
 window.setInterval(() => { if (!document.hidden) refreshAlertHealth(); }, 6000);
 
 // Keep the general save bar in normal flow while the independent strategy editor is in view.
@@ -405,6 +465,8 @@ chrome.storage.local.get(DEFAULTS, (stored) => {
   }
   renderGmgnHoldingSyncState(lastHoldingAppState);
   refreshAlertHealth();
+  for (const key of Object.keys(pumpFilterInputs)) setPumpInput(key, stored[key]);
+  renderPumpFilterSummary();
   for (const key of Object.keys(transparencyInputs)) setTransparencyInput(key, stored[key]);
   devListInput.value = formatDevList(
     Array.isArray(stored.watchedDevs) ? stored.watchedDevs : [],
@@ -416,6 +478,8 @@ chrome.storage.local.get(DEFAULTS, (stored) => {
     input.value = storedBadgeColors[key] || DEFAULTS.badgeColors[key];
   }
   surgeThresholdInput.value = String(stored.holdingSurgeThreshold || DEFAULTS.holdingSurgeThreshold);
+  surge5mInput.value = String(stored.holdingSurge5mThreshold || DEFAULTS.holdingSurge5mThreshold);
+  durationInput.value = String(stored.alertDurationSec || DEFAULTS.alertDurationSec);
   surgeCooldownInput.value = String(stored.holdingSurgeCooldown || DEFAULTS.holdingSurgeCooldown);
   similarTokenCacheInput.value = String([1, 5, 10, 30].includes(Number(stored.similarTokenCacheMinutes))
     ? Number(stored.similarTokenCacheMinutes) : DEFAULTS.similarTokenCacheMinutes);
@@ -453,11 +517,20 @@ chrome.storage.local.get({ monitor985SyncStateV1: null }, (stored) => {
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === 'local') {
+    for (const key of ['alertDurationSec', 'holdingSurge5mThreshold', 'holdingSurgeThreshold', 'holdingSurgeCooldown']) {
+      if (changes[key] && !settingEdits.has(key)) settingControls[key].value = String(changes[key].newValue ?? DEFAULTS[key]);
+    }
     for (const key of Object.keys(featureInputs)) {
       if (changes[key] && !settingEdits.has(key)) {
         const value = changes[key].newValue ?? DEFAULTS[key];
         featureInputs[key].checked = key === 'enableXxyyStyle' ? value === true : value;
       }
+    }
+    if (Object.keys(changes).some(key => key.startsWith('graduatePump'))) {
+      for (const key of Object.keys(pumpFilterInputs)) {
+        if (changes[key] && !settingEdits.has(key)) setPumpInput(key, changes[key].newValue);
+      }
+      renderPumpFilterSummary();
     }
     if ((changes.enableHoldingSurge && !settingEdits.has('enableHoldingSurge'))
       || (changes.holdingSurgeFollowApp && !settingEdits.has('holdingSurgeFollowApp'))) {
@@ -479,6 +552,14 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 saveButton.addEventListener('click', async () => {
   if (saveButton.disabled) return;
   if (!settingEdits.size) { setStatus('没有待保存的改动'); return; }
+  for (const [key, input] of Object.entries(pumpFilterInputs)) {
+    if (!settingEdits.has(key) || input.validity.valid) continue;
+    document.querySelector('#pump-filter-settings').open = true;
+    input.focus();
+    setStatus(`Pump 过滤参数需要填写 ${input.min}–${input.max} 的整数`, 'error');
+    return;
+  }
+  if (settingEdits.has('alertDurationSec') && !durationInput.reportValidity()) return;
   const parsed = parseDevList(devListInput.value);
   if (settingEdits.has('watchedDevs') && parsed.errors.length) {
     setStatus(`第 ${parsed.errors.join('、')} 行不是完整的 BSC 钱包地址`, 'error');
@@ -496,6 +577,7 @@ saveButton.addEventListener('click', async () => {
     ...Object.fromEntries(
       Object.entries(featureInputs).map(([key, input]) => [key, input.checked]),
     ),
+    ...Object.fromEntries(Object.entries(pumpFilterInputs).map(([key, input]) => [key, input.valueAsNumber])),
     watchedDevs: parsed.entries,
     ...Object.fromEntries(Object.entries(transparencyInputs).map(([key, input]) => [key, Number(input.value)])),
     highlightColor: colorInput.value || DEFAULTS.highlightColor,
@@ -504,6 +586,8 @@ saveButton.addEventListener('click', async () => {
         .map(([key, input]) => [key, input.value || DEFAULTS.badgeColors[key]]),
     ),
     holdingSurgeThreshold: Number(surgeThresholdInput.value) || DEFAULTS.holdingSurgeThreshold,
+    holdingSurge5mThreshold: Number(surge5mInput.value) || DEFAULTS.holdingSurge5mThreshold,
+    alertDurationSec: Number(durationInput.value) || DEFAULTS.alertDurationSec,
     holdingSurgeCooldown: Number(surgeCooldownInput.value) || DEFAULTS.holdingSurgeCooldown,
     similarTokenCacheMinutes: [1, 5, 10, 30].includes(Number(similarTokenCacheInput.value))
       ? Number(similarTokenCacheInput.value) : DEFAULTS.similarTokenCacheMinutes,

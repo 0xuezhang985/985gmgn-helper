@@ -14,6 +14,9 @@ try {
   const requests=[];
   await ctx.route('**/*',r=>{
     if (!r.request().isNavigationRequest()) {
+      if (r.request().url()==='https://img.gmgn.ai/tokens/example.png') {
+        return r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16" fill="orange"/></svg>'});
+      }
       requests.push(r.request().url().split('?')[0]);return r.abort();
     }
     return r.fulfill({contentType:'text/html',body:'<!doctype html><html lang="zh-CN"><head><style>body{background:#0b0b0b;color:#faf6ef;font:14px/1.48 sans-serif}.card{background:#131312;border:1px solid #353532;margin:12px;padding:12px;border-radius:9px;width:258px}.card header{color:#a1a1aa;font-size:12px;margin-bottom:6px} .em-body{background:#212120;padding:7px;} .ca-trade-btn{padding:1px 6px;border:1px solid #25567b;background:#142539;color:#8acefc;border-radius:5px;text-decoration:none}</style></head><body><script>window.next={router:{push:async path=>{history.pushState({},"",path);return true}}}</script></body></html>'});
@@ -51,9 +54,81 @@ try {
   assert.equal(await main.locator('.em-body + .gdh-track-links a').getAttribute('href'),gm+'/sol/token/'+sol);
   assert.equal(await main.locator('.card').first().locator('.gdh-track-links a').count(),1);
   assert.ok(await main.evaluate(()=>[...document.querySelectorAll('.gdh-track-links')].every(r=>r.scrollWidth<=r.clientWidth+1)));
+  await main.waitForFunction(()=>document.querySelectorAll('.gdh-coin-moves .gdh-buy').length===4);
   const items=await worker.evaluate(async()=>(await chrome.storage.session.get('gdhTrackedTokensV1:regular'))['gdhTrackedTokensV1:regular']);
   assert.equal(items.length,2);
-  for(const item of items)assert.deepEqual(Object.keys(item).sort(),['address','chain','name','symbol','until']);
+  for(const item of items)assert.deepEqual(Object.keys(item).sort(),['address','at','chain','counts','logo','mc','name','symbol','until','validTo']);
+  assert.ok(!JSON.stringify(items).includes('fixture-maker'));
+  assert.deepEqual(items.find(i=>i.address===ca).counts,[0,0,0,0,1,0]);
+  const testCards = await main.evaluate(()=>{
+    const mk=(id,source,quote,text)=>{
+      const card=document.createElement('article');
+      card.className='card dc-card';
+      card.id=id; card.dataset.source=source; card.dataset.eventKey=id;
+      const btn='<button class="dc-translate">原文</button>';
+      const content='<span class="dc-original">'+text+'</span><div class="translation">一条译文</div>';
+      card.innerHTML='<header class="dc-head">Vlad Tenev <span class="dc-end">'+(quote?'':btn)+'</span></header>'+
+        (quote?'<div class="embed"><div class="em-handle">'+btn+'</div><div class="em-body dc-bilingual">'+content+'</div></div>':'<div class="body dc-bilingual">'+content+'</div>');
+      const toggle=card.querySelector('button');
+      toggle.onclick=()=>{toggle.textContent=card.querySelector('.dc-bilingual').classList.toggle('dc-show-original')?'译文':'原文'};
+      document.body.append(card);return id;
+    };
+    return [mk('reply','twitter',true,'This is an INTERA update.'),mk('self','twitter',false,'$INTERA launches'),
+      mk('tg','tg',false,'$INTERA launches'),mk('miss','twitter',false,'No match.')];
+  });
+  await main.evaluate(()=>document.querySelector('#reply').scrollIntoView({block:'start'}));
+  await main.waitForFunction(()=>document.querySelectorAll('.dc-show-original').length===2);
+  for (const id of testCards) assert.equal(await main.locator('#'+id+' .dc-show-original').count(),['reply','self'].includes(id)?1:0);
+  await main.locator('#reply .dc-translate').click();
+  await trader.bringToFront();
+  await trader.evaluate(({ca})=>{
+    const insert=(maker,side,flag,delay)=>{
+      const row=document.createElement('div');row.setAttribute('data-sentry-component','TrackerListItem');
+      row.__reactFiber$fixture={memoizedProps:{record:{chain:'robinhood',maker,side,is_open_or_close:flag,
+        base_symbol:'INTERA',base_name:'Intera Network',base_address:ca,base_logo:'https://img.gmgn.ai/tokens/example.png',
+        price_usd:0.000253,base_total_supply:1000000000,timestamp:Math.floor(Date.now()/1000)-delay}}};
+      document.body.append(row);
+    };
+    insert('second','buy',1,30);insert('second','buy',0,15);
+    insert('third','sell',1,5);insert('fourth','buy',1,60);insert('old','buy',1,4000);
+    insert('fourth','buy',1,60);
+    document.dispatchEvent(new Event('gdh-track-request'));
+  },{ca});
+  const metrics=main.locator('#reply .gdh-coin-moves');
+  await main.waitForFunction(()=>document.querySelector('#reply .gdh-coin-moves')?.textContent.includes('清仓 1'));
+  assert.equal(await metrics.textContent(),'追踪 1h建仓 1加仓 1清仓 1买入 1');
+  assert.equal(await main.locator('#reply .gdh-coin-mc').innerText(),'MC $253K');
+  await main.bringToFront();
+  await main.waitForFunction(()=>document.querySelector('#reply .gdh-coin-icon img')?.naturalWidth>0);
+  assert.equal(await main.locator('#reply .gdh-coin-icon img').getAttribute('referrerpolicy'),'no-referrer');
+  assert.equal(await main.locator('#reply .dc-show-original').count(),0);
+  assert.ok(await main.locator('#reply .gdh-track-entry').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+  // A full re-render must not undo a manual translation choice.
+  await main.evaluate(()=>{
+    const old=document.querySelector('#reply'),card=old.cloneNode(true);
+    card.querySelector('.gdh-track-links').remove();
+    card.querySelector('.dc-translate').onclick=()=>card.querySelector('.em-body').classList.toggle('dc-show-original');
+    old.replaceWith(card);
+  });
+  await main.waitForFunction(()=>document.querySelector('#reply .gdh-track-entry'));
+  assert.equal(await main.locator('#reply .dc-show-original').count(),0);
+  await main.locator('#reply .dc-translate').click();
+  assert.equal(await main.locator('#reply .dc-show-original').count(),1);
+  await main.evaluate(()=>{
+    const pin=document.querySelector('#miss');
+    pin.innerHTML='<header class="dc-head"><span class="dc-end"><button class="dc-translate">原文</button></span></header><div class="event-spotlight-pin"><div class="event-spotlight-value">INTERA</div></div>';
+    pin.scrollIntoView({block:'center'});
+    pin.querySelector('.dc-translate').onclick=()=>pin.querySelector('.event-spotlight-value').classList.toggle('dc-show-original');
+  });
+  await main.waitForFunction(()=>document.querySelector('#miss .gdh-track-entry'));
+  await main.evaluate(()=>{
+    const box=document.querySelector('#miss .event-spotlight-value');
+    box.classList.add('dc-bilingual');
+    box.innerHTML='<span class="dc-original">INTERA</span><div class="translation">译名</div>';
+  });
+  await main.waitForFunction(()=>document.querySelector('#miss .dc-show-original'));
+  assert.equal(await main.locator('#miss .gdh-track-entry').count(),1);
+  await main.evaluate(()=>{for(const id of ['reply','self','tg','miss'])document.getElementById(id).remove()});
   if(process.env.TRACK_PREVIEW)await main.screenshot({path:process.env.TRACK_PREVIEW,clip:{x:12,y:6,width:300,height:465}});
   await main.evaluate(()=>{
     const el=document.querySelector('.card:first-child .body');

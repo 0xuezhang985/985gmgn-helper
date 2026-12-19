@@ -5,26 +5,73 @@
   window.__gdhPageBridgeStarted = true;
 
   const trackerRecycler = globalThis.GdhTrackingRecycler?.create();
-  // Pass only public token fields through the bridge. Native lists are
-  // virtualized: the recycler sees more rows than the mounted DOM does.
+  // The wallet map never leaves GMGN. Only counts and public token metadata
+  // cross the bridge, not maker identities, amounts, or transaction history.
   let trackIndexAt = 0, trackIndexSignature = '', trackIndexSentAt = 0;
+  const observedTokens = new Map();
+  let trackFlushTimer;
+  function flushTrackedTokens() {
+    trackFlushTimer=0;
+    syncTrackerRecycler();
+  }
   function publishTrackedTokens(rows) {
-    const now = Date.now();
-    if (!rows.length || now - trackIndexAt < 700) return;
-    trackIndexAt = now;
-    const tokens = new Map();
+    const now = Date.now(), cutoff = now - 3600000;
+    if (!rows.length && !observedTokens.size) return;
     for (const row of rows) {
-      if (!row || !['buy','sell'].includes(row.side) ||
-          !(row.maker || row.maker_info_address || row.maker_info?.address) ||
-          !(Number(row.timestamp) > 0)) continue;
-      const address = row.base_address || row.base_token?.address || row.token_address;
+      if (!row || !['buy','sell'].includes(row.side)) continue;
+      let maker = row.maker || row.maker_info_address || row.maker_info?.address;
+      let address = row.base_address || row.base_token?.address || row.token_address;
       const chain = row.chain;
-      if (!chain || !address) continue;
+      if (!chain || !address || !maker || ![chain,address,maker].every(v=>typeof v==='string' && v.length<=64)) continue;
+      if (/^0x/i.test(address)) address=address.toLowerCase();
+      if (/^0x/i.test(maker)) maker=maker.toLowerCase();
+      const stamp = Number(row.timestamp);
+      const at = Math.round(stamp < 1e11 ? stamp*1000 : stamp);
+      if (!(at > cutoff && at <= now+30000)) continue;
       const key = chain + ':' + address;
-      if (tokens.has(key)) continue;
-      tokens.set(key, {chain, address, symbol:String(row.base_symbol || row.base_token?.symbol || '').slice(0,32),
-        name:String(row.base_name || row.base_token?.name || row.base_token_name || '').slice(0,64)});
-      if (tokens.size === 300) break;
+      const t = observedTokens.get(key) || {chain,address,wallets:new Map(),at:0};
+      if (!t.wallets.size) observedTokens.set(key,t);
+      const provisional = chain==='bsc' && row.commitment==='processed';
+      const flag = provisional ? null : row.is_open_or_close;
+      // GMGN new_holder/buy_more, sell_part/sell_all. Never guess on pending fills.
+      const action = row.side==='buy' ? (flag===1 ? 0 : flag===0 ? 1 : 4)
+        : (flag===1 ? 3 : flag===0 ? 2 : 5);
+      const prev=t.wallets.get(maker);
+      if (!prev || at>prev.at || (at===prev.at && prev.action>=4 && action<4)) {
+        if (!prev && t.wallets.size>=5000) t.wallets.delete(t.wallets.keys().next().value);
+        t.wallets.set(maker,{at,action});
+      }
+      if (at>=t.at || !t.symbol) {
+        t.symbol=String(row.base_symbol || row.base_token?.symbol || t.symbol || '').slice(0,32);
+        t.name=String(row.base_name || row.base_token?.name || row.base_token_name || t.name || '').slice(0,64);
+      }
+      const logo = row.base_logo || row.base_token?.logo || row.token_logo;
+      if (logo && (at>=t.at || !t.logo)) t.logo=String(logo).slice(0,512);
+      const mc=Number(row.price_usd)*Number(row.base_total_supply || row.base_token?.total_supply)
+        || Number(row.market_cap || row.base_token?.market_cap);
+      if (Number.isFinite(mc) && mc>0 && at >= (t.mcAt || 0)) { t.mc=mc; t.mcAt=at; }
+      t.at=Math.max(at,t.at);
+    }
+    // Coalesce bursts but still flush the last mounted rows on a quiet tab.
+    if (now-trackIndexAt<700) {
+      if (!trackFlushTimer) trackFlushTimer=setTimeout(flushTrackedTokens,710-(now-trackIndexAt));
+      return;
+    }
+    trackIndexAt=now;
+    const tokens=new Map();
+    const latest=[...observedTokens].sort((a,b)=>b[1].at-a[1].at);
+    for (const [key,t] of latest) {
+      if (t.at<=cutoff || tokens.size>=300) { observedTokens.delete(key); continue; }
+      const counts=[0,0,0,0,0,0];
+      let first=t.at;
+      for (const [maker,last] of t.wallets) {
+        if (last.at<=cutoff) { t.wallets.delete(maker); continue; }
+        counts[last.action]++;
+        first=Math.min(first,last.at);
+      }
+      const {chain,address,name,symbol,logo,at}=t;
+      tokens.set(key,{chain,address,name,symbol,logo,at,counts,validTo:first+3600000,
+        mc:t.mcAt>cutoff ? t.mc : 0});
     }
     if (!tokens.size) return;
     const detail = JSON.stringify([...tokens.values()]);
@@ -36,7 +83,7 @@
   document.addEventListener('gdh-track-request', () => {
     trackIndexAt=0; trackIndexSignature=''; syncTrackerRecycler();
   });
-  function syncTrackerRecycler() {
+  function syncTrackerRecycler(mounted = []) {
     if (!trackerRecycler || !document.documentElement) return;
     try {
       trackerRecycler.setConfig({
@@ -45,7 +92,9 @@
       });
       const snapshots = [];
       trackerRecycler.scan(document, rows => snapshots.push(rows));
-      if (snapshots.length && Date.now()-trackIndexAt>=700) publishTrackedTokens(snapshots.flat());
+      const visible=Array.isArray(mounted) ? mounted : [];
+      if (Date.now()-trackIndexAt>=700) publishTrackedTokens(snapshots.flat().concat(visible));
+      else if (visible.length || snapshots.length) publishTrackedTokens(visible);
     } catch { /* 未知原生布局或无效配置不接管，保留旧版兼容路径。 */ }
   }
   document.addEventListener('gdh-tracker-projection', syncTrackerRecycler);
@@ -508,8 +557,14 @@
     const items = rows.slice(0, 60).map(({ token, address, chain }) => ({
       address: String(address || '').slice(0, 64), chain: String(chain || '').slice(0, 10),
       symbol: String(token.symbol || token.s || token.name || token.nm || '').slice(0, 32),
-      platform: String(token.launchpad_platform || token.lpp || token.launchpad || token.lp || '').slice(0, 40),
+      launchpad_platform: String(token.launchpad_platform || '').slice(0, 40),
+      lpp: String(token.lpp || '').slice(0, 40),
+      launchpad: String(token.launchpad || token.lp || '').slice(0, 40),
       opened: Number(token.open_timestamp_us || token.open_timestamp || token.ot),
+      ct: token.created_timestamp_us ?? token.created_timestamp ?? token.creation_timestamp ?? token.ct,
+      bdrr: token.bundler_trader_amount_rate ?? token.bundler_rate ?? token.bdrr,
+      t10: token.top_10_holder_rate ?? token.t10,
+      hd: token.holder_count ?? token.hd,
     }));
     document.documentElement.setAttribute('data-gdh-graduation', JSON.stringify({ source, items }));
     try { document.dispatchEvent(new Event('gdh-graduation')); }
@@ -559,7 +614,7 @@
           if (!props) continue;
           for (const token of [props, props.data, props.item, props.token, props.data?.token, props.item?.token]) {
             if (!token?.address || !(Number(token.open_timestamp_us || token.open_timestamp) > 0)
-                || !(token.launchpad_platform || token.launchpad)) continue;
+                || !(token.launchpad_platform || token.lpp || (chain === 'bsc' && token.launchpad))) continue;
             const same = chain === 'bsc' ? String(token.address).toLowerCase() === address.toLowerCase() : token.address === address;
             if (!same || (token.chain && token.chain !== chain)) continue;
             rows.push({ token, address, chain });
@@ -947,7 +1002,7 @@
    * base_address / base_symbol 是被交易的那个币，quote_* 是计价币（WBNB 之类），
    * 另有 token_address 与 chain。不靠 href 也不靠猜。
    */
-  function readTrackerRecord(element) {
+  function readTrackerRecord(element, mounted) {
     if (element.closest?.('[data-gdh-native-feed-key], .gdh-native-tracker-empty')) return null;
     const fiberKey = Object.keys(element).find((key) => key.startsWith('__reactFiber$'));
     if (!fiberKey) return null;
@@ -987,6 +1042,7 @@
         for (const props of [node.memoizedProps, node.pendingProps]) {
           const hit = pick(props, 0);
           if (hit) {
+            mounted?.push(hit);
             return {
               address: String(hit.base_address || hit.base_token?.address || hit.token_address || '').slice(0, 64),
               ...(hit.base_name || hit.base_token?.name || hit.base_token_name
@@ -1027,8 +1083,8 @@
     return null;
   }
 
-  function scanTrackerCard(element, suppliedData = null) {
-    const data = suppliedData || readTrackerRecord(element);
+  function scanTrackerCard(element, suppliedData = null, mounted) {
+    const data = suppliedData || readTrackerRecord(element, mounted);
     if (data && data.address) {
         setAttribute(element, 'data-gdh-track-addr', data.address);
       if (data.name) setAttribute(element, 'data-gdh-track-name', data.name);
@@ -1071,7 +1127,7 @@
    * 会排除战壕/搜索等其它虚拟列表。标记统一挂到 absolute 外壳的直接内容根，
    * 卡片和表格两种布局都能在一层内找到固定行外壳。
    */
-  function scanUnmarkedTrackerRows(trackerSeen, trackerData) {
+  function scanUnmarkedTrackerRows(trackerSeen, trackerData, mounted) {
     const scoped = document.querySelectorAll(
       '.virtual-list-container [data-index], .virtual-list-container [data-item-index]',
     );
@@ -1092,7 +1148,7 @@
       ].filter((item, index, list) => item instanceof HTMLElement && list.indexOf(item) === index);
       let data = null;
       for (const candidate of candidates) {
-        data = readTrackerRecord(candidate);
+        data = readTrackerRecord(candidate, mounted);
         if (data) break;
       }
       if (!data) continue;
@@ -1228,7 +1284,7 @@
   }
 
   function scanTrackerRows() {
-    syncTrackerRecycler();
+    const mounted = [];
     // 同上：sentry 标记不一定在，用 GMGN 自己的 testid 反查卡片
     const trackerSeen = new Set();
     const trackerData = new Map();
@@ -1249,8 +1305,9 @@
         el = el.parentElement;
       }
     });
-    if (!trackerSeen.size) scanUnmarkedTrackerRows(trackerSeen, trackerData);
-    trackerSeen.forEach((element) => scanTrackerCard(element, trackerData.get(element)));
+    if (!trackerSeen.size) scanUnmarkedTrackerRows(trackerSeen, trackerData, mounted);
+    trackerSeen.forEach((element) => scanTrackerCard(element, trackerData.get(element), mounted));
+    syncTrackerRecycler(mounted);
   }
 
   let trackerScanRaf = 0;

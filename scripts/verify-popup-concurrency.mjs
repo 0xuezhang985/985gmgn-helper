@@ -70,7 +70,9 @@ try {
  pass('refused endpoint permission preserves prior config and local draft while other edits save');
  await page.addStyleTag({content:read('popup.css')});
  await page.setViewportSize({width:400,height:640});
- for(const id of ['graduate-four','graduate-flap','graduate-pump','holding-follow-app','holding-price-fallback']) {
+ assert.equal(await page.locator('label:has(#graduate-pump) span').evaluate(el=>el.firstChild.textContent),'普通 Pump');
+ assert.match(await page.locator('.graduation-settings').innerText(),/不含 Mayhem 和 Agent/);
+ for(const id of ['graduate-four','graduate-flap','graduate-pump','holding-follow-app','holding-hide-panel']) {
    assert.equal(await page.locator('#'+id).isChecked(),false);
  }
  await page.evaluate(()=>{
@@ -78,16 +80,86 @@ try {
    chrome.tabs.sendMessage=async(_,m)=>({ok:true,status:'ready',hint:m.type==='graduation-health'?'正在监控 BSC / SOL · 已连接开盘列表':'当前链 6 个持仓，5 个行情就绪'});
  });
  await page.locator('#graduate-four').check();await page.locator('#graduate-pump').check();
- await page.locator('#holding-price-fallback').check();
+ assert.equal(await page.locator('#holding-price-fallback').count(),0);
+ assert.equal(await page.locator('#holding-surge-5m').inputValue(),'5');
+ await page.locator('#holding-surge-threshold').selectOption('50');
+ await page.locator('#holding-surge-5m').selectOption('10');
+ await page.locator('#alert-duration-sec').fill('24');
  await save.click();
  await page.waitForFunction(()=>document.querySelector('#graduate-status').textContent.includes('BSC / SOL'));
- assert.deepEqual(await page.evaluate(()=>patches.at(-1)),{graduateFour:true,graduatePump:true,holdingSurgePriceFallback:true});
+ assert.deepEqual(await page.evaluate(()=>patches.at(-1)),{graduateFour:true,graduatePump:true,holdingSurgeThreshold:50,holdingSurge5mThreshold:10,alertDurationSec:24});
  assert.match(await page.locator('#holding-surge-health').innerText(),/5 个行情就绪/);
  const section=page.locator('section.settings-section').filter({has:page.locator('#graduate-four')});
  await section.scrollIntoViewIfNeeded();
  assert.equal(await section.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
- if(process.env.GRAD_UI_PREVIEW)await section.screenshot({path:process.env.GRAD_UI_PREVIEW});
+ const heights=await page.locator('.graduation-options span').evaluateAll(els=>els.map(el=>el.offsetHeight));
+ assert.equal(new Set(heights).size,1,'graduation platform names should stay on one line');
+ if(process.env.GRAD_UI_PREVIEW){
+   await page.setViewportSize({width:400,height:600});
+   await page.locator('.settings-nav a[href="#notice-heading"]').click();
+   await page.waitForFunction(()=>document.querySelector('#notice-heading').getBoundingClientRect().top<60);
+   const layout=await page.evaluate(()=>{
+     const rect=q=>document.querySelector(q).getBoundingClientRect();
+     return [rect('.settings-nav').bottom<=rect('#notice-heading').top,rect('.surge-criteria').bottom<=rect('.save-bar').top];
+   });
+   assert.deepEqual(layout,[true,true]);
+   await page.screenshot({path:process.env.GRAD_UI_PREVIEW});
+   await page.setViewportSize({width:1280,height:720});
+ }
  pass('alerts default off, save independently, and report monitored holdings and chains');
+ const guard=page.locator('#graduate-pump-filter');
+ const guardBox=page.locator('#pump-filter-settings');
+ const values=()=>guardBox.locator('input').evaluateAll(els=>els.map(e=>Number(e.value)));
+ assert.equal(await guard.isChecked(),true);
+ assert.deepEqual(await values(),[40,5,30,50]);
+ await guardBox.locator('summary').click();
+ assert.equal(await section.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+ if(process.env.PUMP_UI_PREVIEW)await page.locator('.graduation-settings').screenshot({path:process.env.PUMP_UI_PREVIEW});
+ const bundle=page.locator('#pump-bundle');
+ for(const v of ['', '-1', '101','2.5']){
+   await bundle.fill(v);
+   const n=await page.evaluate(()=>patches.length);
+   await save.click();
+   assert.equal(await page.evaluate(()=>patches.length),n);
+   assert.equal(await page.evaluate(()=>document.activeElement.id),'pump-bundle');
+ }
+ await bundle.fill('25');
+ await page.locator('#pump-seconds').fill('0');
+ await page.evaluate(()=>{externalSave('graduatePumpBundle',80);externalSave('graduatePumpMinHolders',22)});
+ assert.deepEqual(await values(),[25,0,22,50]);
+ await save.click();await page.waitForFunction(()=>stored.graduatePumpBundle===25&&!saveButton.disabled);
+ assert.deepEqual(await page.evaluate(()=>patches.at(-1)),{graduatePumpBundle:25,graduatePumpMinSeconds:0});
+ await guard.uncheck();await save.click();
+ await page.waitForFunction(()=>stored.graduatePumpFilter===false&&!saveButton.disabled);
+ assert.equal(await page.locator('#pump-filter-summary').textContent(),'过滤已关闭');
+ await page.locator('#pump-filter-reset').click();
+ assert.deepEqual(await values(),[40,5,30,50]);
+ assert.equal(await guard.isChecked(),true);
+ await save.click();
+ await page.waitForFunction(()=>stored.graduatePumpFilter===true&&!saveButton.disabled);
+ assert.deepEqual(await page.evaluate(()=>patches.at(-1)),{graduatePumpFilter:true,graduatePumpBundle:40,graduatePumpMinSeconds:5,graduatePumpMinHolders:30,graduatePumpTop10:50});
+ assert.equal(await page.locator('#graduate-pump').isChecked(),true);
+ await guardBox.locator('summary').click();
+ pass('Pump filters: defaults, range validation, concurrent edit, zero, off and reset');
+ const hidePanel=page.locator('#holding-hide-panel');
+ const hideRow=page.locator('label:has(#holding-hide-panel)');
+ assert.match(await hideRow.locator('strong').innerText(),/隐藏持仓浮窗\s*NEW/);
+ assert.match(await hideRow.locator('small').innerText(),/手动打开一次.*暂时显示.*关闭此开关并保存/);
+ await hidePanel.check();
+ await page.evaluate(()=>externalSave('holdingSurgeHidePanel',false));
+ assert.equal(await hidePanel.isChecked(),true);
+ await save.click();
+ await page.waitForFunction(()=>stored.holdingSurgeHidePanel===true&&!saveButton.disabled);
+ assert.deepEqual(await page.evaluate(()=>patches.at(-1)),{holdingSurgeHidePanel:true});
+ await page.evaluate(()=>externalSave('holdingSurgeHidePanel',false));
+ assert.equal(await hidePanel.isChecked(),false);
+ await page.evaluate(()=>externalSave('holdingSurgeHidePanel',true));
+ assert.equal(await hidePanel.isChecked(),true);
+ await hidePanel.uncheck();await save.click();
+ await page.waitForFunction(()=>stored.holdingSurgeHidePanel===false&&!saveButton.disabled);
+ assert.deepEqual(await page.evaluate(()=>patches.at(-1)),{holdingSurgeHidePanel:false});
+ assert.equal(await page.locator('#enable-holding-surge').isChecked(),true);
+ pass('hide holdings defaults off, preserves local drafts, syncs external changes and restores independently');
  const coverage=page.locator('#holding-coverage');
  const counters=()=>coverage.locator('dd').allTextContents();
  const states=()=>coverage.locator('td:last-child').allTextContents();

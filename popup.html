@@ -20,6 +20,9 @@
         <span id="version"></span>
       </header>
 
+      <nav class="settings-nav" aria-label="快速定位">
+        <a href="#dev-heading">Dev 与喊单</a><a href="#feed-heading">追踪流</a><a href="#token-heading">代币数据</a><a href="#notice-heading">提醒</a>
+      </nav>
       <details class="settings-guide">
         <summary>快速使用说明</summary>
         <ul class="gdh-howto">
@@ -50,7 +53,7 @@
       </section>
 
       <section class="settings-section">
-        <div class="section-heading"><div><h2>Dev 与喊单</h2><small>战壕识别、收藏和喊单辅助</small></div></div>
+        <div class="section-heading" id="dev-heading"><div><h2>Dev 与喊单</h2><small>战壕识别、收藏和喊单辅助</small></div></div>
         <div class="feature-list">
           <label class="switch-row"><span><strong>重点 Dev 高亮</strong><small>仅控制卡片边框、底色和常显备注，不是插件总开关</small></span><input id="enabled" type="checkbox" /></label>
           <label class="switch-row"><span><strong>Dev 战绩常显</strong><small>显示迁移数、发币数和迁移比例</small></span><input id="show-dev-performance" type="checkbox" /></label>
@@ -68,7 +71,7 @@
       </section>
 
       <section class="settings-section">
-        <div class="section-heading"><div><h2>追踪流与特别关注</h2><small>GMGN / DeBot 共用</small></div></div>
+        <div class="section-heading" id="feed-heading"><div><h2>追踪流与特别关注</h2><small>GMGN / DeBot 共用</small></div></div>
         <div class="feature-list">
           <label class="switch-row"><span><strong>特别关注高亮</strong><small>点击人物旁的 ☆ 加入特别关注，颜色与置顶跨站共用。GMGN 钱包心形旁可打开详细设置（含持有人详情）。</small></span><input id="enable-special-wallet" type="checkbox" /></label>
           <details class="sub-settings compact">
@@ -109,7 +112,7 @@
       </section>
 
       <section class="settings-section">
-        <div class="section-heading"><div><h2>代币数据</h2><small>同名币浮窗、标注人物与底池增强</small></div></div>
+        <div class="section-heading" id="token-heading"><div><h2>代币数据</h2><small>同名币浮窗、标注人物与底池增强</small></div></div>
         <div class="feature-list">
           <label class="switch-row"><span><strong>K 线追踪持仓浮层 <em class="new-badge">NEW</em></strong><small>显示追踪人的前 5 持仓；可在浮层右上角 × 关闭，刷新和换币后保持关闭，可在这里重新开启</small></span><input id="enable-chart-tracked-holdings" type="checkbox" /></label>
           <div class="sub-settings compact control-grid">
@@ -138,20 +141,49 @@
       </section>
 
       <section class="settings-section">
-        <div class="section-heading"><div><h2>提醒与界面</h2><small>价格提醒和页面显示</small></div></div>
+        <div class="section-heading" id="notice-heading"><div><h2>提醒与界面</h2></div></div>
         <div class="feature-list">
+          <div class="notice-duration">
+            <label class="control-row" for="alert-duration-sec"><span>卡片停留时长</span><span class="duration-box"><input type="number" id="alert-duration-sec" min="2" max="180" step="1" required value="15"/>秒</span></label>
+            <small>毕业与持仓暴涨共用，2–180 秒。位置、声音跟随 GMGN 通知设置。</small>
+          </div>
           <div class="graduation-settings">
-            <strong>毕业提醒 <em class="new-badge">NEW</em></strong>
-            <small>在 GMGN 上提醒新开盘的币，点击卡片看代币，点铃铛看历史。</small>
+            <strong>毕业提醒</strong>
+            <small>Pump 仅提醒普通版，不含 Mayhem 和 Agent。点铃铛可查看历史。</small>
             <div class="graduation-options" role="group" aria-label="毕业提醒平台">
               <label><input id="graduate-four" type="checkbox"/><span>Four<small>BSC</small></span></label>
               <label><input id="graduate-flap" type="checkbox"/><span>Flap<small>BSC</small></span></label>
-              <label><input id="graduate-pump" type="checkbox"/><span>Pump<small>SOL</small></span></label>
+              <label><input id="graduate-pump" type="checkbox"/><span>普通 Pump<small>SOL</small></span></label>
+            </div>
+            <div class="pump-guard">
+              <div class="pump-guard-head">
+                <label for="graduate-pump-filter">Pump 捆绑过滤 <em class="new-badge">NEW</em></label>
+                <input type="checkbox" id="graduate-pump-filter" />
+              </div>
+              <details id="pump-filter-settings">
+                <summary><span>过滤参数</span><span id="pump-filter-summary"></span></summary>
+                <div class="pump-rules">
+                  <label>捆绑持仓 ≥ <input type="number" id="pump-bundle" min="0" max="100" step="1" required /> %</label>
+                  <label>毕业耗时 &lt; <input type="number" id="pump-seconds" min="0" max="86400" step="1" required /> 秒</label>
+                  <div class="pump-pair">
+                    <label>持有人 &lt; <input type="number" id="pump-holders" min="0" max="100000" step="1" required /> 人</label>
+                    <b>且</b>
+                    <label>前十持仓 ≥ <input type="number" id="pump-top10" min="0" max="100" step="1" required /> %</label>
+                  </div>
+                </div>
+                <small>命中任一条就不提醒。下排两项须同时满足，任一填 0 即停用整条。缺数据时等补查，毕业超过 2 分钟不再提醒。</small>
+                <div class="pump-guard-foot"><small>修改后点「保存全部设置」</small><button id="pump-filter-reset" type="button">恢复默认</button></div>
+              </details>
             </div>
             <small id="graduate-status" role="status" class="sync-status">默认关闭 · 勾选平台后保存</small>
           </div>
           <div class="surge-monitor">
-            <label class="switch-row"><span><strong>持仓暴涨提醒 <em class="new-badge">NEW</em></strong><small>较成本涨幅跨档且近 5 分钟上涨，仍有持仓才提醒。</small></span><input id="enable-holding-surge" type="checkbox" aria-describedby="holding-surge-health" /></label>
+            <label class="switch-row"><span><strong>持仓暴涨提醒</strong><small>两项涨幅同时达标才提醒。缺少成本或行情时跳过。</small></span><input id="enable-holding-surge" type="checkbox" aria-describedby="holding-surge-health" /></label>
+            <div class="sub-settings compact control-grid surge-criteria">
+              <label class="control-row" for="holding-surge-threshold"><span>较成本涨幅</span><select id="holding-surge-threshold"><option value="10">+10%</option><option value="20">+20%</option><option value="30">+30%</option><option value="50">+50%</option><option value="100">+100%</option></select></label>
+              <label class="control-row" for="holding-surge-5m"><span>近 5 分钟涨幅</span><select id="holding-surge-5m"><option value="1">+1%</option><option value="3">+3%</option><option value="5">+5%</option><option value="10">+10%</option><option value="15">+15%</option><option value="20">+20%</option><option value="30">+30%</option><option value="50">+50%</option><option value="100">+100%</option></select></label>
+              <label class="control-row" for="holding-surge-cooldown"><span>再次提醒间隔</span><select id="holding-surge-cooldown"><option value="5">5 分钟</option><option value="15">15 分钟</option><option value="30">30 分钟</option><option value="60">1 小时</option><option value="180">3 小时</option><option value="360">6 小时</option><option value="1440">24 小时</option></select></label>
+            </div>
             <small id="holding-surge-health" class="sync-status" role="status"></small>
             <div id="holding-coverage" hidden>
               <dl class="surge-totals">
@@ -165,14 +197,10 @@
                   <tbody id="holding-chains"></tbody>
                 </table>
               </div>
-              <small>只统计此 GMGN 页收到的数据，不额外请求持仓或行情。<br />钱包跨链去重，同链同币合并。请保持持仓面板打开。</small>
+              <small>只统计此 GMGN 页收到的数据，不额外请求持仓或行情。<br />钱包跨链去重，同链同币合并。持仓面板可隐藏，请勿关闭。</small>
             </div>
           </div>
-          <div class="sub-settings compact control-grid">
-            <label class="control-row" for="holding-surge-threshold"><span>较成本涨幅</span><select id="holding-surge-threshold"><option value="10">+10%</option><option value="20">+20%</option><option value="30">+30%</option><option value="50">+50%</option><option value="100">+100%</option></select></label>
-            <label class="control-row" for="holding-surge-cooldown"><span>再次提醒间隔</span><select id="holding-surge-cooldown"><option value="5">5 分钟</option><option value="15">15 分钟</option><option value="30">30 分钟</option><option value="60">1 小时</option><option value="180">3 小时</option><option value="360">6 小时</option><option value="1440">24 小时</option></select></label>
-          </div>
-          <label class="switch-row surge-option"><span><strong>无成本时按 5 分钟涨幅提醒 <em class="new-badge">NEW</em></strong><small>仅用于缺少成本价的持仓，沿用上方涨幅门槛。</small></span><input id="holding-price-fallback" type="checkbox" /></label>
+          <label class="switch-row surge-option"><span><strong>隐藏持仓浮窗 <em class="new-badge">NEW</em></strong><small>仅在持仓暴涨提醒开启时隐藏 GMGN 原生独立浮窗，不影响停靠面板。请先手动打开一次「持仓」，插件不会自动打开。点底栏「持仓」可暂时显示；关闭此开关并保存可恢复。</small></span><input id="holding-hide-panel" type="checkbox" /></label>
           <label class="switch-row surge-option"><span><strong>跟随 GMGN App 分链开关 <em class="new-badge">NEW</em></strong><small id="gmgn-holding-sync-status" class="sync-status">默认独立监控，不受 App 开关影响</small></span><input id="holding-follow-app" type="checkbox" /></label>
           <label class="switch-row"><span><strong>价格提醒醒目化</strong><small>到价 / 市值提醒改为画面正中大卡片</small></span><input id="enable-remind-alert" type="checkbox" /></label>
           <label class="switch-row"><span><strong>隐藏闪电交易按钮</strong><small>隐藏 frontrun 注入的“闪电交易”按钮（默认关闭）</small></span><input id="hide-lightning-trade" type="checkbox" /></label>

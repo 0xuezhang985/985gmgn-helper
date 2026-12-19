@@ -589,6 +589,118 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
   outline-offset: 1px;
 }
 
+/* 仅隐藏 GMGN 独立持仓浮窗，保留尺寸供虚拟列表计算；不遮挡鼠标和键盘操作。 */
+html[data-gdh-hide-holdings] body > :is([data-sentry-component="CustomRndView"], .float-outline.cursor-move[role="button"]):not([data-gdh-holding-peek]):has(> [data-sentry-component="PositionView"]) {
+  visibility: hidden !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+  transition: none !important;
+}
+html[data-gdh-hide-holdings] body > :is([data-sentry-component="CustomRndView"], .float-outline.cursor-move[role="button"]):not([data-gdh-holding-peek]):has(> [data-sentry-component="PositionView"]) * {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* Shared signal cards: leave the page's own toasts and the explicit price
+   spotlight alone. Color tokens follow the selected GMGN theme. */
+.gdh-signal-notices, .gdh-native-duration {
+  --notice-fg: rgb(var(--color-text-100, 244 244 244));
+  --notice-sub: rgb(var(--color-text-300, 155 155 155));
+  --notice-bg: rgb(var(--color-bg-200, 24 24 24));
+  --notice-fill: rgb(var(--color-bg-300, 37 37 37));
+  --notice-line: rgb(var(--color-line-200, 49 49 49));
+  --notice-up: rgb(var(--color-green-100, 100 213 152));
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--notice-fg);
+  font-variant-numeric: tabular-nums;
+}
+.gdh-signal-notices {
+  z-index: 2147482910;
+  position: fixed;
+  width: min(352px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+.gdh-signal-notices[data-position^="top"] { top: max(56px, calc(var(--gdh-notice-offset, 0px) + 8px)); }
+.gdh-signal-notices[data-position^="bottom"] { bottom: max(46px, calc(var(--gdh-notice-offset, 0px) + 8px)); flex-direction: column-reverse; }
+.gdh-signal-notices[data-position$="left"] { left: 14px; }
+.gdh-signal-notices[data-position$="center"] { left: 50%; transform: translateX(-50%); }
+.gdh-signal-notices[data-position$="right"] { right: 14px; }
+.gdh-signal-notice {
+  position: relative;
+  overflow: hidden;
+  pointer-events: auto;
+  background: var(--notice-bg);
+  border: 1px solid var(--notice-line);
+  border-radius: 9px;
+  box-shadow: 0 4px 14px #0003;
+}
+.gdh-signal-notice:hover { border-color: var(--notice-sub); }
+.gdh-signal-notice .gdh-notice-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 32px 11px 12px;
+  color: inherit;
+  text-decoration: none;
+}
+.gdh-notice-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--notice-fill);
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+}
+.gdh-notice-body { display: grid; flex: 1; min-width: 0; gap: 4px; }
+.gdh-notice-head, .gdh-notice-detail { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.gdh-notice-name, .gdh-notice-price { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.gdh-notice-name { font-size: 14px; font-weight: 600; }
+.gdh-notice-chain { padding: 0 4px; font-size: 10px; line-height: 16px; border-radius: 4px; background: var(--notice-fill); color: var(--notice-sub); }
+.gdh-notice-tag { color: var(--notice-sub); margin-left: auto; font-size: 12px; }
+.gdh-notice-detail { font-size: 12px; line-height: 16px; color: var(--notice-sub); gap: 4px; }
+.gdh-notice-change { color: var(--notice-up); font-weight: 600; }
+.gdh-notice-metric:not(:first-child) { margin-left: 6px; }
+.gdh-notice-price { margin-left: auto; padding-left: 2px; }
+.gdh-notice-platform { color: var(--notice-fg); margin-right: 2px; }
+.gdh-signal-notice .gdh-notice-close {
+  top: 9px; right: 6px; font: 400 18px/22px Arial, sans-serif; color: var(--notice-sub);
+}
+.gdh-signal-notice .gdh-notice-close:hover { background: var(--notice-fill); color: var(--notice-fg); }
+.gdh-signal-notice :focus-visible { outline: 1px solid var(--notice-up); outline-offset: -2px; border-radius: 6px; }
+@media (prefers-reduced-motion:no-preference) {
+  .gdh-signal-notice { animation: gdh-notice-in 140ms ease-out; }
+  .gdh-signal-notice::after {
+    content: ''; position: absolute; height: 1px; inset: auto 0 0; background: var(--notice-up);
+    opacity: .55; transform-origin: left; animation: gdh-notice-time var(--gdh-life) linear forwards;
+  }
+  .gdh-signal-notice:is(:hover,:focus-within)::after { animation-play-state: paused; }
+  @keyframes gdh-notice-in { from { opacity: 0; transform: translateY(3px); } }
+  @keyframes gdh-notice-time { to { transform: scaleX(0); } }
+}
+.gdh-native-duration {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px;
+}
+.gdh-native-duration small { display: block; color: var(--notice-sub); font-size: 11px; }
+.gdh-native-duration > span:last-child {
+  display: flex; align-items: center; gap: 4px; width: 80px; height: 28px; box-sizing: border-box;
+  padding: 0 8px; border-radius: 6px; background: var(--notice-fill); color: var(--notice-sub);
+}
+.gdh-native-duration input {
+  width: 100%; min-width: 0; text-align: center; font: inherit; color: var(--notice-fg);
+  outline: 0; border: 0; background: transparent; padding: 0;
+}
+.gdh-native-duration input::-webkit-inner-spin-button { appearance: none; }
+.gdh-native-duration > span:focus-within { outline: 1px solid var(--notice-up); }
+
 /* GMGN 插件提醒入口和历史 */
 .gdh-notification-launcher {
   position: fixed;
@@ -598,21 +710,22 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
   width: 36px;
   height: 36px;
   padding: 0;
-  border: 1px solid rgba(139, 147, 161, 0.4);
-  border-radius: 50%;
-  background: #16181d;
-  color: #d6d9df;
-  font: 18px/34px system-ui, -apple-system, "Segoe UI Emoji", sans-serif;
+  border: 1px solid rgb(var(--color-line-200, 49 49 49));
+  border-radius: 9px;
+  background: rgb(var(--color-bg-200, 24 24 24));
+  color: rgb(var(--color-text-300, 186 186 186));
+  display: grid;
+  place-items: center;
   text-align: center;
   cursor: pointer;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
 }
 
+.gdh-notification-launcher svg { width: 19px; height: 19px; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; fill: none; }
 .gdh-notification-launcher:hover,
 .gdh-notification-launcher.is-active {
-  color: #fff;
-  border-color: rgba(245, 184, 61, 0.8);
-  background: rgba(245, 184, 61, 0.12);
+  color: rgb(var(--color-text-100, 248 248 248));
+  background: rgb(var(--color-bg-300, 38 38 38));
 }
 
 .gdh-notification-launcher__badge {
@@ -631,10 +744,10 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
 }
 
 .gdh-native-alert-tab {
-  color: #f5b83d; background: #f5b83d12; font: 600 12px/22px system-ui, sans-serif;
-  border: 1px solid #f5b83d44; padding: 0 8px; border-radius: 6px; cursor: pointer;
+  color: rgb(var(--color-text-100, 244 244 244)); background: rgb(var(--color-bg-300, 37 37 37)); font: 500 12px/22px system-ui, sans-serif;
+  border: 1px solid transparent; padding: 0 8px; border-radius: 6px; cursor: pointer;
 }
-.gdh-native-alert-tab:hover { background: #f5b83d26; }
+.gdh-native-alert-tab:hover { border-color: rgb(var(--color-line-300, 68 68 68)); }
 .gdh-native-history-open { position: relative; }
 .gdh-native-history-open > :not(.gdh-native-history) { visibility: hidden; pointer-events: none; }
 .gdh-notification-panel.gdh-native-history {
@@ -642,8 +755,6 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
   box-sizing: border-box; box-shadow: none; background: inherit; border: 0;
 }
 .gdh-native-history .gdh-notification__close { width: auto; padding-inline: 6px; font-size: 12px; }
-.gdh-remind-card[data-gdh-graduated] { --gdh-rm: #60d9bb; }
-.gdh-remind-card[data-gdh-graduated] .gdh-remind-card__num { font-size: 24px; }
 .gdh-remind-card__symbol { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .gdh-notification-panel {
@@ -659,9 +770,9 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
   overflow: hidden;
   border: 1px solid rgba(139, 147, 161, 0.34);
   border-radius: 10px;
-  background: #14171c;
-  color: #d6d9df;
-  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.68);
+  background: rgb(var(--color-bg-200, 24 24 24));
+  color: rgb(var(--color-text-100, 244 244 244));
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.36);
   font: 400 12px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
@@ -676,7 +787,7 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
 }
 
 .gdh-notification__title {
-  color: #f5b83d;
+  color: rgb(var(--color-text-100, 244 244 244));
   font-size: 13px;
 }
 
@@ -899,12 +1010,12 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: #16181d;
-  border: 1px solid rgba(245, 184, 61, 0.35);
+  background: rgb(var(--color-bg-200, 24 24 24));
+  border: 1px solid rgb(var(--color-line-200, 49 49 49));
   border-radius: 8px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
   font: 400 12px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-  color: #d6d9df;
+  color: rgb(var(--color-text-100, 244 244 244));
 }
 
 .gdh-sp-manage__head {
@@ -913,7 +1024,7 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
   justify-content: space-between;
   padding: 8px 12px;
   border-bottom: 1px solid rgba(139, 147, 161, 0.18);
-  color: #f5b83d;
+  color: rgb(var(--color-text-100, 244 244 244));
   font-size: 13px;
 }
 
@@ -948,8 +1059,8 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
   padding: 4px 8px;
   border: 1px solid rgba(139, 147, 161, 0.35);
   border-radius: 6px;
-  background: #1b1e24;
-  color: #d6d9df;
+  background: rgb(var(--color-bg-300, 37 37 37));
+  color: rgb(var(--color-text-100, 244 244 244));
   font-size: 12px;
 }
 
@@ -966,7 +1077,7 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
   border: 1px solid rgba(245, 184, 61, 0.5);
   border-radius: 6px;
   background: rgba(245, 184, 61, 0.14);
-  color: #f5b83d;
+  color: rgb(var(--color-text-100, 244 244 244));
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
@@ -1258,11 +1369,11 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
   display: none;
   width: 258px;
   padding: 12px;
-  border: 1px solid color-mix(in srgb, var(--gdh-highlight) 62%, #3f4652);
+  border: 1px solid rgb(var(--color-line-200, 49 49 49));
   border-radius: 10px;
   background: rgba(18, 20, 24, 0.97);
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.48);
-  color: #f6f7f9;
+  color: rgb(var(--color-text-100, 244 244 244));
   font: 13px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   pointer-events: none;
   backdrop-filter: blur(10px);
@@ -1489,7 +1600,7 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
   border-radius: 7px;
   background: rgba(28, 31, 36, 0.96);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-  color: #e8ebef;
+  color: rgb(var(--color-text-100, 244 244 244));
   font: 12px/18px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1551,10 +1662,10 @@ a[data-sentry-component="TrackerListItem"] > .gdh-star-button:not(.gdh-star-butt
   bottom: 12px;
   z-index: 30;
   padding: 6px 10px;
-  border: 1px solid #2b3140;
+  border: 1px solid rgb(var(--color-line-200, 49 49 49));
   border-radius: 8px;
   background: rgba(15, 17, 23, 0.97);
-  color: #e6e8ee;
+  color: rgb(var(--color-text-100, 244 244 244));
   font-size: 12px;
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.5);
 }
@@ -2461,12 +2572,12 @@ html[data-theme="light"] .gdh-fomofeed-details { background: #fff; color: #242b3
 /* Shared inline strategy editor inside the existing star manager. */
 .gdh-manager-tabs { display: flex; gap: 6px; padding: 8px 10px; flex-shrink: 0; border-bottom: 1px solid rgba(139,147,161,.2); }
 .gdh-manager-tabs button, .gdh-strategy-actions button { font: inherit; color: inherit; background: transparent; border: 1px solid rgba(139,147,161,.35); border-radius: 5px; padding: 5px 10px; cursor: pointer; }
-.gdh-manager-tabs [aria-selected="true"] { color: #f5b83d; border-color: #a67c20; background: rgba(245,184,61,.1); }
+.gdh-manager-tabs [aria-selected="true"] { color: rgb(var(--color-text-100, 244 244 244)); border-color: transparent; background: rgb(var(--color-bg-300, 37 37 37)); }
 .gdh-manager-new { margin-left: 5px; color: #58d7ae; font: 600 9px/1 system-ui; }
 .gdh-manager-wallets { min-height: 0; overflow: auto; }
 .gdh-sp-manage-modal > .gdh-manager-wallets { display: flex; flex: 1; flex-direction: column; }
 .gdh-manager-wallets[hidden], .gdh-strategy-editor[hidden] { display: none !important; }
-.gdh-manager-tabs :focus-visible { outline: 2px solid #f5b83d; outline-offset: 2px; }
+.gdh-manager-tabs :focus-visible { outline: 2px solid #61cf91; outline-offset: 2px; }
 
 /* Wallet-follow shortcuts are siblings, not replacements for GMGN's heart. */
 .gdh-wallet-follow-settings { position: static; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 18px; width: 18px; height: 18px; padding: 0; margin: 0 2px; border: 0; border-radius: 3px; background: transparent; color: var(--text-200, #9199a7); font: 16px/1 system-ui; cursor: pointer; }

@@ -1,18 +1,18 @@
 /* One editor shared by GMGN, DeBot and the extension popup. */
 .gdh-strategy-editor {
-  --s-muted: #a3adbb;
-  --s-line: #303740;
-  --s-bg: #15181d;
-  --s-input: #0e1116;
-  --s-gold: #f5bc50;
-  --s-on: #5addb0;
+  --s-muted: rgb(var(--color-text-300, 162 162 162));
+  --s-line: rgb(var(--color-line-200, 49 49 49));
+  --s-bg: rgb(var(--color-bg-200, 24 24 24));
+  --s-input: rgb(var(--color-bg-300, 37 37 37));
+  --s-gold: rgb(var(--color-green-100, 97 207 145));
+  --s-on: rgb(var(--color-green-100, 97 207 145));
   container-type: inline-size;
   min-height: 0;
   min-width: 0;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: #49525e transparent;
+  scrollbar-color: #454545 transparent;
   background: var(--s-bg);
   color: #e9edf4;
   color-scheme: dark;

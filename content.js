@@ -12,7 +12,7 @@
     const caSelector = 'a.ca-trade-btn[data-ca]';
     const results = new WeakMap(), pending = new Map(), visible = new Set();
     // BEGIN 985 TRACKED HIGHLIGHTS
-    const messageText = '.body,.em-body,.wechat-text,.tweet-text,.dex-tweet-text,.card-text,.fomo-comment,.fomo-post,.fomo-trans,.translation';
+    const messageText = '.body,.event-spotlight-pin .event-spotlight-value,.em-body,.wechat-text,.tweet-text,.dex-tweet-text,.card-text,.fomo-comment,.fomo-post,.fomo-trans,.translation';
     const trackText = new Set(), decorated = new Map(), repaint = new Set();
     let tracked = [], aliases = new Map(), matcher, style, ranges, paintTimer, expireTimer, indexVersion = 0;
     const canon = s => s.replace(/^\$/,'').toLowerCase();
@@ -24,6 +24,46 @@
       old.row.remove();
       decorated.delete(el);
     }
+    // Each quote has its own toggle. The compact 985 header moves that toggle
+    // out of the text node after rendering; never click another segment's button.
+    const originalHandled = new WeakMap();
+    const manualTranslations = new Set();
+    function segmentKey(box,original) {
+      const card=box.closest('.card');
+      return card.dataset.eventKey && [card.dataset.eventKey,box.matches('.em-body')?'quote':'body',original.textContent.slice(0,160)].join('|');
+    }
+    function originalToggle(box) {
+      const inside=box.querySelector(':scope > .dc-translate');
+      if (inside) return inside;
+      if (box.matches('.em-body')) return box.closest('.embed')?.querySelector(':scope > .em-handle > .dc-translate');
+      return box.closest('.card')?.querySelector(':scope > .dc-head .dc-end > .dc-translate');
+    }
+    document.addEventListener('click',e=>{
+      const btn=e.target.closest?.('.dc-translate');
+      const card=btn?.closest('.card[data-source="twitter"]');
+      if (!enabled || !card || !e.isTrusted) return;
+      const box=btn.closest('.dc-bilingual') ||
+        btn.closest('.embed')?.querySelector(':scope > .em-body.dc-bilingual') ||
+        card.querySelector(':scope > .body.dc-bilingual,:scope > .event-spotlight-pin .dc-bilingual');
+      const original=box?.querySelector(':scope > .dc-original');
+      if (!original || btn!==originalToggle(box)) return;
+      originalHandled.set(box,original);
+      const key=segmentKey(box,original);
+      if (!key) return;
+      if (box.classList.contains('dc-show-original')) manualTranslations.add(key);
+      else manualTranslations.delete(key);
+      if (manualTranslations.size>500) manualTranslations.delete(manualTranslations.values().next().value);
+    },true);
+    function preferOriginal(box,spans) {
+      if (!box.matches('.dc-bilingual') || !box.closest('.card[data-source="twitter"]')) return;
+      const original=box.querySelector(':scope > .dc-original');
+      if (!original || originalHandled.get(box)===original || !spans.some(([node])=>original.contains(node))) return;
+      const toggle=originalToggle(box);
+      if (!toggle) return;
+      originalHandled.set(box,original);
+      if (!box.classList.contains('dc-show-original') && !manualTranslations.has(segmentKey(box,original))) toggle.click();
+    }
+    const compactUSD=new Intl.NumberFormat('en-US',{notation:'compact',maximumSignificantDigits:3});
     function mentionRow(el, hits) {
       const row = document.createElement('div');
       row.className = 'gdh-track-links';
@@ -38,7 +78,7 @@
         ca.type = 'button';
         ca.dataset.ca = t.address;
         ca.title = (zh() ? '复制完整 CA：' : 'Copy full CA: ') + t.address;
-        ca.textContent = t.address.slice(0,6)+'…'+t.address.slice(-4);
+        ca.textContent = t.address.slice(0,4)+'…'+t.address.slice(-4);
         const trade = document.createElement('a');
         trade.className = 'ca-trade-btn';
         trade.href = urlFor('token',t.chain,t.address);
@@ -48,7 +88,42 @@
         const chain = document.createElement('small');
         chain.textContent = t.chain==='robinhood' ? 'RH' : labels[t.chain] || t.chain.toUpperCase();
         chain.title = labels[t.chain] || t.chain;
-        line.append(token,chain,ca,trade);
+        line.className='gdh-track-entry';
+        const head=document.createElement('div'), actions=document.createElement('div');
+        head.className='gdh-coin'; actions.className='gdh-coin-actions';
+        const avatar=document.createElement('span');
+        avatar.className='gdh-coin-icon';
+        const initial=[...token.textContent.replace(/^\$+/,'')][0] || '·';
+        avatar.textContent=initial;
+        if (t.logo) {
+          const img=new Image();
+          img.alt=''; img.referrerPolicy='no-referrer'; img.loading='lazy';
+          img.onerror=()=>{avatar.textContent=initial;};
+          img.src=t.logo;
+          avatar.replaceChildren(img);
+        }
+        const mc=document.createElement('span');
+        mc.className='gdh-coin-mc';
+        const current=t.at>Date.now()-3600000;
+        mc.textContent=current && t.mc ? 'MC $'+compactUSD.format(t.mc) : 'MC —';
+        mc.title=zh()?'GMGN 追踪成交时的市值，非实时行情':'Market cap at tracked trade, not a live quote';
+        head.append(avatar,token,chain);
+        const summary=document.createElement('div');
+        summary.className='gdh-coin-moves';
+        summary.title=zh()?'本页已观察到的 GMGN 追踪成交，近 1 小时每个钱包只计最后一次动作，非当前持仓':'GMGN activity observed in this tab. Last action per wallet over 1h, not current positions';
+        const labelsBySide=zh()?['建仓','加仓','减仓','清仓','买入','卖出']:['Open','Add','Trim','Exit','Buy','Sell'];
+        if (t.validTo>Date.now() && t.counts?.some(Boolean)) {
+          summary.append(zh()?'追踪 1h':'Tracked 1h');
+          t.counts.forEach((n,i)=>{
+            if (!n) return;
+            const item=document.createElement('span');
+            item.className=[0,1,4].includes(i)?'gdh-buy':'gdh-sell';
+            item.textContent=labelsBySide[i]+' '+n;
+            summary.append(item);
+          });
+        } else summary.textContent=zh()?'暂无近期追踪数据':'No recent tracking data';
+        actions.append(ca,trade);
+        line.append(head,mc,summary,actions);
         row.append(line);
       }
       if (row.childElementCount) el.after(row);
@@ -63,8 +138,7 @@
       return (!common && key.length > 3) || raw===raw.toUpperCase();
     }
     function markMentions(el) {
-      clearMention(el);
-      if (!enabled || !matcher || !ranges || !el.isConnected || !el.closest('.card') || el.closest('a,[contenteditable=true]')) return;
+      if (!enabled || !matcher || !ranges || !el.isConnected || !el.closest('.card') || el.closest('a,[contenteditable=true]')) return clearMention(el);
       const hits = new Map(), selected = [], spans = [];
       const walker = document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
       let node;
@@ -85,11 +159,8 @@
           if (hits.size>=12 || spans.length>=50) break;
         }
       }
-      if (!hits.size) return;
-      for (const [node,start,end] of spans.reverse()) {
-        const r = new Range(); r.setStart(node,start); r.setEnd(node,end);
-        ranges.add(r); selected.push(r);
-      }
+      if (!hits.size) return clearMention(el);
+      preferOriginal(el,spans);
       // The post already has a copy target and a trade button for this CA.
       for (const a of el.querySelectorAll('a.ca-trade-btn[data-ca]')) {
         for (const [key,t] of hits) {
@@ -97,8 +168,21 @@
           if (same && a.href === urlFor('token',t.chain,a.dataset.ca)) hits.delete(key);
         }
       }
+      const signature=JSON.stringify([...hits.values()].map(t=>[t.chain,t.address,t.name,t.symbol,t.logo,
+        t.at>Date.now()-3600000?t.mc:0,t.validTo>Date.now()?t.counts:null]));
+      const old=decorated.get(el);
+      if (old && old.signature===signature && (!hits.size || old.row===el.nextElementSibling) &&
+          old.ranges.length===spans.length && spans.every(([node,start,end],i)=>{
+            const r=old.ranges[i];
+            return r.startContainer===node && r.startOffset===start && r.endOffset===end;
+          })) return;
+      clearMention(el);
+      for (const [node,start,end] of spans) {
+        const r = new Range(); r.setStart(node,start); r.setEnd(node,end);
+        ranges.add(r); selected.push(r);
+      }
       const row = mentionRow(el,hits);
-      decorated.set(el,{row,ranges:selected});
+      decorated.set(el,{row,ranges:selected,signature});
     }
     function queuePaint(el) {
       if (!trackText.has(el)) return;
@@ -128,7 +212,8 @@
         }
       }
       if (tracked.length) {
-        const oldest=Math.min(...tracked.map(t=>t.until));
+        const now=Date.now();
+        const oldest=Math.min(...tracked.flatMap(t=>[t.until,...[t.validTo,t.at+3600000].filter(n=>n>now)]));
         expireTimer=setTimeout(()=>setIndex(tracked),Math.max(1000,oldest-Date.now()+10));
       }
       const terms = [...next.keys()].sort((a,b)=>b.length-a.length).map(s=>s.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&'));
@@ -178,7 +263,21 @@
         '.card .gdh-track-links{display:grid;gap:4px;margin:5px 0 3px;min-width:0;white-space:normal}',
         '.card .gdh-track-links>div{display:flex;align-items:center;flex-wrap:wrap;gap:3px 5px;border-left:2px solid #24c691;padding:4px 6px;background:#26c99112;border-radius:3px;font-size:.87em;line-height:1.4;min-width:0}',
         '.card .gdh-track-links b{color:#45dca4;max-width:clamp(42px,calc(100% - 163px),58%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-        'body.theme-light .card .gdh-track-links b{color:#00784b}',
+        '.card .gdh-track-links>div.gdh-track-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"coin cap" "moves moves" "actions actions";gap:3px 6px;padding:5px 6px;text-align:left}',
+        '.card .gdh-coin{grid-area:coin}.card .gdh-coin-mc{grid-area:cap}.card .gdh-coin-moves{grid-area:moves}.card .gdh-coin-actions{grid-area:actions}',
+        '.card .gdh-track-links .gdh-coin,.card .gdh-track-links .gdh-coin-actions,.card .gdh-track-links .gdh-coin-moves{display:flex;align-items:center;gap:3px 6px;min-width:0}',
+        '.card .gdh-track-links .gdh-coin b{max-width:none;min-width:0;flex:1 1 auto}',
+        '.card .gdh-coin-icon{display:grid;place-items:center;flex:none;width:1.42em;height:1.42em;border-radius:50%;background:#68928e47;font-weight:bold;overflow:hidden}',
+        '.card .gdh-coin-icon img{width:100%!important;height:100%!important;object-fit:cover;margin:0!important}',
+        '.card .gdh-coin-mc{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums;font-size:.94em;font-weight:600}',
+        '.card .gdh-coin-moves{flex-wrap:wrap;font-size:.94em;color:inherit;opacity:.94}',
+        '.card .gdh-coin-moves span{white-space:nowrap;font-weight:600}',
+        '.card .gdh-coin-moves .gdh-buy{color:#72edbf}.card .gdh-coin-moves .gdh-sell{color:#ff9a9f}',
+        'body.theme-light .card .gdh-coin-moves .gdh-sell{color:#ad222a}',
+        'body.theme-light .card .gdh-coin-moves .gdh-buy,body.theme-light .card .gdh-track-links b{color:#00784b}',
+        '.card .gdh-coin-actions button[data-ca]{min-width:0;overflow:hidden;text-overflow:ellipsis;max-width:100%}',
+        '@container tracked-token (max-width:18em){.card .gdh-track-links>div.gdh-track-entry{grid-template-areas:"coin coin" "moves cap" "actions actions"}.card .gdh-coin-mc{align-self:start}.card .gdh-track-links .gdh-coin-moves{gap:2px 5px}}',
+        '@container tracked-token (max-width:14em){.card .gdh-track-links>div.gdh-track-entry{grid-template-areas:"coin coin" "cap cap" "moves moves" "actions actions"}.card .gdh-track-links .gdh-coin-actions{flex-wrap:wrap}.card .gdh-coin b{font-size:.92em}.card .gdh-track-links .gdh-coin-actions button[data-ca]{font-size:.9em}}',
         '.card .gdh-track-links small{opacity:.77;font-size:.9em}',
         '.card .gdh-track-links .token-ca-highlight{cursor:pointer;color:inherit;background:#8798af1a;border:1px solid #8798af38;border-radius:4px;padding:1px 4px;font:inherit;font-family:monospace;white-space:nowrap}',
         '.card .gdh-track-links a.ca-trade-btn{margin:0 0 0 auto;padding:1px 5px;white-space:nowrap;font-size:.93em}'
@@ -798,13 +897,15 @@
     disableTrackerPersonNavigation: false,
     enableRemindAlert: true,
     graduateFour: false,
+    alertDurationSec: 15,
     graduateFlap: false,
     graduatePump: false,
     enableChartTrackedHoldings: true,
     fomoTranslate: false,
     enableHoldingSurge: true,
     holdingSurgeFollowApp: false,
-    holdingSurgePriceFallback: false,
+    holdingSurgeHidePanel: false,
+    holdingSurge5mThreshold: 5,
     holdingSurgeThreshold: 20,
     holdingSurgeCooldown: 60,
     addWalletStarPref: { on: false, color: '#f5b83d', pin: false },
@@ -5594,14 +5695,298 @@ ${flapTooltipText(info)}
     remindToastState.delete(node);
   }
 
+  // Only graduation and holding alerts share the GMGN signal notification preferences.
+  // Do not write site storage, generate synthetic trades, or replay the history list.
+  const noticePositions = ['top-left', 'top-center', 'top-right', 'bottom-left', 'bottom-center', 'bottom-right'];
+  const noticeSounds = new Set(['Bell','Boom','Cheer','Coins','C','H','Handgun','Kaching','Nice','Pop','Shotgun','Sonumi','Yes','Alipay','Wechat']);
+  let noticeStack = null;
+  let lastNoticeSound = 0;
+  const noticeDisplay = {};
+  const noticeDismiss = new WeakMap();
+  function noticeSeconds(value) {
+    return Number.isInteger(+value) && +value >= 2 && +value <= 180 ? +value : 15;
+  }
+  function readNoticeValue(key, size = 12000) {
+    try {
+      const text = localStorage.getItem(key);
+      return text && text.length <= size ? JSON.parse(text) : null;
+    } catch { return null; }
+  }
+
+  // Only augment the Display tab if the native heading, count and position rows
+  // are present. Never write to GMGN's controls or submit its settings form.
+  function syncNoticeDialog() {
+    const dialogs = document.querySelectorAll('[role="dialog"],dialog[open],[data-sentry-component*="NotificationSetting"],[data-sentry-component*="ToastSetting"]');
+    for (const dialog of dialogs) {
+      if (!dialog.getClientRects().length) continue;
+      const text = dialog.textContent;
+      if (!/通知設置|通知设置|通知設定|notification settings/i.test(text) ||
+          !/提示位置|通知位置|(?:toast|popup|notification) position/i.test(text)) continue;
+      const fields = [...dialog.querySelectorAll('input:not(.gdh-native-duration input)')];
+      let row, count;
+      for (const input of fields) {
+        if (!input.getClientRects().length || !['text','number','tel'].includes(input.type)) continue;
+        let parent = input.parentElement;
+        while (parent && parent !== dialog && parent.querySelectorAll('input').length === 1) {
+          if (/显示弹窗数量|顯示彈窗數量|(?:number of|max) (?:pop.?ups|notifications|toasts)/i.test(parent.textContent)
+              && parent.textContent.trim().length < 64) { row = parent; count = input; break; }
+          parent = parent.parentElement;
+        }
+        if (row) break;
+      }
+      const existing = dialog.querySelector('.gdh-native-duration');
+      if (!row) { existing?.remove(); continue; }
+      const n = Number(count.value);
+      if (Number.isInteger(n) && n > 0) noticeDisplay.count = Math.min(n, 50);
+      for (const control of dialog.querySelectorAll('[role="switch"],input[type="checkbox"]')) {
+        const wrap = control.closest('label') || control.parentElement;
+        if (!/^(信号通知|信號通知|訊號通知|signal notifications?)$/i.test(wrap?.textContent.trim())) continue;
+        const on = control.getAttribute('aria-checked') ?? control.checked;
+        if (on != null) noticeDisplay.signal = String(on) === 'true';
+      }
+      for (const selected of dialog.querySelectorAll('[aria-pressed="true"],[aria-checked="true"],[data-state="checked"]')) {
+        const pos = selected.dataset.position || selected.getAttribute('value');
+        if (noticePositions.includes(pos)) noticeDisplay.position = pos;
+      }
+      if (existing && existing.previousElementSibling === row) {
+        const field = existing.querySelector('input');
+        if (field && document.activeElement !== field && !field.disabled) field.value = String(noticeSeconds(settings.alertDurationSec));
+        return;
+      }
+      existing?.remove();
+      const label = document.createElement('label');
+      label.className = 'gdh-native-duration';
+      const en = /notification settings/i.test(text);
+      const caption = document.createElement('span');
+      caption.textContent = en ? 'Alert duration' : '提醒卡片时长';
+      const hint = document.createElement('small');
+      hint.textContent = en ? 'Graduation & holding surge' : '毕业提醒 · 持仓暴涨';
+      caption.append(hint);
+      const box = document.createElement('span');
+      const seconds = document.createElement('input');
+      seconds.type = 'number';
+      seconds.min = '2'; seconds.max = '180'; seconds.step = '1';
+      seconds.value = String(noticeSeconds(settings.alertDurationSec));
+      seconds.setAttribute('aria-label', en ? 'Duration in seconds' : '提醒卡片时长（秒）');
+      box.append(seconds, en ? 's' : '秒');
+      label.append(caption, box);
+      for (const type of ['input','click','keydown']) label.addEventListener(type, e => {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); seconds.blur(); }
+      });
+      seconds.addEventListener('change', async event => {
+        event.stopPropagation();
+        const value = seconds.valueAsNumber;
+        if (noticeSeconds(value) !== value) {
+          seconds.value = String(noticeSeconds(settings.alertDurationSec));
+          hint.textContent = en ? 'Enter 2–180 seconds' : '请输入 2–180 秒的整数';
+          return;
+        }
+        seconds.disabled = true;
+        try {
+          await chrome.storage.local.set({ alertDurationSec: value });
+          settings.alertDurationSec = value;
+          hint.textContent = en ? 'Saved · Graduation & holding surge' : '已保存 · 毕业提醒与持仓暴涨';
+        } catch {
+          seconds.value = String(noticeSeconds(settings.alertDurationSec));
+          hint.textContent = en ? 'Not saved' : '未保存，请重试';
+        } finally { seconds.disabled = false; }
+      });
+      row.after(label);
+      return;
+    }
+  }
+
+  function noticePrefs() {
+    let config = {}, countSetting, signalSetting;
+    // The name of KEY_TOAST_SETTING can be versioned. Identify it by the
+    // native fields. Do not iterate over the values of unrelated storage keys.
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!/(toast|notification|notice|remind)/i.test(key) ||
+            /history|token|secret|wallet|auth|login|session/i.test(key)) continue;
+        const data = readNoticeValue(key);
+        if (/(toast|notification).*(count|limit|max|num)/i.test(key) && Number.isInteger(data)) countSetting = data;
+        if (!data || typeof data !== 'object' || Array.isArray(data)) continue;
+        if (typeof data.signal === 'boolean' && ('skyEye' in data || 'follow' in data)) signalSetting = data.signal;
+        if (!noticePositions.includes(data.position) && !['self','blank'].includes(data.openLinkType)) continue;
+        if (!config.openLinkType || data.rightClickBehavior) config = data;
+      }
+    } catch { /* restricted storage: use visible settings or safe defaults */ }
+    const count = Number(config.limit ?? config.maxCount ?? config.count ?? config.maxVisible ??
+      config.toastCount ?? config.maxToastCount ?? config.maxNum ?? config.maxToasts ?? countSetting ?? noticeDisplay.count);
+    return {
+      position: noticePositions.includes(config.position) ? config.position : noticeDisplay.position || 'top-center',
+      count: Number.isInteger(count) && count > 0 ? Math.min(50, count) : 5,
+      blank: (config.openLinkType ?? noticeDisplay.openLinkType) === 'blank',
+      rightBlank: (config.rightClickBehavior ?? noticeDisplay.rightClickBehavior) === 'blank',
+      signal: (config.signal ?? config.signalVisible ?? config.showSignal ?? signalSetting ?? noticeDisplay.signal) !== false,
+    };
+  }
+
+  function playNoticeSound(chain) {
+    if (document.hidden || Date.now() - lastNoticeSound < 900) return;
+    const sounds = readNoticeValue('soundConfig', 200000);
+    const cfg = sounds?.[chain] || sounds;
+    if (cfg?.signalState !== true || typeof cfg.signalType !== 'string') return;
+    const volume = Number(cfg.notificationVolume ?? 50);
+    if (!(volume > 0 && volume <= 100)) return;
+    const type = cfg.signalType;
+    let src;
+    if (noticeSounds.has(type)) src = '/static/sounds/' + type + '.mp3';
+    else if (type.startsWith('custom_')) {
+      const items = readNoticeValue('custom_sounds', 256000);
+      const url = Array.isArray(items) && items.find(item => item?.id === type)?.url;
+      if (typeof url !== 'string' || url.length > 4096) return;
+      try {
+        const dest = new URL(url, location.origin);
+        if (dest.protocol !== 'https:' || !/(^|\.)gmgn\.ai$/i.test(dest.hostname) || dest.username || dest.password) return;
+        src = dest.href;
+      } catch { return; }
+    } else return;
+    lastNoticeSound = Date.now();
+    try {
+      const audio = new Audio(src);
+      audio.volume = volume / 100;
+      audio.play().catch(() => {}); // respect autoplay, never replay on a later click
+    } catch { /* muted or no audio device */ }
+  }
+
+  function goNotice(href, event) {
+    if (!/^\/[a-z0-9]+\/token\/[a-zA-Z0-9]+$/.test(href)) return false;
+    const right = event.type === 'contextmenu';
+    const prefs = noticePrefs();
+    if (right && !prefs.rightBlank) return false;
+    if (right || prefs.blank || event.ctrlKey || event.metaKey || event.button === 1)
+      window.open(href, '_blank', 'noopener,noreferrer');
+    else gdhSpaNavigate(href);
+    return true;
+  }
+
+  // The native stack belongs to the site's UI framework. Never append children
+  // to it. Reserve space for visible native toasts only while we have cards.
+  function layoutNotices(prefs = noticePrefs()) {
+    const host = noticeStack;
+    if (!host) return;
+    if (!prefs.signal) {
+      for (const card of [...host.children]) noticeDismiss.get(card)();
+      return;
+    }
+    const bottom = prefs.position.startsWith('bottom');
+    if (host.dataset.position !== prefs.position) host.dataset.position = prefs.position;
+    const bounds = host.getBoundingClientRect();
+    let offset = 0;
+    for (const el of document.querySelectorAll('[data-toast-close],[data-sentry-component="ToastLinkWrapper"],[data-sentry-component="RemindToast"],[data-sonner-toast]')) {
+      const rect = (el.closest('[role="status"],[role="alert"],[data-sonner-toast]') || el).getBoundingClientRect();
+      if (!rect.width || rect.right <= bounds.left || rect.left >= bounds.right) continue;
+      const edge = bottom ? innerHeight - rect.top : rect.bottom;
+      if (edge > 0 && edge < innerHeight * 0.55) offset = Math.max(offset, Math.ceil(edge));
+    }
+    const gap = offset + 'px';
+    if (host.style.getPropertyValue('--gdh-notice-offset') !== gap) host.style.setProperty('--gdh-notice-offset', gap);
+    const available = innerHeight - Math.max(offset, 48) - 40;
+    while (host.children.length > prefs.count || (host.children.length > 1 && host.offsetHeight > available)) {
+      noticeDismiss.get(host.lastElementChild)();
+    }
+  }
+
+  function showSignalNotice(info, prefs = noticePrefs()) {
+    if (!prefs.signal) return;
+    const chain = info.href?.split('/')[1];
+    if (!chain || !/^\/[a-z0-9]+\/token\/[a-zA-Z0-9]+$/.test(info.href)) return;
+    if (!noticeStack?.isConnected) {
+      noticeStack = document.createElement('div');
+      noticeStack.className = 'gdh-signal-notices';
+      noticeStack.setAttribute('aria-live','polite');
+      document.body.append(noticeStack);
+    }
+    const grad = info.tagText === '毕业提醒';
+    const card = document.createElement('div');
+    card.className = 'gdh-signal-notice';
+    card.dataset[grad ? 'gdhGraduated' : 'gdhHoldingSurge'] = '1';
+    const link = document.createElement('a');
+    link.href = info.href;
+    link.className = 'gdh-notice-link';
+    const part = (el, cls, text) => {
+      const node = document.createElement('span');
+      node.className = 'gdh-notice-' + cls;
+      if (text) node.textContent = text;
+      el.append(node);
+      return node;
+    };
+    const symbol = info.symbol || 'Token';
+    const icon = part(link, 'icon', Array.from(symbol.replace(/^\$/, '')).slice(0, 2).join('').toUpperCase());
+    icon.setAttribute('aria-hidden', 'true');
+    const body = part(link, 'body');
+    const head = part(body, 'head');
+    const name = part(head, 'name', symbol);
+    name.title = symbol;
+    part(head, 'chain', chain.toUpperCase());
+    part(head, 'tag', info.tagText);
+    const detail = part(body, 'detail');
+    if (grad) {
+      part(detail, 'platform', (info.label || '').split(' · ')[0]);
+      part(detail, 'change', info.value || '已开盘');
+    } else {
+      const pieces = (info.value || '').split(/\s*·\s*|\s{2,}/);
+      for (const piece of pieces) {
+        const m = piece.match(/^(.+?)\s+([+-][\d.]+%)$/);
+        if (m) { part(detail, 'metric', m[1]); part(detail, 'change', m[2]); }
+        else if (piece) part(detail, 'price', piece);
+      }
+    }
+    detail.title = info.value || '';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'gdh-remind-card__close gdh-notice-close';
+    close.setAttribute('aria-label','关闭提醒');
+    close.textContent = '×';
+    card.append(link, close);
+    noticeStack.prepend(card);
+    const duration = noticeSeconds(settings.alertDurationSec) * 1000;
+    card.style.setProperty('--gdh-life', duration + 'ms');
+    let remaining = duration, start, timer = 0;
+    function dismiss() {
+      clearTimeout(timer);
+      card.remove();
+      if (noticeStack && !noticeStack.childElementCount) { noticeStack.remove(); noticeStack = null; }
+    }
+    function pause() {
+      if (!timer) return;
+      clearTimeout(timer);
+      timer = 0;
+      remaining -= performance.now() - start;
+    }
+    function arm() {
+      if (timer || !card.isConnected || card.matches(':hover,:focus-within')) return;
+      start = performance.now();
+      timer = setTimeout(dismiss, Math.max(0, remaining));
+    }
+    noticeDismiss.set(card, dismiss);
+    close.addEventListener('click', dismiss);
+    card.addEventListener('mouseenter', pause);
+    card.addEventListener('mouseleave', arm);
+    card.addEventListener('focusin', pause);
+    card.addEventListener('focusout', () => queueMicrotask(arm));
+    for (const type of ['click','contextmenu','auxclick']) link.addEventListener(type, event => {
+      event.stopPropagation();
+      event.preventDefault();
+      if (type === 'auxclick' && event.button !== 1) return;
+      if (goNotice(info.href, event)) dismiss();
+    });
+    layoutNotices(prefs);
+    arm();
+    playNoticeSound(chain);
+  }
+
   function showRemindCard(info) {
+    if (info.tagText === '毕业提醒' || info.tagText === '持仓暴涨') return showSignalNotice(info);
     const container = ensureRemindContainer();
     while (container.children.length >= REMIND_CARD_MAX) container.firstElementChild.remove();
 
     const card = document.createElement('div');
     card.className = 'gdh-remind-card';
-    if (info.tagText === '持仓暴涨') card.dataset.gdhHoldingSurge = '1';
-    if (info.tagText === '毕业提醒') card.dataset.gdhGraduated = '1';
     if (info.dir) card.dataset.gdhDir = info.dir;
 
     const head = document.createElement('div');
@@ -5697,7 +6082,7 @@ ${flapTooltipText(info)}
   const GRADUATION_LAUNCHPADS = {
     four: ['fourmeme', 'fourmeme_agent', 'bn_fourmeme', 'four_xmode_agent'],
     flap: ['flap', 'flap_stocks', 'flap_aioracle', 'flap_pve'],
-    pump: ['Pump.fun', 'pump_agent', 'pump_mayhem', 'pump_mayhem_agent'],
+    pump: ['Pump.fun'],
   };
   const graduationQuoteTypes = {
     bsc: [6, 7, 1, 19, 16, 8, 3, 9, 10, 2, 17, 18, 27, 26, 0],
@@ -5730,29 +6115,54 @@ ${flapTooltipText(info)}
     })).filter(param => param.completed.launchpad_platform.length);
   }
 
-  function graduationPlatform(chain, source) {
-    const code = String(source || '').trim().toLowerCase();
+  function graduationPlatform(chain, token) {
+    if (chain === 'sol') {
+      // lp / launchpad is the family: GMGN also sends "Pump.fun" there for Mayhem.
+      // Only the detailed platform distinguishes ordinary launches. Fail closed on conflicts.
+      const types = [token?.launchpad_platform, token?.lpp].filter(Boolean);
+      return types.length && types.every(t => String(t).trim().toLowerCase() === 'pump.fun') ? 'pump' : '';
+    }
     if (chain === 'bsc') {
+      const code = String(token?.launchpad_platform || token?.lpp || token?.launchpad || token?.lp || '').trim().toLowerCase();
       if (/^(?:four\.?meme|fourmeme_agent|bn_fourmeme|four_xmode_agent|four)$/.test(code)) return 'four';
       if (/^flap(?:_stocks|_aioracle|_ai_oracle|_pve)?$/.test(code)) return 'flap';
     }
-    if (chain === 'sol' && /^(?:pump(?:\.fun|_fun|_mayhem|_mayhem_agent|_agent)?)$/.test(code)) return 'pump';
     return '';
+  }
+
+  // GMGN compact and decoded feeds use fractional rates (0.40 = 40%).
+  // Do not coerce an absent metric to zero: an incomplete push is not a pass.
+  function graduationMetric(value) {
+    if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function graduationTime(value) {
+    const time = graduationMetric(value);
+    if (!time || time < 0) return null;
+    return Math.floor(time > 1e14 ? time / 1000 : time > 1e11 ? time : time * 1000);
   }
 
   function graduationRow(item, now, live) {
     const chain = String(item?.chain || '').toLowerCase();
-    const platform = graduationPlatform(chain, item?.platform);
+    const platform = graduationPlatform(chain, item);
     const since = graduationSince.get(platform);
     if (!since) return null;
     const address = normalizeWalletAddress(item.address);
     if (chain === 'sol' ? !SOL_ADDR_RE.test(address) : !EVM_ADDR_RE.test(address)) return null;
-    const time = Number(item.opened);
-    const opened = Math.floor(time > 1e14 ? time / 1000 : time > 1e11 ? time : time * 1000);
+    const opened = graduationTime(item.opened);
     // Never use creation time, a creator's graduation count, or a rounded 100% progress bar.
     if (!Number.isFinite(opened) || opened < now - 120000 || opened > now + 5000
         || opened < (live ? Math.floor(since / 1000) * 1000 : since)) return null;
-    return { platform, chain, address, opened, symbol: String(item.symbol || '').slice(0, 32) };
+    const row = { platform, chain, address, opened, symbol: String(item.symbol || '').slice(0, 32) };
+    if (platform === 'pump') {
+      row.created = graduationTime(item.ct);
+      row.bundle = graduationMetric(item.bdrr);
+      row.top10 = graduationMetric(item.t10);
+      row.holders = graduationMetric(item.hd);
+    }
+    return row;
   }
 
   function submitGraduationRows(items, source) {
@@ -5776,6 +6186,7 @@ ${flapTooltipText(info)}
     try {
       chrome.runtime.sendMessage({ type: 'graduation-events', rows }, result => {
         if (chrome.runtime.lastError || !result?.ok) retry();
+        else result.pending?.forEach(key => graduationRecent.delete(key));
       });
     } catch { retry(); }
   }
@@ -5804,10 +6215,15 @@ ${flapTooltipText(info)}
       for (const token of list.slice(0, 40)) {
         if (!token || (token.chain && token.chain !== chain) || (token.n && token.n !== chain)) continue;
         items.push({ chain, address: token.address || token.a || token.ba, symbol: token.symbol || token.s || token.nm,
-          platform: token.launchpad_platform || token.lpp || token.launchpad || token.lp,
-          opened: token.open_timestamp_us || token.open_timestamp || token.ot });
+          launchpad_platform: token.launchpad_platform, lpp: token.lpp, launchpad: token.launchpad || token.lp,
+          opened: token.open_timestamp_us || token.open_timestamp || token.ot,
+          ct: token.created_timestamp_us ?? token.created_timestamp ?? token.creation_timestamp ?? token.ct,
+          bdrr: token.bundler_trader_amount_rate ?? token.bundler_rate ?? token.bdrr,
+          t10: token.top_10_holder_rate ?? token.t10,
+          hd: token.holder_count ?? token.hd,
+        });
       }
-      if (items.slice(start).some(t => t.address && Number(t.opened) > 0 && graduationPlatform(chain, t.platform))) covered.push(chain);
+      if (items.slice(start).some(t => t.address && Number(t.opened) > 0 && graduationPlatform(chain, t))) covered.push(chain);
     }
     return covered.length ? { items, covered } : null;
   }
@@ -5877,9 +6293,10 @@ ${flapTooltipText(info)}
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (msg?.type === 'graduation-show') {
       if (!sender.tab && graduationSince.size && Array.isArray(msg.items)) {
-        for (const item of msg.items) {
+        const prefs = noticePrefs();
+        for (const item of msg.items.slice(-prefs.count)) {
           if (item.tag === '毕业提醒' && /^\/(sol|bsc)\/token\/[A-Za-z0-9]+$/.test(item.href)) {
-            showRemindCard({ ...item, tagText: item.tag, inHistory: true });
+            showSignalNotice({ ...item, tagText: item.tag }, prefs);
           }
         }
       }
@@ -5955,7 +6372,8 @@ ${flapTooltipText(info)}
       head.className = 'gdh-notification__item-head';
       const title = document.createElement('strong');
       title.className = 'gdh-notification__item-title';
-      title.textContent = `${item.bell || '🔔'} ${item.tag || '提醒'} · ${item.symbol || '持仓代币'}`;
+      const signal = item.tag === '毕业提醒' || item.tag === '持仓暴涨';
+      title.textContent = `${item.tag || '提醒'} · ${item.symbol || '持仓代币'}`;
       const time = document.createElement('time');
       time.className = 'gdh-notification__item-time';
       time.textContent = notificationTime(item.at);
@@ -5966,7 +6384,8 @@ ${flapTooltipText(info)}
       row.append(head, value);
       if (item.href) {
         row.title = '进入代币页';
-        row.addEventListener('click', () => {
+        if (signal) row.addEventListener('contextmenu', e => { e.preventDefault(); goNotice(item.href, e); });
+        row.addEventListener('click', event => {
           if (nativeAlertHost?.panel === panel) {
             nativeAlertHost.close();
             nativeAlertHost.trigger.click();
@@ -5974,7 +6393,8 @@ ${flapTooltipText(info)}
           notificationPanelOpen = false;
           notificationPanelEl?.remove();
           notificationPanelEl = null;
-          gdhSpaNavigate(item.href);
+          if (signal) goNotice(item.href, event);
+          else gdhSpaNavigate(item.href);
         });
       } else {
         row.disabled = true;
@@ -6084,7 +6504,13 @@ ${flapTooltipText(info)}
     if (nativeAlertHost.tab.textContent !== label) nativeAlertHost.tab.textContent = label;
   }
 
+  let lastNoticeLayout = 0;
   function ensureNotificationLauncher() {
+    if (Date.now() - lastNoticeLayout > 350) {
+      lastNoticeLayout = Date.now();
+      syncNoticeDialog();
+      if (noticeStack) layoutNotices();
+    }
     syncNativeAlertHistory();
     let btn = document.querySelector('.gdh-notification-launcher');
     if (!currentTokenRoute() && !graduationSince.size && !notificationHistory.some(item => item.tag === '毕业提醒' || item.tag === '持仓暴涨')) {
@@ -6098,7 +6524,13 @@ ${flapTooltipText(info)}
       btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'gdh-notification-launcher';
-      btn.textContent = '🔔';
+      const bell = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      bell.setAttribute('viewBox', '0 0 24 24');
+      bell.setAttribute('aria-hidden','true');
+      const stroke = document.createElementNS(bell.namespaceURI, 'path');
+      stroke.setAttribute('d','M5 10a7 7 0 0 1 14 0c0 4 1 5 2 7H3c1-2 2-3 2-7ZM10 20q2 2 4 0');
+      bell.append(stroke);
+      btn.append(bell);
       btn.title = '查看推送历史';
       btn.setAttribute('aria-label', '查看推送历史');
       const badge = document.createElement('span');
@@ -6402,6 +6834,35 @@ ${flapTooltipText(info)}
     renderTokenMarkedBadge();
     renderNativePoolBadge(route);
   }
+
+  // BEGIN HOLDING PANEL VISIBILITY
+  // Keep the original table mounted and measured. Hiding a docked layout or an
+  // unrelated trading window would also hide controls the user still needs.
+  const HOLDING_FLOAT = 'body > :is([data-sentry-component="CustomRndView"], .float-outline.cursor-move[role="button"]):has(> [data-sentry-component="PositionView"])';
+  function syncHoldingPanelVisibility() {
+    const hide = settings.enableHoldingSurge !== false && settings.holdingSurgeHidePanel === true;
+    document.documentElement.toggleAttribute('data-gdh-hide-holdings', hide);
+    if (!hide) {
+      document.querySelectorAll('[data-gdh-holding-peek]').forEach(el => el.removeAttribute('data-gdh-holding-peek'));
+    }
+  }
+
+  // An inactive button opens GMGN's own panel normally. Once mounted, toggle
+  // visibility instead of asking GMGN to tear down its position subscriptions.
+  document.addEventListener('click', event => {
+    if (settings.holdingSurgeHidePanel !== true || settings.enableHoldingSurge === false ||
+        event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const toggle = event.target?.closest?.('button[data-testid="holding-float-toggle"][aria-pressed="true"]:not(:disabled)');
+    if (!toggle || !document.documentElement.hasAttribute('data-gdh-hide-holdings')) return;
+    const panels = document.querySelectorAll(HOLDING_FLOAT);
+    if (panels.length !== 1) return;
+    const panel = panels[0];
+    if (!panel.hasAttribute('data-gdh-holding-peek') && getComputedStyle(panel).visibility !== 'hidden') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    panel.toggleAttribute('data-gdh-holding-peek');
+  }, true);
+  // END HOLDING PANEL VISIBILITY
 
   // ---- 持仓暴涨提醒 ----
   // 只复用网页自己收到的持仓、交易和行情，不在插件里轮询余额或补拉行情。
@@ -6829,10 +7290,10 @@ ${flapTooltipText(info)}
       for (const id of state.wallets.keys()) ids.add(id);
       for (const key of state.keys) {
         const meta = holdingWatchMap.get(key), quote = holdingQuotes.get(key);
-        if (!meta.cost && settings.holdingSurgePriceFallback !== true) row.missingCost++;
+        if (!(meta.cost > 0)) row.missingCost++;
         if (!row.muted && !row.stale && !meta.unverified && !(row.partial && row.wallets > 1) &&
             quote && now - quote.at <= HOLDING_FRESH_MS && Number.isFinite(quote.pct5m) &&
-            holdingSurgeBasis(meta, quote) && holdingAlertLevel.has(key)) row.priceReady++;
+            meta.cost > 0 && holdingAlertLevel.has(key)) row.priceReady++;
       }
       stale ||= row.stale;
       partial ||= row.partial;
@@ -6851,7 +7312,7 @@ ${flapTooltipText(info)}
     if (!watched) return report('empty', '已加载的钱包暂无正余额持仓');
     if (chains.every(c => c.muted || !c.watched)) return report('muted', '这些链的提醒已在 GMGN App 关闭');
     if (fromTable) return report('partial', '仅统计原生面板已加载的持仓 · ' + priceReady + ' 个已就绪，未收到有效行情的不提醒');
-    if (missingCost) return report('partial', missingCost + ' 个持仓缺少成本，可开启 5 分钟涨幅兜底');
+    if (missingCost) return report('partial', missingCost + ' 个持仓缺少成本，暂不提醒');
     if (chains.some(c => c.muted && c.watched)) return report('partial', '部分链已在 GMGN App 静音');
     if (priceReady < watched) return report('waiting', '等待原生行情 · 建议在持仓面板按持仓价值排序');
     return report('ready', '已加载的持仓均可提醒');
@@ -6919,26 +7380,22 @@ ${flapTooltipText(info)}
       return { nextLevel: fiveMinuteRising ? Math.max(level, 0) : 0, alert: false };
     }
     if (level <= 0) return { nextLevel: 0, alert: false };
-    // 成本收益已达标但最近 5 分钟没涨时不推送，也不消耗新档位；
-    // 之后重新转涨且仍在该档位，才允许补发一次。
+    // 五分钟涨幅未达门槛时不消耗新档位。两项同时达标后再提醒。
     if (!fiveMinuteRising) return { nextLevel: previous, alert: false };
     if (level <= previous || !cooldownReady) return { nextLevel: previous, alert: false };
     return { nextLevel: level, alert: true };
   }
 
-  function holdingSurgeBasis(meta, quote) {
-    if (meta?.cost > 0) return 'cost';
-    return settings.holdingSurgePriceFallback === true && quote.price5m > 0 ? '5m' : '';
-  }
-
   // When GMGN sends price-only increments, build a rolling reference from actual
   // native ticks. Never synthesize a five-minute change from the first quote.
-  function nativeFiveMinutePrice(key, now, price, provided) {
+  function nativeFiveMinutePrice(key, now, price, provided, hasNativePercent) {
     let samples = holdingPriceSamples.get(key);
     if (!samples) holdingPriceSamples.set(key, samples = []);
     if (!samples.length || now - samples[samples.length - 1].at >= 5000) samples.push({ at: now, price });
     while (samples.length && samples[0].at < now - 330000) samples.shift();
     if (provided > 0 && Number.isFinite(provided)) return provided;
+    // A real percentage (including zero) takes priority over a sampled price.
+    if (hasNativePercent) return NaN;
     for (let i = samples.length - 1; i >= 0; i--) {
       if (samples[i].at <= now - 300000) return samples[i].price;
     }
@@ -6961,36 +7418,36 @@ ${flapTooltipText(info)}
       holdingAlertLevel.delete(key);
       holdingPriceSamples.delete(key);
     }
-    const price5m = nativeFiveMinutePrice(key, now, price, Number(update.price5m));
+    const price5m = nativeFiveMinutePrice(key, now, price, Number(update.price5m), Number.isFinite(update.pct5m));
     const pct5m = holdingFiveMinuteChange({ ...update, price5m }, price);
     const quote = { price, price5m, pct5m, at: now };
     holdingQuotes.set(key, quote);
-    const basis = holdingSurgeBasis(meta, quote);
-    if (!basis || !Number.isFinite(pct5m)) return;
-    const pct = basis === 'cost' ? holdingCostChange(price, meta.cost) : pct5m;
+    if (!(meta?.cost > 0) || !Number.isFinite(pct5m)) return;
+    const pct = holdingCostChange(price, meta.cost);
     if (!Number.isFinite(pct)) return;
     const threshold = Math.max(5, Number(settings.holdingSurgeThreshold) || 20);
-    const levelKey = basis + ':' + threshold;
+    const min5m = Math.max(1, Number(settings.holdingSurge5mThreshold) || 5);
+    const levelKey = 'cost:' + threshold + ':' + min5m;
     if (holdingAlertBasis.get(key) !== levelKey) {
       holdingAlertLevel.delete(key);
       holdingAlertBasis.set(key, levelKey);
     }
     const decision = holdingSurgeDecision(holdingAlertLevel.get(key), pct, threshold,
-      now - (holdingAlertedAt.get(key) || 0) >= holdingCooldownMs(), pct5m > 0);
+      now - (holdingAlertedAt.get(key) || 0) >= holdingCooldownMs(), pct5m + 1e-9 >= min5m);
     holdingAlertLevel.set(key, decision.nextLevel);
     if (!decision.alert) return;
     holdingAlertedAt.set(key, now);
     const item = {
       href: '/' + chain + '/token/' + address, dir: 'up', bell: '🚀', tag: '持仓暴涨',
       symbol: meta.symbol || address.slice(0, 6) + '…' + address.slice(-4),
-      label: chain.toUpperCase() + (basis === 'cost' ? ' · 成本 / 5分钟' : ' · 5 分钟涨幅（无成本数据）'),
-      value: (basis === 'cost' ? '成本 +' + pct.toFixed(1) + '% · ' : '')
+      label: chain.toUpperCase() + ' · 成本 / 5分钟',
+      value: '成本 +' + pct.toFixed(1) + '% · '
         + '5m +' + pct5m.toFixed(1) + '%  ' + formatPriceShort(price),
     };
     // The worker serializes duplicate alerts across GMGN tabs. Even a background
     // tab can keep history when it receives real updates, without opening a tab.
     try {
-      chrome.runtime.sendMessage({ type: 'holding-native-alert', item, hidden: document.hidden }, result => {
+      chrome.runtime.sendMessage({ type: 'holding-native-alert', item, pct, pct5m, hidden: document.hidden }, result => {
         if (chrome.runtime.lastError || !result?.accepted || result.forwarded || document.hidden || settings.enableHoldingSurge === false ||
             !holdingSignalAllowed(chain) || !confirmedHolding(chain, key) || holdingAlertedAt.get(key) !== now) return;
         showRemindCard({ ...item, tagText: item.tag, inHistory: true });
@@ -9181,22 +9638,25 @@ ${flapTooltipText(info)}
   function sendTrackProjection() {
     if (!chrome.runtime?.id || settings.enabled === false || location.hostname !== 'gmgn.ai') return;
     const tokens = new Map();
-    function add(chain, address, symbol, name) {
+    function add(chain, address, symbol, name, info) {
       if (typeof chain !== 'string' || typeof address !== 'string' || (!symbol && !name)) return;
       const key = chain + ':' + address;
       const previous = tokens.get(key);
-      tokens.set(key, {chain, address, symbol:symbol || previous?.symbol, name:name || previous?.name});
+      tokens.set(key, {chain, address, symbol:symbol || previous?.symbol, name:name || previous?.name,
+        logo:info.logo || previous?.logo, mc:info.mc || previous?.mc,
+        at:info.at, validTo:info.validTo, counts:info.counts});
     }
     for (const card of trackerCards()) {
       const d = card.dataset;
       if (!d.gdhTrackTs || !d.gdhTrackAddr || !d.gdhTrackChain || !d.gdhTrackMaker ||
           card.closest('[data-gdh-native-feed-key],.gdh-fomofeed')) continue;
       const meta = similarTokenCachedMeta(d.gdhTrackChain, d.gdhTrackAddr);
-      add(d.gdhTrackChain, d.gdhTrackAddr, d.gdhTrackSymbol, d.gdhTrackName || meta?.name);
+      add(d.gdhTrackChain, d.gdhTrackAddr, d.gdhTrackSymbol, d.gdhTrackName || meta?.name,
+        {logo:meta?.logo,mc:Number(d.gdhTrackMc) || meta?.marketCap,at:Number(d.gdhTrackTs)});
     }
     // Expire stale snapshots when a SPA navigation unmounts the tracker.
     if (Date.now() - trackRowsAt > 90000) trackRows = [];
-    for (const t of trackRows) add(t.chain,t.address,t.symbol,t.name);
+    for (const t of trackRows) add(t.chain,t.address,t.symbol,t.name,t);
     const rows = [...tokens.values()].slice(0,300);
     if (!rows.length) return;
     const signature = JSON.stringify(rows);
@@ -9207,7 +9667,7 @@ ${flapTooltipText(info)}
   }
   if (location.hostname === 'gmgn.ai' && window.top === window) {
     document.addEventListener('gdh-tracked-public-tokens', event => {
-      if (typeof event.detail !== 'string' || event.detail.length > 100000) return;
+      if (typeof event.detail !== 'string' || event.detail.length > 330000) return;
       try {
         const rows = JSON.parse(event.detail);
         if (!Array.isArray(rows) || !rows.every(r=>r && typeof r === 'object')) return;
@@ -9457,7 +9917,7 @@ ${flapTooltipText(info)}
 
   // 插件自己的节点每秒都在小改(fomo 卡时间文本、徽章 title 等)——这些变动
   // 不能再触发全量扫描,否则等于自己驱动自己每秒跑一遍全部扫描器。
-  const GDH_SELF_SELECTOR = '[data-gdh-xxw-view], [data-gdh-xx-part], [data-gdh-xxyy-switch], .gdh-panel-transparency-menu, .gdh-fomofeed-details, .gdh-buy-native-shell, .gdh-buy-monitor-root, .gdh-buy-monitor-tab, .gdh-sp-manage-modal, .gdh-priority-push, [data-gdh-fomo-key], .gdh-similar-token-panel, .gdh-monitor-aggregate, .gdh-flap-row, .gdh-flap, .gdh-robinhood-row, .gdh-robinhood-chip, .gdh-robinhood-rwa-link, .gdh-robinhood-rwa-popover, .gdh-marked, .gdh-token-header-badges, .gdh-token-detail-badges, .gdh-token-marked-badges, .gdh-remind-card, .gdh-notification-launcher, .gdh-notification-panel, .gdh-tooltip, .gdh-tokenblock';
+  const GDH_SELF_SELECTOR = '[data-gdh-xxw-view], [data-gdh-xx-part], [data-gdh-xxyy-switch], .gdh-panel-transparency-menu, .gdh-fomofeed-details, .gdh-buy-native-shell, .gdh-buy-monitor-root, .gdh-buy-monitor-tab, .gdh-sp-manage-modal, .gdh-priority-push, [data-gdh-fomo-key], .gdh-similar-token-panel, .gdh-monitor-aggregate, .gdh-flap-row, .gdh-flap, .gdh-robinhood-row, .gdh-robinhood-chip, .gdh-robinhood-rwa-link, .gdh-robinhood-rwa-popover, .gdh-marked, .gdh-token-header-badges, .gdh-token-detail-badges, .gdh-token-marked-badges, .gdh-remind-card, .gdh-signal-notices, .gdh-native-duration, .gdh-notification-launcher, .gdh-notification-panel, .gdh-tooltip, .gdh-tokenblock';
   const observer = new MutationObserver((records) => {
     scheduleNativeTrackerFeedMutations(records);
     for (const record of records) {
@@ -9515,6 +9975,7 @@ ${flapTooltipText(info)}
     settings = { ...DEFAULTS, ...stored };
     configureGraduations();
     configureHoldingSource();
+    syncHoldingPanelVisibility();
     rebuildWatchedMap();
     rebuildBlockedCallerIndex();
     rebuildBlockedTokenIndex();
@@ -9623,12 +10084,13 @@ ${flapTooltipText(info)}
     rebuildBlockedTokenIndex();
     rebuildSpecialWalletSet();
     if (changes.specialFomoAccounts) document.querySelectorAll('.gdh-fomofeed[data-gdh-star-host]').forEach(syncFeedStar);
-    if (changes.holdingSurgeFollowApp || changes.holdingSurgePriceFallback || changes.holdingSurgeThreshold || changes.enableHoldingSurge) {
+    if (changes.holdingSurgeFollowApp || changes.holdingSurge5mThreshold || changes.holdingSurgeThreshold || changes.enableHoldingSurge) {
       holdingAlertLevel.clear();
       holdingAlertBasis.clear();
       if (changes.holdingSurgeFollowApp || changes.enableHoldingSurge) gmgnHoldingSignalAttemptAt = 0;
     }
     if (changes.enableHoldingSurge) configureHoldingSource();
+    if (changes.enableHoldingSurge || changes.holdingSurgeHidePanel) syncHoldingPanelVisibility();
     if (Object.values(GRADUATION_KEYS).some(key => changes[key])) configureGraduations();
     if (monitorAggregateChanged) syncMonitorAggregateSetting();
     const aggregateResetSources = ['fomo', 'pump'].filter(source => {

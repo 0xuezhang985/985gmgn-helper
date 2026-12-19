@@ -238,10 +238,40 @@ const pass = (label) => console.log('PASS ' + ++checks + ': ' + label);
   assert.equal(f.health().priceReady, 0);
   f.quote(tick(1.12));
   f.quote(tick(1.29));
+  assert.equal(f.alerts.length, 0);
+  pass('多钱包缺成本不混算，历史单条件开关不能绕过双门槛');
+}
+{
+  const f = fixture();
+  f.settings.holdingSurgeThreshold = 50;
+  f.settings.holdingSurge5mThreshold = 10;
+  f.initial();
+  f.quote(tick(1.01));
+  f.quote(tick(1.49, 1.1));
+  f.quote(tick(1.52, 1.49));
+  assert.equal(f.alerts.length, 0);
+  f.quote(tick(1.5, 1.5 / 1.1));
   assert.equal(f.alerts.length, 1);
-  assert.match(f.alerts[0].label, /5 分钟涨幅/);
-  assert.doesNotMatch(f.alerts[0].value, /成本/);
-  pass('多钱包缺成本不混算；5 分钟兜底只认真实价格');
+  assert.match(f.alerts[0].value, /成本 \+50.0% · 5m \+10.0%/);
+  f.quote(tick(1.60, 1.4));
+  assert.equal(f.alerts.length, 1);
+  pass('成本和 5 分钟分别不足时不推送；同时达到边界才提醒，之后受冷却限制');
+}
+{
+  const f = fixture();
+  f.initial();
+  f.stream();
+  for (let j = 0; j < 10; j++) {
+    f.quote({ n: 'bsc', a: address, p: 1.01, pcp5m: 0 });
+    f.now += 30000;
+  }
+  f.quote({ n: 'bsc', a: address, p: 1.30, pcp5m: 0 });
+  f.quote({ n: 'bsc', a: address, p: 1.30, pcp5m: 4.99 });
+  assert.equal(f.alerts.length, 0);
+  f.quote({ n: 'bsc', a: address, p: 1.30, pcp5m: 5 });
+  assert.equal(f.alerts.length, 1);
+  assert.match(f.alerts[0].value, /5m \+5\.0%/);
+  pass('原生 5 分钟涨幅优先于采样价；零值和 4.99% 不触发，达到默认 5% 才触发');
 }
 {
   const f = fixture();

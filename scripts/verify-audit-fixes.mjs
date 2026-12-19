@@ -127,7 +127,8 @@ await test('持仓暴涨同时校验购买成本收益和最近 5 分钟涨幅',
   const handler = extractFunction(content, 'handleHoldingPriceUpdate');
   assert.ok(handler.includes('holdingCostChange(price, meta.cost)'));
   assert.ok(handler.includes('holdingFiveMinuteChange({ ...update, price5m }, price)'));
-  assert.ok(handler.includes('pct5m > 0'));
+  assert.ok(handler.includes('pct5m + 1e-9 >= min5m'));
+  assert.ok(!handler.includes('holdingSurgePriceFallback'));
   assert.ok(bridge.includes('price5m: Number(p.price_5m)'));
 });
 
@@ -908,7 +909,7 @@ await test('追踪流同时适配卡片、表格和无 testid 布局', () => {
   assert.ok(bridge.includes("row.firstElementChild"));
   assert.match(bridge, /querySelectorAll\(TRACKER_TABLE_ITEM_SELECTOR\)[\s\S]*trackerSeen\.add\(candidate\)/);
   assert.ok(bridge.includes('scanUnmarkedTrackerRows'));
-  assert.match(bridge, /if \(!trackerSeen\.size\) scanUnmarkedTrackerRows\(trackerSeen, trackerData\)/);
+  assert.match(bridge, /if \(!trackerSeen\.size\) scanUnmarkedTrackerRows\(trackerSeen, trackerData, mounted\)/);
   assert.match(bridge, /value\.maker[\s\S]*side === 'buy'[\s\S]*timestamp > 0/);
 });
 

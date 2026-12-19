@@ -70,6 +70,10 @@ console.log('PASS split, window and platform priority, recent tab, isolation, ch
   await publish([row(401)],from(gm,true));
   assert.equal((await readIndex(true))[0].symbol,'T401');
   assert.equal(notified.at(-1),1);
+  await publish([{...row(401),logo:'https://gmgn.ai.fake.test/image.png',counts:[1,2,3,4,5,'maker'],at:1,validTo:3600001}],from(gm,true));
+  const unsafe=(await readIndex(true))[0];
+  assert.equal(unsafe.logo,'');
+  assert.equal(unsafe.counts.length,0);
   now+=3600001;
   assert.equal((await readIndex(true)).length+(await readIndex(false)).length,0);
   console.log('PASS tracked index sender, cap, serialized merge, validation, isolation, expiry');

@@ -2409,6 +2409,45 @@ function mergeNotificationHistory(current, incoming) {
 const GRAD_KEYS = { four: 'graduateFour', flap: 'graduateFlap', pump: 'graduatePump' };
 const GRAD_NAMES = { four: 'Four.meme', flap: 'Flap', pump: 'Pump.fun' };
 const GRAD_SEEN = 'graduationSeenV1';
+// All GMGN tabs share one decision. A rejection is final for this graduation;
+// a partial live push must remain eligible for the existing completed-list poll.
+const PUMP_FILTER_DEFAULTS = {
+  graduatePumpFilter: true, graduatePumpBundle: 40, graduatePumpMinSeconds: 5,
+  graduatePumpMinHolders: 30, graduatePumpTop10: 50,
+};
+
+function pumpGraduationDecision(row, stored) {
+  if (stored.graduatePumpFilter === false) return 'allow';
+  const limit = (key, max) => {
+    const value = stored[key];
+    return Number.isInteger(value) && value >= 0 && value <= max ? value : PUMP_FILTER_DEFAULTS[key];
+  };
+  const bundle = limit('graduatePumpBundle', 100);
+  const seconds = limit('graduatePumpMinSeconds', 86400);
+  const holders = limit('graduatePumpMinHolders', 100000);
+  const top10 = limit('graduatePumpTop10', 100);
+  const fraction = v => Number.isFinite(v) && v >= 0 && v <= 1;
+  const age = row.opened - row.created;
+  let missing = false;
+  if (seconds) {
+    if (!Number.isFinite(row.created) || row.created <= 0 || age < 0) missing = true;
+    else if (age < seconds * 1000) return 'block';
+  }
+  if (bundle) {
+    if (!fraction(row.bundle)) missing = true;
+    else if (row.bundle >= bundle / 100) return 'block';
+  }
+  if (holders && top10) {
+    const hasHolders = Number.isSafeInteger(row.holders) && row.holders > 0;
+    const hasTop = fraction(row.top10);
+    if (!(hasHolders && row.holders >= holders) && !(hasTop && row.top10 < top10 / 100)) {
+      if (hasHolders && hasTop) return 'block';
+      missing = true;
+    }
+  }
+  return missing ? 'wait' : 'allow';
+}
+
 let nextGraduationPollAt = 0;
 
 function claimGraduationPoll(now) {
@@ -2420,10 +2459,13 @@ function claimGraduationPoll(now) {
 function acceptGraduations(rows, sender) {
   notificationHistoryWriteQueue = notificationHistoryWriteQueue.catch(() => {}).then(async () => {
     if (!Array.isArray(rows) || !rows.length) return { ok: false };
-    const stored = await chrome.storage.local.get([...Object.values(GRAD_KEYS), GRAD_SEEN, NOTIFICATION_HISTORY_KEY]);
+    const stored = await chrome.storage.local.get([
+      ...Object.values(GRAD_KEYS), ...Object.keys(PUMP_FILTER_DEFAULTS), GRAD_SEEN, NOTIFICATION_HISTORY_KEY,
+    ]);
     const now = Date.now();
     const seen = new Map(Object.entries(stored[GRAD_SEEN] || {}).filter(([, at]) => Number(at) > now - 86400000));
-    const fresh = [];
+    const fresh = [], pending = [];
+    let filtered = 0;
     let history = stored[NOTIFICATION_HISTORY_KEY];
     for (const raw of rows.slice(0, 60)) {
       const platform = raw?.platform;
@@ -2436,7 +2478,10 @@ function acceptGraduations(rows, sender) {
       const ca = chain === 'bsc' ? address.toLowerCase() : address;
       const id = chain + ':' + ca;
       if (seen.has(id)) continue;
+      const decision = platform === 'pump' ? pumpGraduationDecision(raw, stored) : 'allow';
+      if (decision === 'wait') { pending.push(id); continue; }
       seen.set(id, now);
+      if (decision === 'block') { filtered++; continue; }
       const item = {
         id: 'grad:' + id, at: now, tag: '毕业提醒', bell: '🎓',
         label: GRAD_NAMES[platform] + ' · ' + chain.toUpperCase(), value: '已开盘',
@@ -2446,33 +2491,44 @@ function acceptGraduations(rows, sender) {
       history = mergeNotificationHistory(history, item);
       fresh.push(item);
     }
+    if (fresh.length || filtered) {
+      const update = { [GRAD_SEEN]: Object.fromEntries([...seen].slice(-2000)) };
+      if (fresh.length) update[NOTIFICATION_HISTORY_KEY] = history;
+      await chrome.storage.local.set(update);
+    }
     if (fresh.length) {
-      await chrome.storage.local.set({ [GRAD_SEEN]: Object.fromEntries([...seen].slice(-2000)), [NOTIFICATION_HISTORY_KEY]: history });
       // A hidden trench tab may receive the push first. Prefer the active GMGN
       // tab instead of spending the popup's lifetime on an invisible page.
       let target = sender.tab;
       try {
         const tabs = await chrome.tabs.query({ active: true, url: 'https://gmgn.ai/*' });
         target = tabs.find(t => t.windowId === sender.tab.windowId) || tabs[0] || target;
-        await chrome.tabs.sendMessage(target.id, { type: 'graduation-show', items: fresh.slice(-3) }, { frameId: 0 });
+        await chrome.tabs.sendMessage(target.id, { type: 'graduation-show', items: fresh.slice(-50) }, { frameId: 0 });
       } catch {
         if (target.id !== sender.tab.id) {
-          try { await chrome.tabs.sendMessage(sender.tab.id, { type: 'graduation-show', items: fresh.slice(-3) }, { frameId: 0 }); } catch {}
+          try { await chrome.tabs.sendMessage(sender.tab.id, { type: 'graduation-show', items: fresh.slice(-50) }, { frameId: 0 }); } catch {}
         }
       }
     }
-    return { ok: true, count: fresh.length };
+    return { ok: true, count: fresh.length, pending };
   });
   return notificationHistoryWriteQueue;
 }
 
 // Store only the last notification time for each coin, never the user's wallets.
-function acceptHoldingAlert(raw) {
+function acceptHoldingAlert(raw, pct, pct5m) {
   notificationHistoryWriteQueue = notificationHistoryWriteQueue.catch(() => {}).then(async () => {
     const item = normalizeNotificationHistoryItem(raw);
     if (item?.tag !== '持仓暴涨' || !/^\/[a-z0-9]{2,20}\/token\/(?:0x[\da-f]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/.test(item.href)) return { accepted: false };
-    const stored = await chrome.storage.local.get(['enableHoldingSurge', 'holdingSurgeCooldown', NOTIFICATION_HISTORY_KEY]);
+    const stored = await chrome.storage.local.get(['enableHoldingSurge', 'holdingSurgeCooldown',
+      'holdingSurgeThreshold', 'holdingSurge5mThreshold', NOTIFICATION_HISTORY_KEY]);
     if (stored.enableHoldingSurge === false) return { accepted: false };
+    // Settings can change while another tab queues an alert. Check unrounded
+    // values before touching history or cooldown, including pre-upgrade tabs.
+    const minCost = Math.max(5, Number(stored.holdingSurgeThreshold) || 20);
+    const min5m = Math.max(1, Number(stored.holdingSurge5mThreshold) || 5);
+    if (!Number.isFinite(pct) || !Number.isFinite(pct5m) ||
+        pct + 1e-9 < minCost || pct5m + 1e-9 < min5m) return { accepted: false };
     const now = Date.now();
     const cooldown = Math.max(1, Number(stored.holdingSurgeCooldown) || 60) * 60000;
     const session = await chrome.storage.session.get({ holdingSurgeTimes: {} });
@@ -2762,6 +2818,16 @@ async function setXxyyResources(sender, on) {
 // storage.session is memory-only and not exposed to site scripts. Do not use
 // storage.local: this is a short-lived projection, not a watchlist.
 const trackWorkers = new Map();
+function trackedLogo(value) {
+  if (typeof value!=='string' || !value || value.length>512) return '';
+  try {
+    const url=new URL(value,'https://gmgn.ai/');
+    if (url.protocol!=='https:' || url.username || url.password || url.port ||
+        !['gmgn.ai','img.gmgn.ai','static.gmgn.ai','image.gmgn.ai','cdn.gmgn.ai','ipfs.io','cf-ipfs.com','cdn.dexscreener.com','dd.dexscreener.com','pump.mypinata.cloud','ipfs.pump.fun'].includes(url.hostname)) return '';
+    if (url.hostname==='gmgn.ai' && !/^\/(external-res[\w-]*|defi\/images|static|images)\//.test(url.pathname)) return '';
+    return url.origin+url.pathname;
+  } catch { return ''; }
+}
 function updateTrackedTokens(message, sender) {
   const write = message.type === '985-track-publish';
   if (!quickSender(sender, write ? ['https://gmgn.ai'] : QUICK_985_ORIGINS)) return Promise.resolve([]);
@@ -2789,9 +2855,20 @@ function updateTrackedTokens(message, sender) {
       const name = text(item.name,64) || old?.name || '';
       const symbol = text(item.symbol,32) || old?.symbol || '';
       if (!name && !symbol) continue;
-      if (old?.name !== name || old?.symbol !== symbol) changed = true;
+      const at=item.at, validTo=item.validTo;
+      const fresh=Number.isSafeInteger(at) && at>now-3600000 && at<=now+30000 && at>=(old?.at || 0);
+      const validCounts=fresh && Number.isSafeInteger(validTo) && validTo>now && validTo<=at+3600000 &&
+        Array.isArray(item.counts) && item.counts.length===6 && item.counts.every(n=>Number.isInteger(n) && n>=0 && n<=100000);
+      const entry={...route,name,symbol,logo:trackedLogo(item.logo) || old?.logo || '',
+        at:fresh ? at : old?.at || 0,
+        mc:fresh ? (Number.isFinite(item.mc) && item.mc>0 && item.mc<1e17 ? item.mc : 0) : old?.mc || 0,
+        counts:validCounts ? item.counts : old?.counts || [],
+        validTo:validCounts ? validTo : old?.validTo || 0,until:now+3600000};
+      if (!old || old.name!==name || old.symbol!==symbol || old.logo!==entry.logo ||
+          old.mc!==entry.mc || old.at!==entry.at || old.validTo!==entry.validTo ||
+          String(old.counts)!==String(entry.counts)) changed=true;
       byId.delete(k);
-      byId.set(k,{...route,name,symbol,until:now+3600000});
+      byId.set(k,entry);
     }
     const tokens = [...byId.values()].slice(-300);
     if (!changed && prev.every(r=>r.until > now+3300000)) return [];
@@ -3021,7 +3098,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message?.type === 'holding-native-alert') {
     if (!sender.tab || sender.frameId !== 0 || !sender.url?.startsWith('https://gmgn.ai/')) return false;
-    acceptHoldingAlert(message.item).then(async result => {
+    acceptHoldingAlert(message.item, message.pct, message.pct5m).then(async result => {
       // 后台页先命中时，只转送给同一窗口的可见 GMGN 页面，不新开标签、不重复写历史。
       if (result.accepted && message.hidden === true) {
         try {
