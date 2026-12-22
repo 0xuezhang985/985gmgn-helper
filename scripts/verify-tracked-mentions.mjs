@@ -57,6 +57,38 @@ try {
   await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='追踪 1h建仓 1卖出 1');
   assert.equal(await main.locator('#solo .gdh-coin-mc').first().textContent(),'MC $50.3K');
   await main.evaluate(()=>{document.querySelector('#solo').remove();document.dispatchEvent(new Event('gdh-985-mention-reset'));});
+  // A common word is not an implicit cashtag for every small token with that name.
+  const word=(n,symbol,mc,at=observed)=>({...base,tx:'word'+n,address:'0x'+n.toString(16).padStart(40,'0'),
+    symbol,name:symbol,at,mc});
+  const small=word(111,'我们',4700), unknown=word(112,'我们',0), large=word(113,'我们',1000000);
+  await main.evaluate(()=>{
+    const test=document.createElement('article');
+    test.className='card';test.dataset.source='twitter';test.id='words';
+    test.innerHTML='<div class="em-body">暗物质构成了宇宙中的大部分物质，但我们不知道它是什么。</div>'+
+      '<div class="body">$我们</div><div class="wechat-text">WE 我們 现在 这个 THE</div>'+
+      '<div class="body dc-bilingual"><span class="dc-original">我们认为</span><button class="dc-translate">原文</button></div>'+
+      '<div class="card-text">我们的小企鹅</div>';
+    test.querySelector('button').onclick=()=>test.querySelector('.dc-bilingual').classList.add('dc-show-original');
+    document.body.prepend(test);
+  });
+  await send985([small,unknown,word(114,'WE',1500),word(115,'我們',8000),
+    word(116,'现在',999999),word(117,'这个',0),word(118,'THE',2000),word(119,'我们的小企鹅',8000)]);
+  const implicit=main.locator('#words .em-body + .gdh-track-links a');
+  const explicit=main.locator('#words .body:not(.dc-bilingual) + .gdh-track-links a');
+  await main.waitForFunction(()=>document.querySelectorAll('#words .body:not(.dc-bilingual) + .gdh-track-links a').length===2);
+  assert.equal(await implicit.count(),0,'low/unknown MC must not match ordinary 我们');
+  assert.equal(await main.locator('#words .wechat-text + .gdh-track-links').count(),0);
+  assert.equal(await main.locator('#words .dc-show-original').count(),0);
+  assert.equal(await main.locator('#words .card-text + .gdh-track-links a').count(),1);
+  await send985([large]);
+  await main.waitForFunction(()=>document.querySelectorAll('#words .body:not(.dc-bilingual) + .gdh-track-links a').length===3);
+  assert.equal(await implicit.count(),1);
+  assert.equal(await implicit.getAttribute('href'),gm+'/bsc/token/'+large.address);
+  assert.equal(await main.locator('#words .dc-show-original').count(),1);
+  await send985([{...large,at:observed+1,tx:'lower',mc:999999}]);
+  await main.waitForFunction(()=>!document.querySelector('#words .em-body + .gdh-track-links'));
+  assert.equal(await explicit.count(),3);
+  await main.evaluate(()=>{document.querySelector('#words').remove();document.dispatchEvent(new Event('gdh-985-mention-reset'));});
   await trader.goto(gm+'/follow');
   const stamp=await trader.evaluate(()=>performance.timeOrigin);
   const inject=async (chain,address,symbol,name)=>trader.evaluate(({chain,address,symbol,name})=>{

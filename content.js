@@ -130,13 +130,33 @@
       if (row.childElementCount) el.after(row);
       return row;
     }
-    // A dollar sign is explicit. Short/common bare English tokens need
-    // uppercase. Do not turn everyday words like "the" and "on" into ads.
-    function intentional(raw, key) {
-      if (raw.startsWith('$')) return true;
-      if ([...key].length < 2 || /^\d+$/.test(key)) return false;
-      const common = /^(this|that|with|from|will|have|your|just|more|time|when|what|they|long|short|news|base|pump|coin|moon|token|trade|buy|sell|open|live|free|only|safe|good|best|real|love|like|first|world|here|into|about|chain|crypto|money|based)$/.test(key);
-      return (!common && key.length > 3) || raw===raw.toUpperCase();
+    // Screen the matched alias, not the whole token. A distinctive name or
+    // explicit cashtag can still identify a contract with a generic ticker.
+    const commonWordMinMc = 1_000_000;
+    const commonWords = new Set((
+      '我们 你们 他们 她们 它们 咱们 自己 大家 别人 人们 谁的 有人 每个人 所有人 朋友 这个 那个 这些 那些 这里 那里 ' +
+      '这样 那样 这么 那么 什么 怎么 为什么 如何 哪个 哪些 什么时候 多少 哪里 其中 时候 时间 今天 昨天 明天 现在 ' +
+      '刚刚 目前 最近 以前 以后 之前 之后 一直 已经 正在 还是 也是 就是 只是 这是 那是 不是 没有 不能 不会 不用 ' +
+      '不要 不知道 知道 觉得 认为 看到 看看 希望 想要 需要 可以 能够 可能 应该 一定 必须 如果 因为 所以 但是 而且 ' +
+      '然后 不过 关于 对于 通过 因此 还有 以及 或者 一个 一些 一起 一下 一点 所有 每个 很多 更多 大部分 非常 ' +
+      '真的 只有 任何 其他 做到 开始 结束 谢谢 你好 早上好 晚安 哈哈 哈哈哈 ' +
+      '我們 你們 他們 她們 它們 咱們 別人 人們 誰的 每個人 這個 那個 這些 這裡 那裡 這樣 那樣 這麼 那麼 什麼 ' +
+      '怎麼 為什麼 哪個 什麼時候 哪裡 時候 時間 現在 剛剛 已經 還是 這是 沒有 不會 覺得 認為 能夠 應該 必須 ' +
+      '因為 後來 然後 不過 關於 對於 通過 還有 一個 一點 每個 開始 結束 謝謝 ' +
+      'the and for but not you are was has how why all one our who your its we us it my me he she his her him them they their ' +
+      'is am be been being of in on to at as by or an if so no yes do did can may could would should than then there these those ' +
+      'this that with from will have just more time when what long short news base pump coin moon token trade buy sell open live ' +
+      'free only safe good best real love like first world here into about chain crypto money based now today new very also some ' +
+      'other every still know think people many most much make take get see want need thanks hello'
+    ).split(' '));
+    function mentionCandidates(raw, key) {
+      const entries = aliases.get(key);
+      if (!entries || raw.startsWith('$')) return entries;
+      if ([...key].length < 2 || /^\d+$/.test(key)) return;
+      const common = commonWords.has(key);
+      // Keep the existing uppercase requirement for short/common Latin terms.
+      if ((common || key.length <= 3) && raw !== raw.toUpperCase()) return;
+      return common ? entries.filter(t=>t.mc >= commonWordMinMc) : entries;
     }
     function markMentions(el) {
       if (!enabled || !matcher || !ranges || !el.isConnected || !el.closest('.card') || el.closest('a,[contenteditable=true]')) return clearMention(el);
@@ -149,8 +169,8 @@
             !node.data.trim()) continue;
         for (const m of node.data.matchAll(matcher)) {
           const raw = m[0], key = canon(raw);
-          const entries = aliases.get(key);
-          if (!entries || !intentional(raw,key)) continue;
+          const entries = mentionCandidates(raw,key);
+          if (!entries?.length) continue;
           if (/(?:https?:\/\/|www\.)[^\s]*$/i.test(node.data.slice(Math.max(0,m.index-250),m.index))) continue;
           for (const t of entries) {
             hits.set(t.chain+':'+t.address,t);
