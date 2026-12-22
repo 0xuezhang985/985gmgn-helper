@@ -5,8 +5,8 @@
   window.__gdhPageBridgeStarted = true;
 
   const trackerRecycler = globalThis.GdhTrackingRecycler?.create();
-  // The wallet map never leaves GMGN. Only counts and public token metadata
-  // cross the bridge, not maker identities, amounts, or transaction history.
+  // Only public metadata and compact anonymous fill IDs leave this page.
+  // No raw tx, maker, wallet name or trade size crosses the bridge.
   let trackIndexAt = 0, trackIndexSignature = '', trackIndexSentAt = 0;
   const observedTokens = new Map();
   let trackFlushTimer;
@@ -29,18 +29,18 @@
       const at = Math.round(stamp < 1e11 ? stamp*1000 : stamp);
       if (!(at > cutoff && at <= now+30000)) continue;
       const key = chain + ':' + address;
-      const t = observedTokens.get(key) || {chain,address,wallets:new Map(),at:0};
-      if (!t.wallets.size) observedTokens.set(key,t);
+      const t = observedTokens.get(key) || {chain,address,fills:new Map(),at:0};
+      if (!t.fills.size) observedTokens.set(key,t);
       const provisional = chain==='bsc' && row.commitment==='processed';
       const flag = provisional ? null : row.is_open_or_close;
       // GMGN new_holder/buy_more, sell_part/sell_all. Never guess on pending fills.
       const action = row.side==='buy' ? (flag===1 ? 0 : flag===0 ? 1 : 4)
         : (flag===1 ? 3 : flag===0 ? 2 : 5);
-      const prev=t.wallets.get(maker);
-      if (!prev || at>prev.at || (at===prev.at && prev.action>=4 && action<4)) {
-        if (!prev && t.wallets.size>=5000) t.wallets.delete(t.wallets.keys().next().value);
-        t.wallets.set(maker,{at,action});
-      }
+      const tx = row.transaction_hash || row.tx_hash || row.tx || row.txHash;
+      const fallback = 'gm:' + (row.id || [maker,at,row.base_amount,row.amount_usd || row.cost_usd].join(':'));
+      const id = globalThis.GdhMonitorFeedFilters.tradeId(row.side,tx,fallback);
+      const prev = t.fills.get(id);
+      if (!prev || (prev[2]>=4 && action<4)) t.fills.set(id,[id,at,action]);
       if (at>=t.at || !t.symbol) {
         t.symbol=String(row.base_symbol || row.base_token?.symbol || t.symbol || '').slice(0,32);
         t.name=String(row.base_name || row.base_token?.name || row.base_token_name || t.name || '').slice(0,64);
@@ -62,16 +62,10 @@
     const latest=[...observedTokens].sort((a,b)=>b[1].at-a[1].at);
     for (const [key,t] of latest) {
       if (t.at<=cutoff || tokens.size>=300) { observedTokens.delete(key); continue; }
-      const counts=[0,0,0,0,0,0];
-      let first=t.at;
-      for (const [maker,last] of t.wallets) {
-        if (last.at<=cutoff) { t.wallets.delete(maker); continue; }
-        counts[last.action]++;
-        first=Math.min(first,last.at);
-      }
-      const {chain,address,name,symbol,logo,at}=t;
-      tokens.set(key,{chain,address,name,symbol,logo,at,counts,validTo:first+3600000,
-        mc:t.mcAt>cutoff ? t.mc : 0});
+      for (const [id,fill] of t.fills) if (fill[1]<=cutoff) t.fills.delete(id);
+      const {chain,address,name,symbol,logo,at,mcAt}=t;
+      tokens.set(key,{chain,address,name,symbol,logo,at,mcAt,fills:[...t.fills.values()],
+        mc:mcAt>cutoff ? t.mc : 0});
     }
     if (!tokens.size) return;
     const detail = JSON.stringify([...tokens.values()]);

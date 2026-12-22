@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import filters from '../monitor-feed-filters.js';
+
+const {mergeTracked,monitorTrade,tradeId}=filters;
+const now=10_000_000, tx='0x'+'A'.repeat(64), address='0x'+'c'.repeat(40);
+const base={source:'fomo',side:'buy',chain:'bnb',address,at:now-3599900,symbol:'SHARE',name:'大股东',mc:5600,tx};
+const row=(fields={})=>monitorTrade({...base,...fields});
+const first=row(), second=row({source:'pump',tx:'tx2',name:'Share Club',at:now-60,action:'add',mc:9200});
+const repeat=row({source:'pump',tx:tx.toLowerCase(),action:'open',address:address.toUpperCase(),chain:'bsc'});
+const a=mergeTracked([],[first,second,repeat,first,row({side:'sell',action:'close',at:now,mc:0})],now);
+assert.equal(a.length,1);
+assert.deepEqual(a[0].counts,[1,1,0,1,0,0]);
+assert.equal(a[0].mc,9200);
+assert.ok(a[0].aliases.includes('Share Club'));
+assert.ok(!JSON.stringify(a).includes(tx));
+assert.deepEqual(mergeTracked(a,[first,second,repeat],now)[0].counts,a[0].counts);
+assert.deepEqual(mergeTracked(a,[],now+101)[0].counts,[0,1,0,1,0,0]);
+assert.equal(mergeTracked(a,[],now+3600000).length,0);
+assert.equal(mergeTracked([],[row({at:now-3600001}),row({at:now+40000}),row({address:address+'/junk'})],now).length,0);
+assert.equal(mergeTracked(a,[row({chain:'base'})],now).length,2);
+assert.notEqual(tradeId('buy','ABC',''),tradeId('buy','abc',''));
+assert.equal(tradeId('buy',tx,''),tradeId('buy',tx.toLowerCase(),''));
+assert.equal(row({side:'refund'}),null);
+assert.equal(row({tx:'',key:''}),null);
+const event=row({tx:'',key:'evt1'});
+assert.deepEqual(mergeTracked([],[event,event,row({tx:'',key:'evt2'})],now)[0].counts,[0,0,0,0,2,0]);
+assert.deepEqual(mergeTracked([],[row({logo:'https://example.test/a.png'})],now)[0].logo,'');
+console.log('PASS roll-off, name aliases, newest nonzero MC, transaction replays, chain, side and origin isolation');

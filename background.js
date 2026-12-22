@@ -1771,11 +1771,19 @@ function slimFomoEvent(raw) {
     chain: FOMO_CHAIN_SLUG[chainName.toLowerCase()] || chainName.toLowerCase(),
     chainName,
     symbol: String(raw.symbol || '').slice(0, 24),
+    tokenName: String(raw.tokenName || '').slice(0, 64),
+    tradeKey: String(raw.key || '').slice(0, 180),
+    positionAction: raw.windPos?.closed === true ? 'close'
+      : type==='sell' && raw.windPos?.pct>0 && raw.windPos.pct<=100 ? 'reduce' : raw.windPos?.seq === 'add' ? 'add'
+      : ['first','reenter'].includes(raw.windPos?.seq) ? 'open' : '',
+    notFill: !!(raw.inflowKind || /TRANSFER|SWAP/.test(String(raw.side || '').toUpperCase()) || raw.chainRevoked || raw.chainConfirmed === false ||
+      (raw.pendingChain && !raw.chainConfirmed) || /^(revoked|failed|failure|cancelled|refund|refunded)$/i.test(raw.windStatus)),
     img: monitorFeedImageUrl(raw.tokenImage),
     mc: Number(raw.marketCap) || 0,
     ts,
     tx: String(raw.txHash || raw.transactionHash || raw.transaction_hash
-      || content.txHash || content.transactionHash || content.transaction_hash || '').trim().slice(0, 180),
+      || content.txHash || content.transactionHash || content.transaction_hash
+      || /^fomo::(?:wind::(?:oc|ocp)::|chain::\d+:)(0x[a-f0-9]{64})(?=:|$)/i.exec(raw.key)?.[1] || '').trim().slice(0, 180),
   };
 }
 
@@ -1908,10 +1916,12 @@ function slimPumpEvent(raw) {
     chain,
     chainName: String(trade.chainName || '').slice(0, 32),
     symbol: String(trade.symbol || '').slice(0, 24),
+    tokenName: String(trade.name || trade.tokenName || '').slice(0, 64),
+    tradeKey: key,
     img: monitorFeedImageUrl(trade.image) || monitorFeedImageUrl(raw.tokenImage),
     mc: Number(trade.marketCapUsd) || 0,
     ts,
-    tx: String(trade.tx || '').trim().slice(0, 180),
+    tx: String(trade.tx || trade.txHash || trade.transactionHash || '').trim().slice(0, 180),
     pumpWallet: wallet.slice(0, 48),
     profileUrl: `https://pump.fun/profile/${encodeURIComponent(wallet)}`,
   };
@@ -2242,6 +2252,14 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
   if (!changes.monitor985SessionV1) return;
   resetMonitor985EventCaches();
+  const session = changes.monitor985SessionV1;
+  if (session.oldValue?.accountId && session.oldValue.accountId !== session.newValue?.accountId) {
+    for (const mode of ['private','regular']) {
+      const key = 'gdhTrackedTokensV1:' + mode;
+      const clear = (trackWorkers.get(key) || Promise.resolve()).then(()=>chrome.storage.session.remove(key + ':monitor'));
+      trackWorkers.set(key,clear.catch(()=>{}));
+    }
+  }
   monitor985LastEventId = '';
   fomoSseBackoff = 5000;
   restartFomoSse();
@@ -2818,65 +2836,29 @@ async function setXxyyResources(sender, on) {
 // storage.session is memory-only and not exposed to site scripts. Do not use
 // storage.local: this is a short-lived projection, not a watchlist.
 const trackWorkers = new Map();
-function trackedLogo(value) {
-  if (typeof value!=='string' || !value || value.length>512) return '';
-  try {
-    const url=new URL(value,'https://gmgn.ai/');
-    if (url.protocol!=='https:' || url.username || url.password || url.port ||
-        !['gmgn.ai','img.gmgn.ai','static.gmgn.ai','image.gmgn.ai','cdn.gmgn.ai','ipfs.io','cf-ipfs.com','cdn.dexscreener.com','dd.dexscreener.com','pump.mypinata.cloud','ipfs.pump.fun'].includes(url.hostname)) return '';
-    if (url.hostname==='gmgn.ai' && !/^\/(external-res[\w-]*|defi\/images|static|images)\//.test(url.pathname)) return '';
-    return url.origin+url.pathname;
-  } catch { return ''; }
-}
 function updateTrackedTokens(message, sender) {
   const write = message.type === '985-track-publish';
   if (!quickSender(sender, write ? ['https://gmgn.ai'] : QUICK_985_ORIGINS)) return Promise.resolve([]);
   const key = 'gdhTrackedTokensV1:' + (sender.tab.incognito ? 'private' : 'regular');
+  const feedKey = key + ':monitor';
   const next = (trackWorkers.get(key) || Promise.resolve()).then(async () => {
-    const now = Date.now(), prev = (await chrome.storage.session.get(key))[key] || [];
-    const byId = new Map();
-    const id = row => row.chain + ':' + row.address;
-    for (const row of prev) if (row.until > now) byId.set(id(row),row);
-    if (!write) return [...byId.values()];
+    const now = Date.now(), stored = await chrome.storage.session.get([key,feedKey]);
+    const scope = GdhMonitorFeedFilters.accountKey(message.scope).slice(0,128);
+    const prev = stored[key] || [], feed = scope && stored[feedKey]?.scope===scope ? stored[feedKey].rows : [];
+    const merge = GdhMonitorFeedFilters.mergeTracked;
+    if (!write) return merge(prev,feed,now);
     if (!Array.isArray(message.tokens)) return [];
-    let changed = prev.length !== byId.size;
-    const text = (s,n) => typeof s === 'string' && s.length <= n &&
-      !/[\x00-\x1f\u202a-\u202e\u2066-\u2069<>]/.test(s) ? s.trim() : '';
-    for (const item of message.tokens.slice(0,300)) {
-      let chain = text(item?.chain,18).toLowerCase(), address = text(item?.address,64);
-      if (chain === 'solana') chain = 'sol';
-      if (chain === 'bnb') chain = 'bsc';
-      if (chain === 'ethereum') chain = 'eth';
-      if (/^0x/i.test(address)) address = address.toLowerCase();
-      if (!/^[a-z0-9]+$/.test(chain)) continue;
-      const route = GdhMonitorFeedFilters.tradeToken('https://gmgn.ai/'+chain+'/token/'+address);
-      if (!route) continue;
-      const k = id(route), old = byId.get(k);
-      const name = text(item.name,64) || old?.name || '';
-      const symbol = text(item.symbol,32) || old?.symbol || '';
-      if (!name && !symbol) continue;
-      const at=item.at, validTo=item.validTo;
-      const fresh=Number.isSafeInteger(at) && at>now-3600000 && at<=now+30000 && at>=(old?.at || 0);
-      const validCounts=fresh && Number.isSafeInteger(validTo) && validTo>now && validTo<=at+3600000 &&
-        Array.isArray(item.counts) && item.counts.length===6 && item.counts.every(n=>Number.isInteger(n) && n>=0 && n<=100000);
-      const entry={...route,name,symbol,logo:trackedLogo(item.logo) || old?.logo || '',
-        at:fresh ? at : old?.at || 0,
-        mc:fresh ? (Number.isFinite(item.mc) && item.mc>0 && item.mc<1e17 ? item.mc : 0) : old?.mc || 0,
-        counts:validCounts ? item.counts : old?.counts || [],
-        validTo:validCounts ? validTo : old?.validTo || 0,until:now+3600000};
-      if (!old || old.name!==name || old.symbol!==symbol || old.logo!==entry.logo ||
-          old.mc!==entry.mc || old.at!==entry.at || old.validTo!==entry.validTo ||
-          String(old.counts)!==String(entry.counts)) changed=true;
-      byId.delete(k);
-      byId.set(k,entry);
-    }
-    const tokens = [...byId.values()].slice(-300);
-    if (!changed && prev.every(r=>r.until > now+3300000)) return [];
-    await chrome.storage.session.set({[key]:tokens});
+    const native = merge(prev,message.tokens.slice(0,300),now,300);
+    const forwarded = merge(feed,Array.isArray(message.monitor) ? message.monitor.slice(0,300) : [],now,600);
+    const changes = {};
+    if (JSON.stringify(native)!==JSON.stringify(prev)) changes[key] = native;
+    if (scope && JSON.stringify(forwarded)!==JSON.stringify(feed)) changes[feedKey] = {scope,rows:forwarded};
+    if (!Object.keys(changes).length) return [];
+    await chrome.storage.session.set(changes);
     const tabs = await chrome.tabs.query({url:QUICK_985_ORIGINS.map(origin=>origin+'/*')});
     for (const tab of tabs) {
       if (tab.incognito !== sender.tab.incognito || tab.discarded) continue;
-      chrome.tabs.sendMessage(tab.id, {type:'985-track-index',tokens}, {frameId:0}).catch(()=>{});
+      chrome.tabs.sendMessage(tab.id, {type:'985-track-index'}, {frameId:0}).catch(()=>{});
     }
     return [];
   });

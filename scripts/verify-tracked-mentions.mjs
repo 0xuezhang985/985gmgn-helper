@@ -35,6 +35,28 @@ try {
       '<article class="card" id="neg"><div class="body">INTERACTIVE @INTERA #intera https://example.com/intera <a href="https://example.com">INTERA</a></div></article>';
     document.addEventListener('click',e=>{if(e.target.dataset.ca)window.copied=e.target.dataset.ca},true);
   });
+  // No GMGN tab needed. The highest cap arrives last and still makes the cut.
+  const send985=rows=>main.evaluate(rows=>document.dispatchEvent(
+    new CustomEvent('gdh-985-mention-trades',{detail:JSON.stringify(rows)})),rows);
+  const observed=Date.now()-1500;
+  const base={chain:'bsc',symbol:'CHIP',name:'大股东',side:'buy',source:'pump',at:observed};
+  const series=Array.from({length:14},(_,i)=>({...base,mc:i*1000,tx:'trade'+i,address:'0x'+(10+i).toString(16).padStart(40,'0')}));
+  await main.evaluate(()=>{
+    const test=document.createElement('article');
+    test.className='card';test.id='solo';
+    test.innerHTML='<div class="em-body">大股东</div><div class="body">$CHIP</div>';
+    document.body.prepend(test);
+  });
+  await send985(series);
+  await main.waitForFunction(()=>document.querySelectorAll('#solo .gdh-track-entry').length===24);
+  assert.deepEqual(await main.locator('#solo .em-body + .gdh-track-links .gdh-coin-mc').allTextContents(),
+    Array.from({length:12},(_,i)=>'MC $'+(13-i)+'K'));
+  await send985([{...series[0],source:'fomo',action:'open',at:observed+1,mc:50300},
+    {...series[0],source:'fomo',action:'open',at:observed+1,mc:50300},
+    {...series[0],source:'fomo',side:'sell',tx:'out',at:observed+2}]);
+  await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='追踪 1h建仓 1卖出 1');
+  assert.equal(await main.locator('#solo .gdh-coin-mc').first().textContent(),'MC $50.3K');
+  await main.evaluate(()=>{document.querySelector('#solo').remove();document.dispatchEvent(new Event('gdh-985-mention-reset'));});
   await trader.goto(gm+'/follow');
   const stamp=await trader.evaluate(()=>performance.timeOrigin);
   const inject=async (chain,address,symbol,name)=>trader.evaluate(({chain,address,symbol,name})=>{
@@ -57,7 +79,7 @@ try {
   await main.waitForFunction(()=>document.querySelectorAll('.gdh-coin-moves .gdh-buy').length===4);
   const items=await worker.evaluate(async()=>(await chrome.storage.session.get('gdhTrackedTokensV1:regular'))['gdhTrackedTokensV1:regular']);
   assert.equal(items.length,2);
-  for(const item of items)assert.deepEqual(Object.keys(item).sort(),['address','at','chain','counts','logo','mc','name','symbol','until','validTo']);
+  for(const item of items)assert.deepEqual(Object.keys(item).sort(),['address','aliases','at','chain','counts','fills','logo','mc','mcAt','name','symbol','until','validTo']);
   assert.ok(!JSON.stringify(items).includes('fixture-maker'));
   assert.deepEqual(items.find(i=>i.address===ca).counts,[0,0,0,0,1,0]);
   const testCards = await main.evaluate(()=>{
@@ -82,21 +104,27 @@ try {
   await main.locator('#reply .dc-translate').click();
   await trader.bringToFront();
   await trader.evaluate(({ca})=>{
-    const insert=(maker,side,flag,delay)=>{
+    const insert=(maker,side,flag,delay,tx_hash)=>{
       const row=document.createElement('div');row.setAttribute('data-sentry-component','TrackerListItem');
-      row.__reactFiber$fixture={memoizedProps:{record:{chain:'robinhood',maker,side,is_open_or_close:flag,
+      row.__reactFiber$fixture={memoizedProps:{record:{chain:'robinhood',maker,side,is_open_or_close:flag,tx_hash,
         base_symbol:'INTERA',base_name:'Intera Network',base_address:ca,base_logo:'https://img.gmgn.ai/tokens/example.png',
         price_usd:0.000253,base_total_supply:1000000000,timestamp:Math.floor(Date.now()/1000)-delay}}};
       document.body.append(row);
     };
-    insert('second','buy',1,30);insert('second','buy',0,15);
+    insert('second','buy',1,30,'0x'+'d'.repeat(64));insert('second','buy',0,15);
     insert('third','sell',1,5);insert('fourth','buy',1,60);insert('old','buy',1,4000);
     insert('fourth','buy',1,60);
     document.dispatchEvent(new Event('gdh-track-request'));
   },{ca});
   const metrics=main.locator('#reply .gdh-coin-moves');
   await main.waitForFunction(()=>document.querySelector('#reply .gdh-coin-moves')?.textContent.includes('清仓 1'));
-  assert.equal(await metrics.textContent(),'追踪 1h建仓 1加仓 1清仓 1买入 1');
+  assert.equal(await metrics.textContent(),'追踪 1h建仓 2加仓 1清仓 1买入 1');
+  const duplicate={chain:'robinhood',address:ca,symbol:'INTERA',name:'OnlyOnPump',side:'buy',source:'pump',
+    at:Date.now()-30000,tx:'0x'+'D'.repeat(64)};
+  await send985([duplicate,{...duplicate,source:'fomo'},{...duplicate,source:'fomo',tx:'2',side:'sell',action:'reduce'}]);
+  await main.waitForFunction(()=>document.querySelector('#reply .gdh-coin-moves')?.textContent.includes('减仓 1'));
+  assert.equal(await metrics.textContent(),'追踪 1h建仓 2加仓 1减仓 1清仓 1买入 1');
+  assert.equal(await main.locator('#reply .gdh-track-entry').count(),1);
   assert.equal(await main.locator('#reply .gdh-coin-mc').innerText(),'MC $253K');
   await main.bringToFront();
   await main.waitForFunction(()=>document.querySelector('#reply .gdh-coin-icon img')?.naturalWidth>0);

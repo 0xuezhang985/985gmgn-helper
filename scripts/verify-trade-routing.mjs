@@ -74,6 +74,12 @@ console.log('PASS split, window and platform priority, recent tab, isolation, ch
   const unsafe=(await readIndex(true))[0];
   assert.equal(unsafe.logo,'');
   assert.equal(unsafe.counts.length,0);
+  const feed = {...row(402),at:now};
+  await index({type:'985-track-publish',tokens:[],monitor:[feed],scope:'test-1'},from(gm));
+  const scoped = scope=>index({type:'985-track-read',scope},from(monitor));
+  assert.ok((await scoped('test-1')).some(t=>t.symbol==='T402'));
+  assert.ok(!(await scoped('test-2')).some(t=>t.symbol==='T402'));
+  assert.ok(!(await readIndex(false)).some(t=>t.symbol==='T402'));
   now+=3600001;
   assert.equal((await readIndex(true)).length+(await readIndex(false)).length,0);
   console.log('PASS tracked index sender, cap, serialized merge, validation, isolation, expiry');
