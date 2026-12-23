@@ -57,6 +57,45 @@ try {
   await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='追踪 1h建仓 1卖出 1');
   assert.equal(await main.locator('#solo .gdh-coin-mc').first().textContent(),'MC $50.3K');
   await main.evaluate(()=>{document.querySelector('#solo').remove();document.dispatchEvent(new Event('gdh-985-mention-reset'));});
+  // CA-only posts use the tracked contract, not its symbol or a remote lookup.
+  const exact=main.locator('#exact');
+  const direct=async(address,href,extra='')=>main.evaluate(({address,href,extra})=>{
+    let card=document.querySelector('#exact');
+    if(!card){card=document.createElement('article');card.className='card';card.id='exact';document.body.prepend(card);}
+    card.innerHTML='<div class="em-body">'+extra+'<mark class="token-ca-highlight">'+address+'</mark>'+
+      '<a class="ca-trade-btn" data-ca="'+address+'" href="'+href+'">交易</a></div>';
+  },{address,href,extra});
+  const bsc='0x'+'a'.repeat(40),mixed='0x'+'Aa'.repeat(20);
+  await direct(mixed,'https://dexscreener.com/search?q='+mixed);
+  const only={...base,address:bsc,tx:'inline',mc:7900,symbol:'我们',name:'特别测试',logo:'https://img.gmgn.ai/tokens/example.png'};
+  await send985([only]);
+  await main.waitForFunction(()=>document.querySelector('#exact .gdh-coin-icon img')?.naturalWidth>0);
+  assert.equal(await exact.locator('.gdh-ca-name').textContent(),'特别测试');
+  assert.equal(await exact.locator('b').textContent(),'$我们');
+  assert.equal(await exact.locator('.gdh-coin-mc').textContent(),'MC $7.9K');
+  assert.equal(await exact.locator('a').count(),1);
+  await send985([{...only,chain:'base',source:'fomo',symbol:'OTHER',tx:'cross',mc:25000}]);
+  await main.waitForFunction(()=>document.querySelectorAll('#exact .gdh-ca-info').length===2);
+  assert.deepEqual(await exact.locator('.gdh-coin-mc').allTextContents(),['MC $25K','MC $7.9K']);
+  await exact.locator('a').evaluate((a,url)=>{a.href=url},gm+'/bsc/token/'+mixed);
+  await main.waitForFunction(()=>document.querySelectorAll('#exact .gdh-ca-info').length===1);
+  assert.equal(await exact.locator('b').textContent(),'$我们');
+  await exact.locator('mark').evaluate(m=>m.insertAdjacentHTML('afterend','<span class="ca-token-meta">旧标签</span>'));
+  await main.waitForFunction(()=>!document.querySelector('#exact .ca-token-meta').offsetWidth);
+  await send985([{...only,source:'fomo',at:Date.now(),mc:55500}]);
+  await main.waitForFunction(()=>document.querySelector('#exact .gdh-coin-mc')?.innerText==='MC $55.5K');
+  await exact.locator('a').evaluate((a,url)=>{a.href=url},gm+'/bsc/address/'+mixed);
+  await main.waitForFunction(()=>!document.querySelector('#exact .gdh-ca-info'));
+  assert.ok(await exact.locator('.ca-token-meta').isVisible());
+  await send985([{...only,chain:'sol',address:sol,tx:'mint',symbol:'SOLTEST',name:'Only Sol',mc:0,logo:''}]);
+  await direct(sol,gm+'/sol/token/'+sol,'$SOLTEST ');
+  await main.waitForFunction(()=>document.querySelector('#exact .gdh-ca-info b')?.innerText==='$SOLTEST');
+  assert.equal(await exact.locator('a').count(),1);
+  assert.equal(await exact.locator('.gdh-coin-mc').textContent(),'MC —');
+  const wrong=sol.replace('So','so');
+  await direct(wrong,gm+'/sol/token/'+wrong);
+  await main.waitForFunction(()=>!document.querySelector('#exact .gdh-ca-info'));
+  await main.evaluate(()=>{document.querySelector('#exact').remove();document.dispatchEvent(new Event('gdh-985-mention-reset'));});
   // A common word is not an implicit cashtag for every small token with that name.
   const word=(n,symbol,mc,at=observed)=>({...base,tx:'word'+n,address:'0x'+n.toString(16).padStart(40,'0'),
     symbol,name:symbol,at,mc});
@@ -163,6 +202,13 @@ try {
   assert.equal(await main.locator('#reply .gdh-coin-icon img').getAttribute('referrerpolicy'),'no-referrer');
   assert.equal(await main.locator('#reply .dc-show-original').count(),0);
   assert.ok(await main.locator('#reply .gdh-track-entry').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+  await direct(ca,gm+'/robinhood/token/'+ca);
+  await exact.scrollIntoViewIfNeeded();
+  await main.waitForFunction(()=>document.querySelector('#exact .gdh-ca-info .gdh-coin-mc')?.textContent==='MC $253K');
+  assert.equal(await exact.locator('.gdh-ca-name').textContent(),'Intera Network');
+  assert.equal(await exact.locator('.gdh-coin-icon img').count(),1);
+  await exact.evaluate(e=>e.remove());
+  await main.locator('#reply').scrollIntoViewIfNeeded();
   // A full re-render must not undo a manual translation choice.
   await main.evaluate(()=>{
     const old=document.querySelector('#reply'),card=old.cloneNode(true);

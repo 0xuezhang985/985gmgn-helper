@@ -16,12 +16,15 @@
     const trackText = new Set(), decorated = new Map(), repaint = new Set();
     let observed985 = [], imported = [], mergeTimer;
     let tracked = [], aliases = new Map(), matcher, style, ranges, paintTimer, expireTimer, indexVersion = 0;
+    const byAddress = new Map();
+    const caKey = s => /^0x[0-9a-f]{40}$/i.test(s) ? s.toLowerCase() : s;
     const canon = s => s.replace(/^\$/,'').toLowerCase();
     const decorateKey = 'gdh-track-mention';
     function clearMention(el) {
       const old = decorated.get(el);
       if (!old) return;
       for (const range of old.ranges) ranges?.delete(range);
+      for (const mark of old.marks) mark.removeAttribute('data-gdh-ca-info');
       old.row.remove();
       decorated.delete(el);
     }
@@ -65,6 +68,49 @@
       if (!box.classList.contains('dc-show-original') && !manualTranslations.has(segmentKey(box,original))) toggle.click();
     }
     const compactUSD=new Intl.NumberFormat('en-US',{notation:'compact',maximumSignificantDigits:3});
+    // Explicit contracts use the same per-wallet, one-hour ledger as name hits.
+    // Read only the monitor's full CA marks, never arbitrary text, URLs or wallet links.
+    function exactContracts(el) {
+      const exact = new Map(), marks = [];
+      if (!byAddress.size) return {exact,marks};
+      const all = el.querySelectorAll('mark.token-ca-highlight');
+      for (const mark of all) {
+        const address = caKey(mark.textContent.trim());
+        const options = byAddress.get(address);
+        if (!options || mark.closest('a,button,code')) continue;
+        const badge = mark.nextElementSibling;
+        const native = badge?.matches('.ca-token-meta') ? badge : null;
+        const link = native ? native.nextElementSibling : badge;
+        const trade = link?.matches(caSelector) ? link : null;
+        if (trade && caKey(trade.dataset.ca) !== address) continue;
+        const result = trade && results.get(trade);
+        if (result?.type === 'address' || trade?.href.includes('/address/')) continue;
+        const route = trade && GdhMonitorFeedFilters.tradeToken(trade.href);
+        if (route && caKey(route.address) !== address) continue;
+        let meta;
+        if (native?.dataset.signature && native.dataset.signature.length<=4096) {
+          try { meta = JSON.parse(native.dataset.signature); } catch {}
+        }
+        const slug = String(meta?.chain || '').toLowerCase();
+        const nativeIcon = native?.querySelector('img')?.src || '';
+        const nativeChain = ({bnb:'bsc',solana:'sol',ethereum:'eth',arb:'arbitrum'}[slug] || slug);
+        const known = route?.chain || result?.chain || nativeChain ||
+          (trade && address.startsWith('0x') ? hintFor(trade) : '');
+        const keys = [];
+        for (const t of options) {
+          if ((known && t.chain !== known) || (result?.chains && !result.chains.includes(t.chain))) continue;
+          const key = t.chain+':'+address;
+          const sameChain = nativeChain===t.chain || (!nativeChain && options.length===1);
+          const fallback = sameChain && meta;
+          exact.set(key,{...t, name:t.name || String(fallback?.name || ''), symbol:t.symbol || String(fallback?.ticker || ''),
+            inline:true, showAddress:all.length>1, nativeIcon:sameChain && nativeIcon.startsWith(location.origin+'/') ? nativeIcon : ''});
+          keys.push(key);
+        }
+        if (keys.length) marks.push({mark,keys});
+      }
+      return {exact,marks};
+    }
+
     function mentionRow(el, hits) {
       const row = document.createElement('div');
       row.className = 'gdh-track-links';
@@ -74,6 +120,45 @@
         const token = document.createElement('b');
         token.textContent = t.symbol ? '$'+t.symbol.replace(/^\$/,'') : t.name;
         token.title = t.name || token.textContent;
+        const chain = document.createElement('small');
+        chain.textContent = t.chain==='robinhood' ? 'RH' : labels[t.chain] || t.chain.toUpperCase();
+        chain.title = labels[t.chain] || t.chain;
+        line.className='gdh-track-entry';
+        const head=document.createElement('div'), actions=document.createElement('div');
+        head.className='gdh-coin'; actions.className='gdh-coin-actions';
+        const avatar=document.createElement('span');
+        avatar.className='gdh-coin-icon';
+        const initial=[...token.textContent.replace(/^\$+/,'')][0] || '·';
+        avatar.textContent=initial;
+        if (t.logo || t.nativeIcon) {
+          const img=new Image();
+          img.alt=''; img.referrerPolicy='no-referrer'; img.loading='lazy';
+          img.onerror=()=>{avatar.textContent=initial;};
+          img.src=t.logo || t.nativeIcon;
+          avatar.replaceChildren(img);
+        }
+        const mc=document.createElement('span');
+        mc.className='gdh-coin-mc';
+        const current=t.mcAt>Date.now()-3600000;
+        mc.textContent=current && t.mc ? 'MC $'+compactUSD.format(t.mc) : 'MC —';
+        mc.title=zh()?'最近有市值的监控成交，非实时行情':'Market cap at tracked trade, not a live quote';
+        head.append(avatar,token,chain);
+        if (t.inline) {
+          // The original CA and trade button remain the only controls.
+          line.classList.add('gdh-ca-info');
+          line.title=[t.name,t.symbol,chain.textContent,t.address].filter(Boolean).join(' · ');
+          line.append(head,mc);
+          const nameLabel=t.symbol && canon(t.name)!==canon(t.symbol) ? t.name : '';
+          if (nameLabel || t.showAddress) {
+            const name=document.createElement('span');
+            name.className='gdh-ca-name';
+            name.textContent=[nameLabel,
+              t.showAddress ? t.address.slice(0,6)+'…'+t.address.slice(-4) : ''].filter(Boolean).join(' · ');
+            line.append(name);
+          }
+          row.append(line);
+          continue;
+        }
         const ca = document.createElement('button');
         ca.className = 'token-ca-highlight';
         ca.type = 'button';
@@ -86,29 +171,6 @@
         trade.target = '_blank';
         trade.rel = 'noopener noreferrer';
         trade.textContent = '↗ '+(zh() ? '交易' : 'Trade');
-        const chain = document.createElement('small');
-        chain.textContent = t.chain==='robinhood' ? 'RH' : labels[t.chain] || t.chain.toUpperCase();
-        chain.title = labels[t.chain] || t.chain;
-        line.className='gdh-track-entry';
-        const head=document.createElement('div'), actions=document.createElement('div');
-        head.className='gdh-coin'; actions.className='gdh-coin-actions';
-        const avatar=document.createElement('span');
-        avatar.className='gdh-coin-icon';
-        const initial=[...token.textContent.replace(/^\$+/,'')][0] || '·';
-        avatar.textContent=initial;
-        if (t.logo) {
-          const img=new Image();
-          img.alt=''; img.referrerPolicy='no-referrer'; img.loading='lazy';
-          img.onerror=()=>{avatar.textContent=initial;};
-          img.src=t.logo;
-          avatar.replaceChildren(img);
-        }
-        const mc=document.createElement('span');
-        mc.className='gdh-coin-mc';
-        const current=t.mcAt>Date.now()-3600000;
-        mc.textContent=current && t.mc ? 'MC $'+compactUSD.format(t.mc) : 'MC —';
-        mc.title=zh()?'最近有市值的监控成交，非实时行情':'Market cap at tracked trade, not a live quote';
-        head.append(avatar,token,chain);
         const summary=document.createElement('div');
         summary.className='gdh-coin-moves';
         summary.title=zh()?'近 1 小时本机观察到的 GMGN、985 FOMO/Pump 成交，按笔统计，非当前持仓':'Trades observed locally in GMGN and 985 FOMO/Pump over 1h, not current positions';
@@ -159,11 +221,12 @@
       return common ? entries.filter(t=>t.mc >= commonWordMinMc) : entries;
     }
     function markMentions(el) {
-      if (!enabled || !matcher || !ranges || !el.isConnected || !el.closest('.card') || el.closest('a,[contenteditable=true]')) return clearMention(el);
+      if (!enabled || !tracked.length || !el.isConnected || !el.closest('.card') || el.closest('a,[contenteditable=true]')) return clearMention(el);
+      const {exact,marks:matched} = exactContracts(el);
       const hits = new Map(), selected = [], spans = [];
       const walker = document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
       let node;
-      while ((node=walker.nextNode()) && spans.length < 50) {
+      while (matcher && ranges && (node=walker.nextNode()) && spans.length < 50) {
         const parent = node.parentElement;
         if (parent.closest('a,button,script,style,code,textarea,.token-ca-highlight,.ca-token-meta,.gdh-track-links') ||
             !node.data.trim()) continue;
@@ -179,22 +242,21 @@
           if (spans.length>=50) break;
         }
       }
-      if (!hits.size) return clearMention(el);
+      if (!hits.size && !exact.size) return clearMention(el);
       preferOriginal(el,spans);
-      // The post already has a copy target and a trade button for this CA.
-      for (const a of el.querySelectorAll('a.ca-trade-btn[data-ca]')) {
-        for (const [key,t] of hits) {
-          const same = t.address.startsWith('0x') ? a.dataset.ca.toLowerCase()===t.address : a.dataset.ca===t.address;
-          if (same && a.href === urlFor('token',t.chain,a.dataset.ca)) hits.delete(key);
-        }
-      }
-      // Compare raw USD, not the formatted K/M text. Cap only after removing
-      // inline CAs and ranking all matches, including same-name contracts.
-      const ranked = [...hits.values()].sort((a,b)=>b.mc-a.mc || b.at-a.at ||
-        (a.chain+':'+a.address).localeCompare(b.chain+':'+b.address)).slice(0,12);
-      const signature=JSON.stringify(ranked.map(t=>[t.chain,t.address,t.name,t.symbol,t.logo,t.mc,t.counts]));
+      // Exact CA wins over a matching name, even while the trade URL is resolving.
+      for (const [key,t] of exact) hits.set(key,t);
+      const rank = (a,b)=>b.mc-a.mc || b.at-a.at ||
+        (a.chain+':'+a.address).localeCompare(b.chain+':'+b.address);
+      // Reserve room for explicit CAs before applying the usual 12-row cap.
+      const ranked = [...hits.values()].sort((a,b)=>Number(!!b.inline)-Number(!!a.inline) || rank(a,b)).slice(0,12);
+      const shown = new Set(ranked.filter(t=>t.inline).map(t=>t.chain+':'+t.address));
+      const marks = matched.filter(({keys})=>keys.some(k=>shown.has(k))).map(m=>m.mark);
+      if (shown.size) ranked.sort(rank);
+      const signature=JSON.stringify(ranked.map(t=>[t.chain,t.address,t.name,t.symbol,t.logo,t.mc,t.counts,t.inline,t.showAddress,t.nativeIcon]));
       const old=decorated.get(el);
-      if (old && old.signature===signature && (!hits.size || old.row===el.nextElementSibling) &&
+      if (old && old.signature===signature && old.row===el.nextElementSibling &&
+          old.marks.length===marks.length && marks.every((m,i)=>m===old.marks[i]) &&
           old.ranges.length===spans.length && spans.every(([node,start,end],i)=>{
             const r=old.ranges[i];
             return r.startContainer===node && r.startOffset===start && r.endOffset===end;
@@ -205,7 +267,8 @@
         ranges.add(r); selected.push(r);
       }
       const row = mentionRow(el,ranked);
-      decorated.set(el,{row,ranges:selected,signature});
+      for (const mark of marks) mark.setAttribute('data-gdh-ca-info','');
+      decorated.set(el,{row,ranges:selected,signature,marks});
     }
     function queuePaint(el) {
       if (!trackText.has(el)) return;
@@ -228,7 +291,10 @@
       clearTimeout(expireTimer);
       tracked = tokens.filter(t=>t.until>Date.now());
       const next = new Map();
+      byAddress.clear();
       for (const t of tracked) {
+        if (!byAddress.has(t.address)) byAddress.set(t.address,[]);
+        byAddress.get(t.address).push(t);
         for (let name of [t.name,t.symbol,...t.aliases]) {
           if (!name) continue;
           name=canon(name.trim());
@@ -245,7 +311,7 @@
       const terms = [...next.keys()].sort((a,b)=>b.length-a.length).map(s=>s.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&'));
       aliases=next;
       matcher=terms.length ? new RegExp('(?<![a-zA-Z0-9_@#$])\\$?(?:'+terms.join('|')+')(?![a-zA-Z0-9_])','giu') : null;
-      if (!matcher) for (const el of decorated.keys()) clearMention(el);
+      if (!tracked.length) for (const el of decorated.keys()) clearMention(el);
       for (const el of trackText) queuePaint(el);
     }
     const textViewport = new IntersectionObserver(entries=>{
@@ -316,7 +382,7 @@
         document.dispatchEvent(new Event('gdh-985-mention-stop'));
         textViewport.disconnect();
         for (const el of decorated.keys()) clearMention(el);
-        trackText.clear(); repaint.clear(); aliases.clear(); tracked=[]; matcher=null;
+        trackText.clear(); repaint.clear(); aliases.clear(); byAddress.clear(); tracked=[]; matcher=null;
         style?.remove(); style=null; CSS.highlights?.delete(decorateKey); ranges=null;
         return;
       }
@@ -342,6 +408,10 @@
         '.card .gdh-coin-actions button[data-ca]{min-width:0;overflow:hidden;text-overflow:ellipsis;max-width:100%}',
         '@container tracked-token (max-width:18em){.card .gdh-track-links>div.gdh-track-entry{grid-template-areas:"coin coin" "moves cap" "actions actions"}.card .gdh-coin-mc{align-self:start}.card .gdh-track-links .gdh-coin-moves{gap:2px 5px}}',
         '@container tracked-token (max-width:14em){.card .gdh-track-links>div.gdh-track-entry{grid-template-areas:"coin coin" "cap cap" "moves moves" "actions actions"}.card .gdh-track-links .gdh-coin-actions{flex-wrap:wrap}.card .gdh-coin b{font-size:.92em}.card .gdh-track-links .gdh-coin-actions button[data-ca]{font-size:.9em}}',
+        '.card mark[data-gdh-ca-info]+.ca-token-meta{display:none!important}',
+        '.card .gdh-track-links>div.gdh-ca-info{grid-template-areas:"coin cap" "name name";row-gap:1px}',
+        '.card .gdh-ca-name{grid-area:name;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.86}',
+        '@container tracked-token (max-width:15em){.card .gdh-track-links>div.gdh-ca-info{grid-template-areas:"coin coin" "name cap"}.card .gdh-ca-info:not(:has(.gdh-ca-name)){grid-template-areas:"coin coin" "cap cap"}}',
         '.card .gdh-track-links small{opacity:.77;font-size:.9em}',
         '.card .gdh-track-links .token-ca-highlight{cursor:pointer;color:inherit;background:#8798af1a;border:1px solid #8798af38;border-radius:4px;padding:1px 4px;font:inherit;font-family:monospace;white-space:nowrap}',
         '.card .gdh-track-links a.ca-trade-btn{margin:0 0 0 auto;padding:1px 5px;white-space:nowrap;font-size:.93em}'
@@ -465,9 +535,10 @@
     const changes = new MutationObserver(batch => {
       for (const entry of batch) {
         const parent = entry.target.nodeType === 1 ? entry.target : entry.target.parentElement;
+        if (entry.type==='attributes' && !parent?.matches(caSelector)) continue;
         if (parent?.closest('.gdh-track-links')) continue;
         const text = parent?.closest(messageText);
-        if (text && matcher) queuePaint(text.parentElement?.closest(messageText) || text);
+        if (text && tracked.length) queuePaint(text.parentElement?.closest(messageText) || text);
         for (const node of entry.removedNodes) track(node, false);
         for (const node of entry.addedNodes) track(node, true);
       }
@@ -479,7 +550,7 @@
       visible.clear();
       enableMentions(on);
       if (on) {
-        changes.observe(document.body, {childList:true, subtree:true, characterData:true});
+        changes.observe(document.body, {childList:true, subtree:true, characterData:true, attributeFilter:['href']});
         track(document.body, true);
       } else {
         document.querySelectorAll(caSelector).forEach(resetResult);
