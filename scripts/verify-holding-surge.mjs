@@ -62,6 +62,7 @@ function fixture() {
   const socket = {};
   const chrome = {
     runtime: {
+      id: 'test-extension',
       onMessage: {
         addListener(f) {
           scope.listener = f;
@@ -288,6 +289,23 @@ const pass = (label) => console.log('PASS ' + ++checks + ': ' + label);
   assert.equal(f.ctx.holdingSignalAllowed('bsc'), true);
   assert.deepEqual(f.calls, ['/api/v1/notification/user_config_list']);
   pass('独立模式无请求；明确跟随时只读取 App 设置、按链静音');
+}
+{
+  const f = fixture();
+  let writes = 0;
+  f.ctx.chrome.storage.local.set = async () => {
+    writes++;
+    throw new Error('Extension context invalidated.');
+  };
+  await f.ctx.saveGmgnHoldingSignalSyncState({});
+  assert.equal(writes, 1);
+  f.settings.holdingSurgeFollowApp = true;
+  delete f.ctx.chrome.runtime.id;
+  await f.ctx.saveGmgnHoldingSignalSyncState({});
+  await f.ctx.syncGmgnHoldingSignalConfig(true);
+  assert.equal(writes, 1);
+  assert.deepEqual(f.calls, []);
+  pass('扩展重载：诊断写入异步失败不会泄漏拒绝，过期脚本不再读写持仓配置');
 }
 {
   const f = fixture();

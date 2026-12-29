@@ -25,20 +25,23 @@
         <b data-t="sources"></b><span id="count"></span>
         <button id="none" data-t="none"></button>
       </div>
-      <p id="scopeHint" class="note"></p>
+      <p id="pickerHint" class="note" data-t="pickerHint"></p>
+      <p id="upgrade" class="notice" data-t="upgrade" hidden></p>
       <div class="sources">
-        <div class="picker">
-          <div class="row"><b data-t="groups"></b></div>
+        <div class="source-tools">
           <input id="search" type="search" maxlength="80" autocomplete="off" spellcheck="false" data-label="find">
-          <div id="rooms" class="list" role="group" data-label="groups"></div>
+          <button id="globalPeople" data-t="globalPeople" aria-expanded="false" aria-controls="memberPicker"></button>
         </div>
-        <div class="picker">
-          <div class="row"><b data-t="speakers"></b>
-            <select id="scope" data-label="scope" aria-describedby="scopeHint"></select>
+        <div id="roomList" class="list">
+          <div id="rooms" role="group" data-label="groups"></div>
+          <div id="memberPicker" role="group" hidden>
+            <div class="scope-row">
+              <p id="scopeHint" class="note"></p>
+              <button id="membersOnly" data-t="membersOnly" hidden></button>
+            </div>
+            <input id="personSearch" type="search" maxlength="80" autocomplete="off" spellcheck="false" data-label="findPerson" aria-describedby="scopeHint">
+            <div id="people" class="list" role="group" data-label="speakers"></div>
           </div>
-          <input id="personSearch" type="search" maxlength="80" autocomplete="off" spellcheck="false" data-label="findPerson">
-          <div id="people" class="list" role="group" data-label="speakers"></div>
-          <p id="upgrade" class="notice" data-t="upgrade" hidden></p>
         </div>
       </div>
       <div id="picked" role="group" data-label="picked" hidden></div>

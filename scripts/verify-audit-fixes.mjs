@@ -1484,10 +1484,19 @@ await test('版本变更后只刷新一次已打开的支持站点标签页', as
       tabs: {
         query: async ({ url }) => url.includes('https://brew.family/*')
           ? [{ id: 5 }]
-          : [{ id: 7 }, { id: 9 }, { id: null }],
+          : [{ id: 7 }, { id: 9 }, { id: 10 }, { id: 11 }, { id: 12, discarded: true }, { id: null }],
         reload: async (id) => { reloaded.push(id); },
       },
-      scripting: { executeScript: async ({ target }) => { cleaned.push(target.tabId); } },
+      scripting: { executeScript: async ({ target, func }) => {
+        if (target.tabId === 5) return cleaned.push(target.tabId);
+        if (target.tabId === 11) throw Error('tab unavailable');
+        const document = {
+          body: { innerText: '' },
+          querySelectorAll: (selector) => selector.startsWith('input') && target.tabId === 10
+            ? [{ value: '1', defaultValue: '', getClientRects: () => [1] }] : [],
+        };
+        return [{result: vm.runInNewContext('(' + func.toString() + ')()', {document, getComputedStyle: () => ({visibility:'visible'})})}];
+      } },
     },
     Promise,
   });

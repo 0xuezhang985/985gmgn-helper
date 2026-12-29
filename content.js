@@ -7060,9 +7060,11 @@ ${flapTooltipText(info)}
       || gmgnHoldingSignalConfig.byChain.get(String(chain || '').toLowerCase()) !== false;
   }
 
-  function saveGmgnHoldingSignalSyncState(state) {
+  async function saveGmgnHoldingSignalSyncState(state) {
     try {
-      chrome.storage.local.set({ gmgnHoldingSignalSyncState: state });
+      if (!chrome.runtime?.id) return;
+      // A reload can invalidate the context between the check and the write.
+      await chrome.storage.local.set({ gmgnHoldingSignalSyncState: state });
     } catch {
       // 扩展上下文失效不影响提醒主链路
     }
@@ -7097,6 +7099,7 @@ ${flapTooltipText(info)}
   }
 
   async function syncGmgnHoldingSignalConfig(force = false) {
+    if (!chrome.runtime?.id) return null;
     if (gmgnHoldingSignalInflight) return gmgnHoldingSignalInflight;
     if (settings.enableHoldingSurge === false || settings.holdingSurgeFollowApp !== true || !isTabVisibleForHolding()) return null;
     const now = Date.now();
@@ -7107,6 +7110,7 @@ ${flapTooltipText(info)}
     gmgnHoldingSignalInflight = (async () => {
       try {
         const result = await requestGmgnHoldingSignalConfig();
+        if (!chrome.runtime?.id) return null;
         if (settings.holdingSurgeFollowApp !== true || settings.enableHoldingSurge === false) return null;
         const parsed = result?.ok ? parseGmgnHoldingSignalConfig(result.data) : null;
         if (!parsed) {

@@ -6,12 +6,14 @@ const settings=role==='settings';
 const strings={
  title:['Local WeChat','本机微信'],close:['Close','关闭'],install:['Setup · SKILL.md ↗','安装 · SKILL.md ↗'],
  column:['985 column','985 显示列'],where:['Show in','显示位置'],sources:['Match any source','消息来源 · 满足任一项'],
- groups:['Whole groups','整群'],speakers:['Recent speakers','近期发言人'],scope:['Speaker scope','发言人范围'],
+ groups:['Groups','群聊'],whole:['Whole group','整群'],speakers:['Recent speakers','近期发言人'],
+ pickerHint:['Click a group name to pick members. Counts and lists include only identifiable recent speakers.','点击群名展开选人。人数和列表仅含最近发过言且可识别的成员。'],
+ globalPeople:['Follow across groups','跨群跟人'],membersOnly:['Selected only','只看指定成员'],
  global:['Global · all groups','全局 · 所有群'],none:['Deselect all','取消所有'],picked:['Selected speakers','已选发言人'],
  find:['Search groups','搜索近期活跃群'],findPerson:['Search by name or ID','搜索发言人或 ID'],remove:['Remove','取消'],
  globalHint:['Global speakers: all groups, no private chats. No need to select a group.','全局发言人覆盖所有群，不含私聊，无需勾选整群。'],
- roomHint:['Speakers in this group only. Picking a speaker never selects the whole group.','只选此群内的发言人，不会勾选整群。'],
- coveredHint:['The entire group is selected. Uncheck it to hear only selected speakers.','已选整群，接收群内所有人。只看指定发言人请先取消整群，已选发言人会保留。'],
+ roomHint:['Picks apply to this group only. Global rules still apply.','在此勾选的成员仅限本群，全局规则仍生效。'],
+ coveredHint:['Whole group selected. Picking a member turns it off and keeps existing speaker rules.','已选整群。勾选成员会取消整群，保留已有选人规则。'],
  byGroup:['Included by group','整群已覆盖'],byGlobal:['Included globally','全局已覆盖'],
  upgrade:['Upgrade the local reader to 1.2.0 to pick speakers. See SKILL.md above.','请通过上方 SKILL.md 将本机读取器升级至 1.2.0，即可选择发言人。'],
  caOnly:['985: only messages containing a CA','985 只看含 CA 的消息'],
@@ -41,11 +43,16 @@ let lang='',state='',dirty=false,saving=false,initialized=false,feedback='',colS
 let items=[],lastSize=-1,timeTimer,feedObserver;
 const avatars=new Map(),expanded=new Set();
 let rooms=new Map(),members=[],peopleReady=false,selected=new Set(),people=new Map();
-const memberNames=new Map();
+let scope=''; // Closed, a room digest, or '*' for the explicit cross-group picker.
+const memberNames=new Map(),roomCounts=new Map(),duplicateNames=new Set();
 const t=key=>strings[key]?.[lang==='zh'?1:0]||'';
 const keyOf=(id,room)=>room+':'+id;
 const tail=id=>'…'+id.slice(-6);
-const roomName=id=>id==='*'?t('global'):rooms.get(id)||t('inactiveGroup')+' '+tail(id);
+function roomName(id){
+ if(id==='*')return t('global');
+ const name=rooms.get(id);
+ return name && !duplicateNames.has(name)?name:(name||t('inactiveGroup'))+' '+tail(id);
+}
 function translate(next) {
  if(next===lang)return;
  lang=next;
@@ -79,53 +86,106 @@ function countAddresses() {
 function empty(key) {
  const div=document.createElement('div');div.className='empty';div.textContent=t(key);return div;
 }
-function choice(id,name,suffix,checked,change,covered='') {
+function unselectWhole(room){
+ selected.delete(room);
+ const input=$('whole-'+room);
+ input.checked=false;input.disabled=!rooms.has(room);
+}
+function personChoice(id,room,name) {
+ const key=keyOf(id,room),covered=room!=='*' && people.has(keyOf(id,'*'))?t('byGlobal'):'';
  const label=document.createElement('label'),input=document.createElement('input'),text=document.createElement('span');
- input.type='checkbox';input.value=id;input.checked=checked;
- input.disabled=!!covered && !checked;
+ input.type='checkbox';input.value=id;input.checked=people.has(key);
+ input.disabled=!!covered && !input.checked;
  input.onchange=()=>{
-   change(input.checked);
+   if(input.checked){
+     people.set(key,{id,room});
+     if(selected.has(room))unselectWhole(room);
+   }else people.delete(key);
    input.disabled=!!covered && !input.checked;
    changed();summary();
  };
  text.className='name';text.textContent=name;text.dir='auto';
- label.title=[name,suffix,covered].filter(Boolean).join(' · ');
- label.append(input,text);
- if(suffix){
-   const tag=document.createElement('span');tag.className='tail';tag.textContent=suffix;label.append(tag);
- }
+ const suffix=covered?covered+' · '+tail(id):tail(id);
+ label.title=name+' · '+suffix;
+ label.append(input,text,el('span','tail',suffix));
  if(covered)label.className='covered';
  return label;
 }
 function showList(id,fragment,emptyKey) {
- const list=$(id),top=list.scrollTop;
+ const list=$(id),viewport=id==='rooms'?$('roomList'):list,top=viewport.scrollTop;
  if(!fragment.childNodes.length)fragment.append(empty(emptyKey));
- list.replaceChildren(fragment);list.scrollTop=top;
+ list.replaceChildren(fragment);viewport.scrollTop=top;
+}
+const scopeButton=room=>room==='*'?$('globalPeople'):$('toggle-'+room);
+function showScope(next){
+ if(scope!==next){
+   if(scope)scopeButton(scope)?.setAttribute('aria-expanded','false');
+   scope=next;
+   $('personSearch').value='';
+   $('people').scrollTop=0;
+ }
+ const picker=$('memberPicker');
+ picker.hidden=!scope;
+ picker.classList.toggle('global',scope==='*');
+ if(scope){
+   const button=scopeButton(scope);
+   button.setAttribute('aria-expanded','true');
+   picker.setAttribute('aria-labelledby',button.id);
+ }else picker.removeAttribute('aria-labelledby');
+ renderPeople();summary();
+}
+function toggleScope(room,event){
+ showScope(scope===room?'':room);
+ if(scope==='*')$('roomList').scrollTop=0;
+ else if(scope)$('memberPicker').scrollIntoView({block:'nearest'});
+ if(scope && event.detail===0)$('personSearch').focus({preventScroll:true});
 }
 function renderRooms(){
+ // A snapshot can move newly selected groups to the top while a picker is open.
+ const list=$('roomList'),picker=$('memberPicker'),y=picker.offsetTop-list.scrollTop;
+ const inView=scope && y<list.clientHeight && y+picker.offsetHeight>0;
  const q=$('search').value.trim().toLowerCase(),fragment=document.createDocumentFragment();
- for(const id of new Set([...selected,...rooms.keys()])){
+ for(const id of new Set([...selected,...rooms.keys(),...roomCounts.keys()])){
    const name=roomName(id);
-   if(q && !name.toLowerCase().includes(q) && !id.includes(q))continue;
-   fragment.append(choice(id,name,'',selected.has(id),checked=>{
-     if(checked)selected.add(id);else selected.delete(id);
-     if(id===$('scope').value)renderPeople();
-   }));
+   if(q && !name.toLowerCase().includes(q) && !id.toLowerCase().includes(q))continue;
+   const input=el('input','whole'),label=el('label','',t('whole'));
+   input.type='checkbox';input.id='whole-'+id;input.value=id;
+   input.checked=selected.has(id);input.disabled=!input.checked && !rooms.has(id);
+   label.htmlFor=input.id;
+   input.setAttribute('aria-label',t('whole')+' · '+name);
+   input.onchange=()=>{
+     if(input.checked)selected.add(id);else unselectWhole(id);
+     changed();summary();
+   };
+   const title=rooms.get(id)||t('inactiveGroup');
+   const button=el('button','room-toggle'),text=el('span','name',title);
+   button.id='toggle-'+id;button.dataset.room=id;button.title=name;text.dir='auto';
+   button.setAttribute('aria-expanded',String(scope===id));
+   button.setAttribute('aria-controls','memberPicker');
+   button.disabled=!peopleReady;
+   const n=roomCounts.get(id)||0;
+   const count=lang==='zh'?n+' 人':n+(n===1?' member':' members');
+   const suffix=title===name?'':tail(id)+' · ';
+   button.append(text,el('span','room-count',suffix+(peopleReady?count:'—')));
+   button.onclick=e=>toggleScope(id,e);
+   fragment.append(input,label,button);
  }
  showList('rooms',fragment,q?'notFound':'noRooms');
+ showScope(peopleReady && scope && scopeButton(scope)?scope:'');
+ if(inView && scope)list.scrollTop=picker.offsetTop-y;
 }
-// Overlap is not a conversion: a narrower rule survives removal of the broader one.
+// Explicitly adding a broader rule never discards narrower rules.
 function coverage(id,room) {
  if(room==='*')return '';
  if(selected.has(room))return t('byGroup');
  return people.has(keyOf(id,'*'))?t('byGlobal'):'';
 }
 function renderPeople(){
- if(!peopleReady){$('people').replaceChildren();return;}
- const room=$('scope').value,q=$('personSearch').value.trim().toLowerCase();
+ if(!scope){$('people').replaceChildren();return;}
+ const room=scope,q=$('personSearch').value.trim().toLowerCase();
  const visible=new Map(),affiliations=new Map(),fragment=document.createDocumentFragment();
- for(const p of people.values()){
-   if(p.room===room)visible.set(p.id,memberNames.get(keyOf(p.id,room))||t('inactivePerson'));
+ for(const [key,p] of people){
+   if(p.room===room && memberNames.has(key))visible.set(p.id,memberNames.get(key));
  }
  for(const m of members){
    if(room!=='*' && room!==m.room)continue;
@@ -137,22 +197,20 @@ function renderPeople(){
    if(!visible.has(m.id) || (q && m.name.toLowerCase().includes(q)))visible.set(m.id,m.name);
  }
  for(const [id,name] of visible){
-   if(q && !name.toLowerCase().includes(q) && !id.includes(q))continue;
-   const key=keyOf(id,room);
+   if(q && !name.toLowerCase().includes(q) && !id.toLowerCase().includes(q))continue;
    const groupNames=[...(affiliations.get(id)||[])];
    const display=groupNames.length?name+' · '+groupNames.join(' / '):name;
-   fragment.append(choice(id,display,tail(id),people.has(key),checked=>{
-     if(checked)people.set(key,{id,room});else people.delete(key);
-   },coverage(id,room)));
+   fragment.append(personChoice(id,room,display));
  }
  showList('people',fragment,q?'notFound':'noPeople');
 }
 function summary(){
  $('count').textContent=lang==='zh'?'整群 '+selected.size+' · 发言人规则 '+people.size:
    selected.size+' groups · '+people.size+' speaker rules';
- const room=$('scope').value,whole=selected.has(room);
- $('scopeHint').textContent=t(room==='*'?'globalHint':whole?'coveredHint':'roomHint');
+ const whole=selected.has(scope);
+ $('scopeHint').textContent=t(scope==='*'?'globalHint':whole?'coveredHint':'roomHint');
  $('scopeHint').classList.toggle('covered',whole);
+ $('membersOnly').hidden=!whole;
  const fragment=document.createDocumentFragment();
  for(const [key,{id,room}] of people){
    const button=document.createElement('button'),text=document.createElement('span');
@@ -170,27 +228,22 @@ function summary(){
  $('picked').hidden=!people.size;
 }
 function sources(m){
- const scope=$('scope').value||'*';
  rooms=new Map((m.rooms||[]).map(r=>[r.id,r.name]));
- const names=new Set(),dups=new Set();
- for(const name of rooms.values()){if(names.has(name))dups.add(name);names.add(name);}
- for(const [id,name] of rooms)if(dups.has(name))rooms.set(id,name+' '+tail(id));
+ const names=new Set();
+ duplicateNames.clear();
+ for(const name of rooms.values()){if(names.has(name))duplicateNames.add(name);names.add(name);}
  members=m.members||[];
  peopleReady=m.peopleReady===true;
- memberNames.clear();
- const scopes=new Set(['*',...rooms.keys(),...selected]);
+ memberNames.clear();roomCounts.clear();
  for(const {id,room,name} of members){
-   scopes.add(room);
+   if(!memberNames.has(keyOf(id,room)))roomCounts.set(room,(roomCounts.get(room)||0)+1);
    memberNames.set(keyOf(id,room),name);
    if(!memberNames.has(keyOf(id,'*')))memberNames.set(keyOf(id,'*'),name);
  }
- for(const p of people.values())scopes.add(p.room);
- scopes.add(scope);
- $('scope').replaceChildren(...[...scopes].map(id=>new Option(roomName(id),id)));
- $('scope').value=scope;
- for(const id of ['scope','scopeHint','personSearch','people'])$(id).hidden=!peopleReady;
+ $('globalPeople').disabled=!peopleReady;
+ $('pickerHint').hidden=!peopleReady;
  $('upgrade').hidden=peopleReady;
- renderRooms();renderPeople();summary();
+ renderRooms();
 }
 function settingsView(m){
  if(!m.options)return;
@@ -394,7 +447,7 @@ port.onMessage.addListener(m=>{
      if(m.reason==='address')$('addresses').setAttribute('aria-invalid','true');
    }else{
      reply(dirty?'pending':'saved');
-     renderRooms();renderPeople();summary();
+     renderRooms();
    }
    return;
  }
@@ -408,7 +461,7 @@ port.onDisconnect.addListener(()=>{
  void chrome.runtime.lastError;
  clearInterval(timeTimer);feedObserver?.disconnect();avatars.clear();expanded.clear();
  window.removeEventListener('resize',size);
- items=[];members=[];rooms.clear();memberNames.clear();people.clear();selected.clear();
+ items=[];members=[];rooms.clear();memberNames.clear();roomCounts.clear();duplicateNames.clear();people.clear();selected.clear();
  document.body.replaceChildren();
 });
 if(settings){
@@ -419,7 +472,7 @@ if(settings){
  $('close').onclick=()=>port.postMessage({type:'close'});
  document.onkeydown=e=>{if(e.key==='Escape')port.postMessage({type:'close'});};
  $('none').onclick=()=>{
-   selected.clear();people.clear();changed();renderRooms();renderPeople();summary();
+   selected.clear();people.clear();changed();renderRooms();
  };
  $('clear').onclick=e=>{if(e.isTrusted)port.postMessage({type:'clear'});};
  $('save').onclick=e=>{
@@ -432,9 +485,13 @@ if(settings){
       caOnly:$('caOnly').checked,addresses:list,monitor:$('monitor').checked,gmgn:$('gmgn').checked,
       column:$('column').value,paused:$('paused').checked});
  };
- $('search').oninput=()=>{$('rooms').scrollTop=0;renderRooms();};
+ $('search').oninput=()=>{
+   if(scope==='*')showScope('');
+   $('roomList').scrollTop=0;renderRooms();
+ };
  $('personSearch').oninput=()=>{$('people').scrollTop=0;renderPeople();};
- $('scope').onchange=()=>{$('people').scrollTop=0;renderPeople();summary();};
+ $('globalPeople').onclick=e=>toggleScope('*',e);
+ $('membersOnly').onclick=()=>{unselectWhole(scope);changed();summary();};
 } else if(role==='feed'){
  timeTimer=setInterval(()=>{
    for(const time of $('stream').querySelectorAll('time'))time.textContent=relative(+time.dataset.ts);

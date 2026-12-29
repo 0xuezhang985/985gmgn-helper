@@ -67,7 +67,27 @@ async function refreshSupportedTabsAfterVersionChange() {
     if (!stored.gdhMonitorSyncBridgeV2) urls.push('https://985monitor.xyz/*', 'https://*.985monitor.xyz/*');
     const tabs = await chrome.tabs.query({ url: urls });
     await Promise.allSettled(
-      tabs.filter((tab) => Number.isInteger(tab.id)).map((tab) => chrome.tabs.reload(tab.id)),
+      tabs.filter((tab) => Number.isInteger(tab.id)).map(async (tab) => {
+        // An update must not discard an edited form or interrupt an order.
+        // If the page cannot be checked, defer injection to its next navigation.
+        if (!tab.discarded) {
+          const [frame] = await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            func: () => {
+              const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+              if (!document.body || document.activeElement?.matches('input,textarea,[contenteditable=true]')) return false;
+              if ([...document.querySelectorAll('dialog[open],[role=dialog],.ant-modal-wrap')].some(visible)) return false;
+              for (const el of document.querySelectorAll('input,textarea,[contenteditable=true]')) {
+                if (el.disabled || el.readOnly || /^(hidden|radio|checkbox|button|range|color|submit)$/.test(el.type) || !visible(el)) continue;
+                if (el.isContentEditable ? el.innerText.trim() : el.value !== el.defaultValue || el.value.trim() && Number(el.value) !== 0) return false;
+              }
+              return !/交易中|交易待确认|请在钱包|等待签名|交易确认中|正在提交|正在交易|processing transaction|transaction pending|pending transaction|confirm in wallet|confirm transaction|order submitting/i.test(document.body.innerText);
+            },
+          });
+          if (frame?.result !== true) return;
+          await chrome.tabs.reload(tab.id);
+        }
+      }),
     );
   } catch {
     // 标记写入失败可下次重试；已记录的版本不重刷成功页面，不影响其它功能

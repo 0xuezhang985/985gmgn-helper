@@ -112,14 +112,14 @@ async function run(){
   const online=await cfg.locator('#status').evaluate(el=>el.textContent);
   console.log('Settings mounted','stub',online);
   await cfg.locator('body[data-state="online"]').waitFor({timeout:9000});
-  await cfg.locator('#rooms input').first().waitFor({timeout:9000});
+  await cfg.locator('#rooms input.whole').first().waitFor({timeout:9000});
   const save=async()=>{
    await cfg.locator('#reply').evaluate(e=>e.textContent='');
    await cfg.click('#save');
    await cfg.getByText('已保存到本机',{exact:true}).waitFor();
   };
-  await cfg.fill('#search','甲');assert.equal(await cfg.locator('#rooms input').count(),1);
-  await cfg.locator('#rooms label').first().click();assert.equal(await cfg.locator('#rooms input').first().isChecked(),true);await cfg.fill('#search','');
+  await cfg.fill('#search','甲');assert.equal(await cfg.locator('#rooms input.whole').count(),1);
+  await cfg.locator('#rooms label').first().click();assert.equal(await cfg.locator('#rooms input.whole').first().isChecked(),true);await cfg.fill('#search','');
   await cfg.selectOption('#column','side');await save();
 
   await cfg.click('#close');
@@ -196,15 +196,40 @@ async function run(){
   assert.deepEqual(await worker.evaluate(()=>stubs.at(-1).ids),[a]);
   await emit(a,'5','new item'+'长'.repeat(16000));await left.locator('.body').waitFor();
   assert.equal((await left.locator('.body').textContent()).length,16008);
-  await cfg.locator('#rooms input').first().uncheck();
-  await cfg.locator('#rooms input').nth(1).check();
+  await cfg.locator('#rooms input.whole').first().uncheck();
+  await cfg.locator('#rooms input.whole').nth(1).check();
   await save();await left.locator('.body').waitFor({state:'detached'});
   await emit(a,'7','old group');await emit(b,'8','changed group');
   await left.locator('.body').waitFor();
   assert.equal(await left.locator('.body').textContent(),'changed group');
   await cfg.click('#clear');await left.locator('.body').waitFor({state:'detached'});
   await cfg.click('#none');
-  await cfg.selectOption('#scope',a);await cfg.locator('#people input').first().check();
+  const roomA=cfg.locator('.room-toggle[data-room="'+a+'"]');
+  const roomB=cfg.locator('.room-toggle[data-room="'+b+'"]');
+  const groupA=cfg.locator('#rooms input.whole[value="'+a+'"]');
+  await roomA.click();
+  assert.equal(await groupA.isChecked(),false);
+  assert.equal(await roomA.getAttribute('aria-expanded'),'true');
+  assert.equal(await cfg.locator('#people input').count(),1);
+  assert.ok(await cfg.evaluate(()=> {
+    const box=q=>document.querySelector(q).getBoundingClientRect();
+    const picker=box('#memberPicker');
+    return picker.top>=box('.room-toggle[aria-expanded=true]').bottom-1 &&
+      picker.bottom<=box('.room-toggle[aria-expanded=false]').top+1;
+  }));
+  await cfg.fill('#personSearch','Member B');
+  assert.equal(await cfg.locator('#people input').count(),0);
+  await roomB.click();
+  assert.equal(await cfg.inputValue('#personSearch'),'');
+  assert.equal(await cfg.locator('#people input').count(),2);
+  await roomB.click();assert.equal(await cfg.isVisible('#memberPicker'),false);
+  await groupA.check();
+  await roomA.click();assert.equal(await cfg.isVisible('#membersOnly'),true);
+  await cfg.fill('#personSearch','member a');
+  await cfg.locator('#people input').first().check();
+  assert.equal(await groupA.isChecked(),false);
+  await roomA.click();await roomA.click();
+  assert.equal(await cfg.locator('#people input:checked').count(),1);
   await cfg.check('#gmgn');await save();
   const who='c'.repeat(64),other='d'.repeat(64);
   assert.deepEqual(await worker.evaluate(()=>stubs.at(-1).people),[{room:a,id:who}]);
@@ -212,7 +237,7 @@ async function run(){
   await emit(a,'c','from a');
   await left.locator('.body').waitFor();assert.equal(await left.locator('.body').textContent(),'from a');
   assert.equal(await cells.count(),0);
-  await cfg.click('#none');await cfg.selectOption('#scope','*');
+  await cfg.click('#none');await cfg.click('#globalPeople');
   await cfg.fill('#personSearch','Member B');
   await cfg.locator('#people input').first().check();
   await cfg.check('#caOnly');await save();
