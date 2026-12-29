@@ -2,6 +2,7 @@
 
 importScripts('buy-strategies.js', 'priority-push.js', 'genius-fees.js');
 importScripts('monitor-feed-filters.js');
+if (chrome.runtime?.onConnect?.addListener) importScripts('wechat-local/worker.js');
 
 const NATIVE_HOST = 'com.xuezhang985.gmgn_helper';
 const RELEASES_URL = 'https://github.com/0xuezhang985/985gmgn-helper/releases/latest';

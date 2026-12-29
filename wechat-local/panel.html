@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en" translate="no">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>985 · WeChat Local</title>
+  <link rel="stylesheet" href="panel.css">
+  <script src="panel.js" defer></script>
+</head>
+<body>
+  <section id="settings" hidden>
+    <header>
+      <div><small>BETTER GMGN <span> / </span> 985 <span id="version"></span></small>
+        <h1 data-t="title"></h1></div>
+      <button class="icon" id="close" data-label="close">×</button>
+    </header>
+    <div class="state"><i></i><span id="status"></span><span class="badge" data-t="device"></span></div>
+    <div class="notice"><span id="hint"></span> <a id="install" href="https://www.985monitor.xyz/wechat-local/SKILL.md" target="_blank" rel="noreferrer noopener" hidden>SKILL.md ↗</a></div>
+    <div class="row"><b data-t="where"></b>
+      <label><input type="checkbox" id="monitor">985</label>
+      <label><input type="checkbox" id="gmgn">GMGN</label>
+      <select id="column" data-label="column"></select>
+    </div>
+    <div class="row"><b data-t="groups"></b><span id="count"></span><button id="none" data-t="none"></button></div>
+    <input id="search" type="search" maxlength="80" autocomplete="off" spellcheck="false" data-label="find">
+    <div id="rooms"></div>
+    <p class="note" data-t="privacy"></p>
+    <div id="reply" role="status"></div>
+    <footer>
+      <label><input id="paused" type="checkbox"><span data-t="pause"></span></label>
+      <button id="clear" data-t="clear"></button>
+      <button id="save" data-t="save"></button>
+    </footer>
+  </section>
+  <section id="feed" hidden>
+    <button id="toggle" aria-expanded="true"><i></i><b data-t="title"></b><span id="live"></span><span id="chev">⌃</span></button>
+    <div id="stream" tabindex="0" role="log" aria-live="polite"></div>
+  </section>
+</body>
+</html>

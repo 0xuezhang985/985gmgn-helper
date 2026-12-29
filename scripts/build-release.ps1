@@ -19,6 +19,11 @@ if ($version -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?$') {
 $files = @(
   'manifest.json',
   'background.js',
+  'wechat-local/worker.js',
+  'wechat-local/mount.js',
+  'wechat-local/panel.html',
+  'wechat-local/panel.css',
+  'wechat-local/panel.js',
   'genius-fees.js',
   'monitor-feed-filters.js',
   'priority-push.js',

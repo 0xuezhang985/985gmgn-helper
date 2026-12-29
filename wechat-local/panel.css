@@ -1,0 +1,64 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#141412;--ink:#f2efe7;--sub:#adafa8;--edge:#363732;--green:#56daa6;font:14px/1.45 system-ui,"Microsoft YaHei UI",sans-serif;color:var(--ink)}
+body{margin:0;overflow:hidden}
+[hidden]{display:none!important}
+button,input,select{font:inherit;color:inherit;accent-color:var(--green)}
+button,select,label,input[type=checkbox]{cursor:pointer}
+button,select{background:#22231f;border:1px solid var(--edge);border-radius:7px;padding:6px 11px;white-space:nowrap}
+button:hover,select:hover{background:#31322e}
+:focus-visible{outline:2px solid #7ddbb7;outline-offset:-2px}
+#settings{display:flex;flex-direction:column;gap:12px;padding:20px 22px;background:var(--bg);height:100dvh;overflow:auto}
+header,.row,.state,footer,label,#toggle,.by{display:flex;align-items:center;gap:9px}
+header,footer{justify-content:space-between}
+small{font-size:10px;font-weight:700;letter-spacing:.1em;color:#e4b948}
+small span{color:#85857e}
+#version{font-weight:500;letter-spacing:0;margin-left:4px}
+h1{font-size:21px;margin:2px 0 0}
+.icon{font-size:21px;line-height:1;padding:5px 9px;border:0;background:transparent}
+.state{font-size:13px;color:var(--sub)}
+i{flex:none;display:inline-block;width:7px;height:7px;border-radius:100%;background:#e7a342}
+[data-state=online] i{background:var(--green)}
+[data-state=missing] i,[data-state=offline] i{background:#fc795e}
+.badge{margin-left:auto;font-size:11px;font-weight:600;border-radius:4px;padding:3px 6px;background:#183328;color:var(--green)}
+p{margin:0}
+.notice,.note,#reply{color:var(--sub);font-size:12px;line-height:1.6}
+.notice{padding:10px 12px;border:1px solid var(--edge);border-radius:8px}
+[data-state=missing] .notice,[data-state=offline] .notice{color:#ffb388}
+.row{gap:12px;flex-wrap:wrap}
+.row b{font-size:13px}
+.row select{padding:4px 6px;margin-left:auto;font-size:12px}
+.row label,footer label{font-size:13px;gap:6px}
+input[type=checkbox]{width:16px;height:16px;margin:0;flex:none}
+#count,#none,#clear{font-size:12px;color:var(--sub)}
+#none{margin-left:auto;background:transparent;border:0;padding:1px 3px}
+#search{background:#1d1e1a;border:1px solid var(--edge);padding:8px 10px;border-radius:7px;width:100%;font-size:13px}
+#rooms{flex:1 0 115px;overflow:auto;scrollbar-width:thin}
+#rooms label{padding:9px;border-radius:6px;overflow-wrap:anywhere;font-size:13px}
+#rooms label:hover{background:#262723}
+#rooms label:has(:checked){background:#173127;color:#a9f5d2}
+#rooms label+label{margin-top:2px}
+.empty{padding:14px 8px;color:var(--sub);font-size:12px;text-align:center}
+#reply:empty{display:none}
+#reply{color:var(--green)}
+footer{border-top:1px solid var(--edge);padding-top:14px;flex-wrap:wrap}
+footer label{margin-right:auto}
+#save{background:#5ee1ab;border:0;color:#0e2119;padding:8px 25px;font-weight:bold}
+#save:hover{background:#83ebc1}
+button:disabled{opacity:.6;cursor:default}
+#feed{background:var(--bg);border:1px solid #31483e;border-left:2px solid #42c589;border-radius:8px;overflow:hidden}
+#toggle{gap:6px;background:#16231d;color:var(--green);width:100%;height:30px;border:0;padding:0 9px;border-radius:0;font-size:12px}
+#live{font-size:11px;color:var(--sub);margin-left:auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#chev{font-size:14px}
+#stream{max-height:min(242px,calc(100dvh - 32px));overflow:auto;scrollbar-width:thin;scrollbar-color:#474940 transparent}
+article{border-top:1px solid #2c302c;padding:8px 10px;font-size:13px}
+.by{gap:5px;font-size:11.5px}
+.by b,.by span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.by b{max-width:45%;color:#ece9db}
+.by span{color:#91c2a9}
+time{margin-left:auto;font:10px ui-monospace,monospace;white-space:nowrap;color:#a0a59d}
+.body{margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;unicode-bidi:plaintext}
+.body+.body{margin-top:7px;padding-top:6px;border-top:1px dashed #343932}
+#stream .empty{padding:8px}
+@media(max-height:520px){#settings{gap:7px;padding:12px 15px}}
+
+#install{color:#79dcba;text-underline-offset:3px}
