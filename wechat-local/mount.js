@@ -7,8 +7,18 @@
   const slots={}, ext=chrome.runtime;
   // Old isolated worlds can leave inert UI when the helper reloads.
   document.querySelectorAll('#wx985-open, .wx985-local-dialog, .wx985-local-feed').forEach(el=>el.remove());
-  let port, layout={}, lastInfo='', timer, menu, box, button, height=36, stale=false;
-  let tracker, nextSearch=0;
+  let port, layout={}, lastInfo='', timer, menu, box, button, height=0, stale=false;
+  // Keep local CA references inside the extension world. The same renderer
+  // places them between native rows in card, table and fixed-height layouts.
+  let projection='';
+  function deliver(rows) {
+    const signature=rows.map(r=>r.key).join(',');
+    if(signature===projection)return;
+    projection=signature;
+    const previous=new Map((globalThis.__gdhWxRows||[]).map(row=>[row.key,row]));
+    globalThis.__gdhWxRows=rows.map(r=>previous.get(r.key)||{...r,type:'mention',source:'wechat'});
+    globalThis.__gdhWxRender?.(globalThis.__gdhWxRows);
+  }
   let auto=!gmgn && location.hash==='#local-wechat';
   const lang=()=>/^zh/i.test(document.documentElement.lang)?'zh':'en';
   const label=()=>lang()==='zh'?'本机微信':'Local WeChat';
@@ -24,6 +34,7 @@
     if (role==='feed') {
       node.dataset.feedKeep='1';
       node.style.cssText='display:block;isolation:isolate;overflow:hidden;position:relative;box-sizing:border-box;width:100%;min-width:0;flex:none;max-width:100%;margin:0 0 5px';
+      node.style.marginBottom=height?'5px':'0';
       node.style.height=height+'px';
     } else node.style.cssText='width:100%;height:100%;display:block';
     const shadow=node.attachShadow({mode:'closed'});
@@ -65,33 +76,6 @@
     }
     if(button.textContent!==label())button.textContent=label();
   }
-  function gmgnAnchor() {
-    // Insert as a flex sibling of the tracking body, never alter recycler offsets or trade rows.
-    if (tracker?.isConnected && tracker.clientWidth && slots.feed?.node.nextElementSibling===tracker) {
-      return [tracker.parentElement,tracker];
-    }
-    if(Date.now()<nextSearch && !tracker)return null;
-    tracker=null;
-    nextSearch=Date.now()+900;
-    let body=Array.from(document.querySelectorAll('[data-sentry-component="TrackingBody"]')).find(el=>el.clientWidth>0);
-    if(!body) {
-      const row=document.querySelector('[data-sentry-component="TrackerListItem"],[data-testid="follow-tracking-row-symbol"],[data-gdh-track-addr][data-gdh-track-ts]');
-      if(!row)return null;
-      body=row.closest('[data-gdh-native-recycler]') || row;
-    }
-    let child=body;
-    for(let i=0; i<9 && child.parentElement && child.parentElement!==document.body;i++){
-      const parent=child.parentElement, css=getComputedStyle(parent);
-      if(css.display.includes('flex') && css.flexDirection==='column' && parent.clientWidth>=150 && parent.clientHeight>=140
-          && (body.matches('[data-sentry-component="TrackingBody"]') ||
-           parent.querySelector('[data-testid="follow-tracking-tab"],[data-testid="follow-tracking-wallet-tab"]'))) {
-        tracker=child;
-        return [parent,child];
-      }
-      child=parent;
-    }
-    return null;
-  }
   function refresh(){
     timer=null;
     if(!ext.id){observer.disconnect();return;}
@@ -102,17 +86,19 @@
     const info=JSON.stringify({type:'info',lang:lang(),columns:columns.map(e=>e.dataset.historyColumn)});
     if(lastInfo!==info){lastInfo=info;post(JSON.parse(info));}
     if(auto && feed && port){auto=false;open();}
-    const target=layout.visible && (gmgn?gmgnAnchor():feed?[columns.find(c=>c.dataset.historyColumn===layout.column)||columns[0]||feed,null]:null);
+    if(gmgn)return;
+    const target=layout.visible && (feed?[columns.find(c=>c.dataset.historyColumn===layout.column)||columns[0]||feed,null]:null);
     const old=slots.feed;
     if(!target){
       if(old)drop('feed');
-      if(gmgn && layout.visible)timer=setTimeout(refresh,1100);
       return;
     }
     const [parent,anchor]=target;
+    if(old)old.node.style.maxHeight=Math.max(180,Math.floor(innerHeight*.8))+'px';
     if(old?.node.parentNode===parent && (!anchor || old.node.nextElementSibling===anchor))return;
     drop('feed');
-    create('feed',parent,anchor||parent.firstChild);
+    const container=create('feed',parent,anchor||parent.firstChild);
+    container.node.style.maxHeight=Math.max(180,Math.floor(innerHeight*.8))+'px';
   }
   function schedule(){if(!timer)timer=setTimeout(refresh,150);}
   function connect(){
@@ -121,14 +107,20 @@
     lastInfo='';
     p.onMessage.addListener(m=>{
       if(p!==port)return;
+      if(m.type==='ca' && gmgn)deliver(m.rows);
+      if(m.type==='ca-avatar' && gmgn){
+        for(const row of globalThis.__gdhWxRows||[])if(m.keys.includes(row.key))row.avatar=m.data;
+        globalThis.__gdhWxAvatar?.(m.keys,m.data);
+      }
       if(m.type==='close')close();
       if(m.type==='layout'){
         if(layout.visible!==m.visible || layout.column!==m.column){
-          clearTimeout(timer);timer=null;nextSearch=0;layout=m;schedule();
+          clearTimeout(timer);timer=null;layout=m;schedule();
         }else layout=m;
       }
       if(m.type==='size' && slots.feed){
-        height=Math.min(m.height,Math.max(52,Math.floor(innerHeight*0.32)));
+        height=m.height;
+        slots.feed.node.style.marginBottom=height?'5px':'0';
         slots.feed.node.style.height=height+'px';
       }
       if(m.type==='bind'){
@@ -139,24 +131,22 @@
     p.onDisconnect.addListener(()=>{
       void ext.lastError;
       if(p!==port)return;
+      if(gmgn)deliver([]);
       port=null;lastInfo='';layout={};drop('feed');close();
       if(ext.id && !stale) setTimeout(connect,2500);
     });
     refresh();
   }
-  const observer=new MutationObserver(records=>{
-    if(!gmgn || (layout.visible && (!slots.feed?.node.isConnected ||
-        slots.feed.node.nextElementSibling!==tracker || !tracker?.isConnected)) ||
-        records.some(r=>r.type==='attributes'))schedule();
-  });
+  const observer=new MutationObserver(schedule);
   function start(){
     stale=false;
-    observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['lang']});
+    observer.observe(document.documentElement,{subtree:!gmgn,childList:!gmgn,attributes:true,attributeFilter:['lang']});
     connect();
   }
   window.addEventListener('resize',schedule,{passive:true});
   window.addEventListener('pagehide',()=>{
     stale=true;observer.disconnect();clearTimeout(timer);timer=null;
+    if(gmgn)deliver([]);
     close();drop('feed');port?.disconnect();port=null;
   });
   window.addEventListener('pageshow',e=>{if(e.persisted)start();});

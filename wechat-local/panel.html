@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
   <title>985 · WeChat Local</title>
   <link rel="stylesheet" href="panel.css">
   <script src="panel.js" defer></script>
@@ -13,28 +13,61 @@
     <header>
       <div><small>BETTER GMGN <span> / </span> 985 <span id="version"></span></small>
         <h1 data-t="title"></h1></div>
+      <div class="connection">
+        <div class="state"><i></i><span id="status"></span></div>
+        <a id="install" data-t="install" href="https://www.985monitor.xyz/wechat-local/SKILL.md" target="_blank" rel="noreferrer noopener"></a>
+      </div>
       <button class="icon" id="close" data-label="close">×</button>
     </header>
-    <div class="state"><i></i><span id="status"></span><span class="badge" data-t="device"></span></div>
-    <div class="notice"><span id="hint"></span> <a id="install" href="https://www.985monitor.xyz/wechat-local/SKILL.md" target="_blank" rel="noreferrer noopener" hidden>SKILL.md ↗</a></div>
-    <div class="row"><b data-t="where"></b>
-      <label><input type="checkbox" id="monitor">985</label>
-      <label><input type="checkbox" id="gmgn">GMGN</label>
-      <select id="column" data-label="column"></select>
-    </div>
-    <div class="row"><b data-t="groups"></b><span id="count"></span><button id="none" data-t="none"></button></div>
-    <input id="search" type="search" maxlength="80" autocomplete="off" spellcheck="false" data-label="find">
-    <div id="rooms"></div>
-    <p class="note" data-t="privacy"></p>
-    <div id="reply" role="status"></div>
+    <main>
+      <p id="hint" class="notice" hidden></p>
+      <div class="row">
+        <b data-t="sources"></b><span id="count"></span>
+        <button id="none" data-t="none"></button>
+      </div>
+      <p id="scopeHint" class="note"></p>
+      <div class="sources">
+        <div class="picker">
+          <div class="row"><b data-t="groups"></b></div>
+          <input id="search" type="search" maxlength="80" autocomplete="off" spellcheck="false" data-label="find">
+          <div id="rooms" class="list" role="group" data-label="groups"></div>
+        </div>
+        <div class="picker">
+          <div class="row"><b data-t="speakers"></b>
+            <select id="scope" data-label="scope" aria-describedby="scopeHint"></select>
+          </div>
+          <input id="personSearch" type="search" maxlength="80" autocomplete="off" spellcheck="false" data-label="findPerson">
+          <div id="people" class="list" role="group" data-label="speakers"></div>
+          <p id="upgrade" class="notice" data-t="upgrade" hidden></p>
+        </div>
+      </div>
+      <div id="picked" role="group" data-label="picked" hidden></div>
+      <div class="row destinations">
+        <b data-t="where"></b>
+        <label><input type="checkbox" id="monitor">985</label>
+        <select id="column" data-label="column"></select>
+        <label><input type="checkbox" id="gmgn">GMGN</label>
+      </div>
+      <label class="filter"><input type="checkbox" id="caOnly"><span data-t="caOnly"></span></label>
+      <p class="note" data-t="gmgnHint"></p>
+      <div class="row whitelist">
+        <label for="addresses" data-t="addresses"></label>
+        <span id="addressCount"></span>
+      </div>
+      <textarea id="addresses" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="addressHint addressCount"></textarea>
+      <p class="note" id="addressHint" data-t="addressHint"></p>
+      <p class="note privacy" data-t="privacy"></p>
+    </main>
     <footer>
-      <label><input id="paused" type="checkbox"><span data-t="pause"></span></label>
-      <button id="clear" data-t="clear"></button>
-      <button id="save" data-t="save"></button>
+      <div id="reply" role="status"></div>
+      <div class="row">
+        <label><input id="paused" type="checkbox"><span data-t="pause"></span></label>
+        <button id="clear" data-t="clear"></button>
+        <button id="save" data-t="save" disabled></button>
+      </div>
     </footer>
   </section>
   <section id="feed" hidden>
-    <button id="toggle" aria-expanded="true"><i></i><b data-t="title"></b><span id="live"></span><span id="chev">⌃</span></button>
     <div id="stream" tabindex="0" role="log" aria-live="polite"></div>
   </section>
 </body>

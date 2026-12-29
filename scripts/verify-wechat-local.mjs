@@ -15,7 +15,7 @@ const pageGM='<!doctype html><html lang="en"><style>body{background:#101015;colo
 async function iframe(page,role){
  for(let i=0;i<50;i++){
   const f=page.frames().find(f=>f.url().includes('panel.html#'+role+'.'));
-  if(f && await f.locator('#'+role).isVisible().catch(()=>false))return f;
+  if(f && await f.locator('#'+role).count().catch(()=>0))return f;
   await page.waitForTimeout(125);
  }
  throw Error('No loaded '+role+' panel. Frame count: '+page.frames().length+'; mount: '+await page.locator('.wx985-local-'+role).count());
@@ -35,10 +35,11 @@ async function run(){
  const bg=path.join(ext,'background.js');
  fs.writeFileSync(bg,"globalThis.fetch=async()=>new Response('{}',{status:503});chrome.runtime.sendNativeMessage=(_name,_action,cb)=>cb?.({ok:false});\n"+fs.readFileSync(bg,'utf8'));
 
- fs.writeFileSync(sw,"globalThis.stubs=[];\nchrome.runtime.connectNative=(name)=>{\n if(name!=='com.monitor985.wechat_local')throw Error('No other native connections in this test');\n const e={disconnected:false,ids:[],onDisconnect:{addListener(cb){e.stop=cb}},onMessage:{addListener(cb){e.emit=cb}},postMessage(data){e.ids=data.ids},disconnect(){e.disconnected=true;e.stop?.()}};\n stubs.push(e);\n setTimeout(()=>{e.emit({type:'status',state:'online'});e.emit({type:'rooms',rooms:[{id:'a'.repeat(64),name:'测试群甲'},{id:'b'.repeat(64),name:'测试群乙'}]})},55);\n return e\n};\n"+'\n'+fs.readFileSync(sw,'utf8'));
+ fs.writeFileSync(sw,"globalThis.stubs=[];\nchrome.runtime.connectNative=(name)=>{\n if(name!=='com.monitor985.wechat_local')throw Error('No other native connections in this test');\n const e={disconnected:false,ids:[],onDisconnect:{addListener(cb){e.stop=cb}},onMessage:{addListener(cb){e.emit=cb}},postMessage(data){e.ids=data.ids;e.people=data.people},disconnect(){e.disconnected=true;e.stop?.()}};\n stubs.push(e);\n setTimeout(()=>{e.emit({type:'status',state:'online'});e.emit({type:'rooms',rooms:[{id:'a'.repeat(64),name:'测试群甲'},{id:'b'.repeat(64),name:'测试群乙'}]}); e.emit({type:'members',members:[{room:'a'.repeat(64),id:'c'.repeat(64),name:'Member A'},{room:'b'.repeat(64),id:'c'.repeat(64),name:'Member B'},{room:'b'.repeat(64),id:'d'.repeat(64),name:'Member A'}]})},55);\n return e\n};\n"+'\n'+fs.readFileSync(sw,'utf8'));
  const ctx=await chromium.launchPersistentContext(path.join(dir,'profile'),{headless:true,channel:'chromium',viewport:{width:1024,height:804},
    args:['--host-resolver-rules=MAP * ~NOTFOUND','--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-networking']});
- const errors=[];
+ const errors=[],queries=[];
+ const sampleImage='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
  try{
   await ctx.routeWebSocket('**/*', ws=>ws.close());
   await ctx.route('**/*',route=>{
@@ -46,6 +47,17 @@ async function run(){
    if(url==='https://www.985monitor.xyz/'||url==='https://gmgn.ai/'){
     return route.fulfill({contentType:'text/html;charset=utf-8',body:url.includes('gmgn.ai')?pageGM:page985});
    }
+   if(url.startsWith('https://gmgn.ai/vas/api/v1/search_v3?')){
+     const address=new URL(url).searchParams.get('q');
+     if(url!=='https://gmgn.ai/vas/api/v1/search_v3?q='+address)errors.push('unexpected query');
+     queries.push(address);
+     const sol=!address.startsWith('0x');
+     return route.fulfill({json:{code:0,data:{coins:[
+       {address:'0x'+'55'.repeat(20),chain:'bsc',symbol:address,mcp:'9999999'},
+       {address,chain:sol?'sol':'bsc',name:'Demo name',symbol:sol?'DEMO':'SAMPLE',mcp:sol?'125000':'3210000',logo:'/external-res/coin.png'}
+     ]}}});
+   }
+   if(url==='https://gmgn.ai/external-res/coin.png')return route.fulfill({body:Buffer.from(sampleImage,'base64'),contentType:'image/png'});
    if(url.startsWith('chrome-extension://'))return route.continue();
    if(/wx-private|%E6%B5%8B%E8%AF%95/i.test(url))errors.push('exfil');
    return route.abort();
@@ -66,6 +78,25 @@ async function run(){
   await home.waitForTimeout(650);
   await home.goto('https://www.985monitor.xyz/');
   await gm.goto('https://gmgn.ai/');
+  // Exercise the actual projection against native rows without touching live sites.
+  await gm.addScriptTag({path:path.join(root,'tracking-recycler.js')});
+  await gm.evaluate(()=>{
+    const project=window.GdhTrackingRecycler.create();
+    const now=Date.now();
+    const data=[{timestamp:now+120000},{timestamp:now-120000}];
+    function render(){
+      const holder=document.querySelector('[data-gdh-native-recycler] > div');
+      project.setConfig({feeds:JSON.parse(document.documentElement.getAttribute('data-gdh-tracker-feeds')||'[]')});
+      holder.replaceChildren(...project.project(data).map(row=>{
+        const x=document.createElement('div');x.style.height='64px';
+        if(row.__gdhFeed)x.dataset.gdhNativeFeedKey=row.key;
+        else x.textContent='Native';
+        return x;
+      }));
+    }
+    document.addEventListener('gdh-tracker-projection',render);
+    render();
+  });
   await home.waitForSelector('#wx985-open');
   assert.equal(await home.locator('.wx985-local-feed').count(),0);
   assert.equal(await worker.evaluate(()=>stubs.length),0);
@@ -92,14 +123,14 @@ async function run(){
   await cfg.selectOption('#column','side');await save();
 
   await cfg.click('#close');
-  await home.waitForSelector('[data-history-column=side] .wx985-local-feed');
-  let left=await iframe(home,'feed'),right=await iframe(gm,'feed');
-  const emit=async(room,id,text,ts=Date.now())=>worker.evaluate(item=>stubs.at(-1).emit(item),{type:'message',room,name:'测试群甲',sender:'示例成员',ts,id:id.repeat(64),text});
+  await home.waitForSelector('[data-history-column=side] .wx985-local-feed',{state:'attached'});
+  let left=await iframe(home,'feed');
+  const emit=async(room,id,text,ts=Date.now(),person='c'.repeat(64))=>worker.evaluate(item=>stubs.at(-1).emit(item),{type:'message',room,name:'测试群甲',sender:'示例成员',ts,id:id.repeat(64/id.length),text,person});
   await emit(b,'1','blocked');
   await emit(a,'2','wx-private <img src="https://wx-private.invalid">');
   await emit(a,'2','duplicated');
   await emit(a,'3','第二条 · 同一发送者');
-  for(const feed of [left,right]){
+  for(const feed of [left]){
    await feed.locator('.body').nth(1).waitFor();
    assert.equal(await feed.locator('.body').count(),2);
    assert.equal(await feed.locator('article').count(),1);
@@ -109,17 +140,39 @@ async function run(){
   }
   assert.equal(await worker.evaluate(()=>stubs.length),1);
   assert.deepEqual(await worker.evaluate(()=>stubs[0].ids),[a]);
-  for (const p of [home,gm]) {
-    assert.doesNotMatch(await p.content(),/测试群甲|wx-private|示例成员/);
-    assert.equal(await p.evaluate(()=>!!document.querySelector('.wx985-local-feed').shadowRoot),false);
-  }
+  assert.equal(await home.evaluate(()=>!!document.querySelector('.wx985-local-feed').shadowRoot),false);
+  assert.equal(await gm.locator('.wx985-local-feed,.gdh-wx-ca').count(),0);
+  const cells=gm.locator('[data-gdh-native-feed-key] > .gdh-wx-ca');
+  const ca='0x'+'AB'.repeat(20),sol='So11111111111111111111111111111111111111112';
+  await emit(a,'4','wx-private '+ca+'00 https://etherscan.io/address/'+ca+' '+sol+'1');
+  await left.locator('.body').nth(2).waitFor();
+  assert.equal(await cells.count(),0);
+  await emit(a,'6','wx-private '+ca+' / '+ca.toLowerCase()+' 和 '+sol);
+  await cells.nth(1).waitFor();
+  assert.equal(await cells.count(),2);
+  await worker.evaluate(data=>stubs.at(-1).emit({type:'avatar',room:'a'.repeat(64),person:'c'.repeat(64),data}),'data:image/png;base64,'+sampleImage);
+  await left.locator('article .avatar img').first().waitFor();
+  await left.locator('article .origin strong').first().waitFor();
+  await gm.bringToFront();
+  for(let i=0;i<35&&queries.length<2;i++)await gm.waitForTimeout(120);
+  assert.deepEqual(queries.sort(),[ca.toLowerCase(),sol].sort());
+  await gm.waitForTimeout(260);
+  const ax=await gm.context().newCDPSession(gm);
+  const visible=(await ax.send('Accessibility.getFullAXTree')).nodes.map(n=>n.name?.value||'').join(' ');
+  assert.match(visible,/示例成员/);assert.match(visible,/SAMPLE/);assert.match(visible,/Demo name/);assert.match(visible,/DEMO/);
+  assert.match(visible,/MC \$125K/);assert.match(visible,/MC \$3.21M/);
+  assert.doesNotMatch(visible,/wx-private|测试群甲/);
+  await ax.detach();await home.bringToFront();
+  assert.deepEqual(await gm.locator('[data-gdh-native-recycler] > div > div').evaluateAll(es=>es.map(e=>e.hasAttribute('data-gdh-native-feed-key'))),[false,true,true,false]);
+  assert.equal(await cells.first().evaluate(el=>el.shadowRoot),null);
+  assert.equal(await cells.first().evaluate(el=>el.getBoundingClientRect().height),64);
+  for(const p of [home,gm])assert.doesNotMatch(await p.content(),/测试群甲|wx-private|示例成员|0xABABAB|So11111111111|Member A/);
   assert.doesNotMatch(await worker.evaluate(async()=>JSON.stringify(await chrome.storage.local.get(null))),/测试群甲|wx-private|示例成员/);
-  assert.equal(await gm.evaluate(()=>document.querySelector('.wx985-local-feed').getBoundingClientRect().bottom<=document.querySelector('[data-sentry-component="TrackingBody"]').getBoundingClientRect().top+1),true);
-
-  await gm.evaluate(()=>{document.querySelector('.wx985-local-feed').remove();document.querySelector('#stack').outerHTML=document.querySelector('#stack').outerHTML;});
-  await gm.waitForTimeout(450);
-  right=await iframe(gm,'feed');
-  assert.equal(await right.locator('.body').count(),2);
+  await cells.first().evaluate(el=>el.parentElement.style.height='44px');
+  assert.equal(await cells.first().evaluate(el=>el.getBoundingClientRect().height),44);
+  assert.ok(await cells.first().evaluate(el=>el.scrollHeight<=el.clientHeight));
+  await gm.evaluate(()=>document.dispatchEvent(new Event('gdh-tracker-projection')));
+  await cells.nth(1).waitFor();
   const persisted=await worker.evaluate(async()=>await new Promise((res,rej)=>{
     const q=indexedDB.open('gdh-local-wechat');
     q.onsuccess=()=>{const db=q.result;const op=db.transaction('prefs').objectStore('prefs').get('selection');op.onsuccess=()=>{db.close();res(op.result);}};
@@ -128,10 +181,10 @@ async function run(){
   assert.deepEqual(persisted.ids,[a]);assert.equal(persisted.column,'side');
   assert.equal(JSON.stringify(persisted).includes('测试群甲'),false);
   await home.reload();
-  left=await iframe(home,'feed');assert.equal(await left.locator('.body').count(),2);
+  left=await iframe(home,'feed');assert.equal(await left.locator('.body').count(),4);
   await home.click('#wx985-open');cfg=await iframe(home,'settings');
   await cfg.uncheck('#gmgn');await save();
-  await gm.waitForSelector('.wx985-local-feed',{state:'detached'});
+  await cells.first().waitFor({state:'detached'});
   await cfg.check('#paused');await save();
   await home.waitForSelector('.wx985-local-feed',{state:'detached'});
   assert.deepEqual(await worker.evaluate(()=>stubs.at(-1).ids),[]);
@@ -150,11 +203,52 @@ async function run(){
   await left.locator('.body').waitFor();
   assert.equal(await left.locator('.body').textContent(),'changed group');
   await cfg.click('#clear');await left.locator('.body').waitFor({state:'detached'});
+  await cfg.click('#none');
+  await cfg.selectOption('#scope',a);await cfg.locator('#people input').first().check();
+  await cfg.check('#gmgn');await save();
+  const who='c'.repeat(64),other='d'.repeat(64);
+  assert.deepEqual(await worker.evaluate(()=>stubs.at(-1).people),[{room:a,id:who}]);
+  await emit(b,'a','wrong group '+ca);await emit(a,'b','same nickname '+ca,Date.now(),other);
+  await emit(a,'c','from a');
+  await left.locator('.body').waitFor();assert.equal(await left.locator('.body').textContent(),'from a');
+  assert.equal(await cells.count(),0);
+  await cfg.click('#none');await cfg.selectOption('#scope','*');
+  await cfg.fill('#personSearch','Member B');
+  await cfg.locator('#people input').first().check();
+  await cfg.check('#caOnly');await save();
+  assert.deepEqual(await worker.evaluate(()=>stubs.at(-1).people),[{room:'*',id:who}]);
+  assert.deepEqual(await worker.evaluate(()=>stubs.at(-1).ids),[]);
+  await emit(b,'d','no address');await emit(b,'e','wrong person '+ca,Date.now(),other);
+  await emit(b,'f','selected global '+ca);
+  await left.locator('.body').waitFor();
+  assert.equal(await left.locator('.body').count(),1);
+  assert.match(await left.locator('.body').textContent(),/selected global/);
+  await cells.first().waitFor();
+  await cfg.fill('#addresses','not-an-address');await cfg.click('#save');
+  await cfg.locator('#reply.error').waitFor();
+  assert.equal(await cells.count(),1);
+  await cfg.fill('#addresses',ca.toLowerCase());await cfg.uncheck('#caOnly');await save();
+  await cells.first().waitFor({state:'detached'});
+  await emit(a,'ab','wrong address '+sol);await emit(a,'bc','matched '+ca+' '+sol);
+  await cells.first().waitFor();
+  assert.equal(await cells.count(),1);
+  assert.equal(await left.locator('.body').count(),1);
+  assert.match(await left.locator('.body').textContent(),/matched/);
+  await emit(a,'de','new caller '+ca,Date.now()+601000);
+  await left.locator('article').nth(1).waitFor();
+  await cfg.click('#close');
+  await left.locator('article').first().locator('.context').click();
+  assert.match(await left.locator('article').first().locator('.earlier').textContent(),/matched/);
+  await home.click('#wx985-open');cfg=await iframe(home,'settings');
+  await cfg.uncheck('#monitor');await save();
+  await home.waitForSelector('.wx985-local-feed',{state:'detached'});
+  await emit(b,'cd','wx-private '+ca);await cells.first().waitFor();
+  await cfg.click('#clear');await cells.first().waitFor({state:'detached'});
   await cfg.click('#none');await save();await cfg.click('#close');
   await home.waitForSelector('.wx985-local-feed',{state:'detached'});
   assert.ok(await worker.evaluate(()=>stubs.at(-1).disconnected));
   assert.deepEqual(errors,[]);
-  console.log('PASS: opt in, search, column, two sites, isolation, grouping, dedup, remount, toggle, pause, reconnect, long text, switch rooms, clear, deselect.');
+  console.log('PASS: sender identity in one/all rooms, CA filter + allowlist, mixed GMGN recycler, opt in, search, column, two sites, isolation, grouping, dedup, remount, toggle, pause, reconnect, long text, switch rooms, clear, deselect.');
  } finally {await ctx.close();}
 }
 run().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{

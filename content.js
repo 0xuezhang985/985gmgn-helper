@@ -9101,7 +9101,157 @@ ${flapTooltipText(info)}
     syncFeedSoundButton(button, ev);
   }
 
+  // Local WeChat CA rows are not trades. No strategy, translation, wallet
+  // tagging or server calls. The only lookup is an exact CA in this GMGN tab.
+  const wxTokenCache = new Map(), wxTokenPending = new Map();
+  const wxCards = new WeakMap();
+  const wxUSD = new Intl.NumberFormat('en-US',{notation:'compact',maximumSignificantDigits:3});
+  let wxLookupTimer = 0, wxNextAt = 0;
+  const wxAddr = ca => /^0x/i.test(ca) ? ca.toLowerCase() : ca;
+  function wxLogo(raw) {
+    if (!raw || typeof raw !== 'string' || raw.length>512) return '';
+    try {
+      const u = new URL(raw, 'https://gmgn.ai/');
+      if (u.protocol!=='https:' || u.username || u.password || u.port) return '';
+      if (u.hostname==='gmgn.ai' && /^\/(?:external-res[\w-]*|defi\/images|static|images)\//.test(u.pathname)
+        || /^(?:img|cdn|static|image)\.gmgn\.ai$/.test(u.hostname)) return u.origin+u.pathname;
+    } catch {}
+    return '';
+  }
+  function wxExact(rows, ca) {
+    const hits=new Map();
+    for(const row of rows) {
+      if(typeof row?.address!=='string' || wxAddr(row.address)!==ca || !/^[a-z0-9_-]{1,22}$/i.test(row.chain))continue;
+      const chain=row.chain.toLowerCase();
+      if((chain==='sol')===ca.startsWith('0x'))continue;
+      const mc=Number(row.mcp||row.market_cap||row.mc);
+      hits.set(chain,{chain,name:String(row.name||row.symbol||'').slice(0,80),symbol:String(row.symbol||'').slice(0,38),
+        logo:wxLogo(row.logo),mc:Number.isFinite(mc)&&mc>0?mc:0});
+    }
+    return hits.size>1?{ambiguous:true}:hits.values().next().value;
+  }
+  function wxIcon(el, src, text) {
+    el.textContent=Array.from(text||'?')[0];
+    if(!src)return;
+    const img=document.createElement('img');
+    img.alt='';img.referrerPolicy='no-referrer';
+    img.onerror=()=>img.remove();
+    img.src=src;el.append(img);
+  }
+  function wxDraw(el,meta) {
+    const card=wxCards.get(el);
+    if(!card)return;
+    const {ev,asset,label,mc,chain,zh}=card;
+    const name=meta?.symbol||meta?.name||'CA';
+    const full=meta?.name && meta.name.toLowerCase()!==name.toLowerCase()?' · '+meta.name:'';
+    label.textContent=meta?.ambiguous?(zh?'多链同址':'Multi-chain'):name+full;
+    label.title=[meta?.symbol,meta?.name].filter(Boolean).join(' · ');
+    chain.textContent=meta?.chain?.toUpperCase()||(/^0x/i.test(ev.ca)?'EVM':'SOL');
+    mc.textContent=meta?.mc?'MC $'+wxUSD.format(meta.mc):'MC —';
+    wxIcon(asset,meta?.logo,name);
+  }
+  function wxNextLookup(){
+    if(wxLookupTimer || !wxTokenPending.size)return;
+    wxLookupTimer=setTimeout(async()=>{
+      const [ca,targets]=wxTokenPending.entries().next().value;
+      const live=()=>[...targets].some(el=>el.isConnected);
+      try {
+        if(!live())return;
+        wxNextAt=Date.now()+600;
+        const res=await fetch('/vas/api/v1/search_v3?q='+encodeURIComponent(ca),{
+          credentials:'same-origin',cache:'no-store',redirect:'error',
+          headers:{Accept:'application/json'},signal:AbortSignal.timeout(3500)});
+        if(!res.ok){
+          if([401,403,429].includes(res.status))wxNextAt=Date.now()+60000;
+          return;
+        }
+        const json=await res.json();
+        if(!live() || json?.code!==0 || !Array.isArray(json.data?.coins))return;
+        const meta=wxExact(json.data.coins,ca);
+        if(wxTokenCache.size>=128)wxTokenCache.delete(wxTokenCache.keys().next().value);
+        wxTokenCache.set(ca,{meta,until:Date.now()+(meta?60000:15000)});
+        if(meta)for(const el of targets)wxDraw(el,meta);
+      } catch { wxNextAt=Date.now()+3000; }
+      finally { wxTokenPending.delete(ca);wxLookupTimer=0;wxNextLookup(); }
+    },Math.max(0,wxNextAt-Date.now()));
+  }
+  const wxVisible = new IntersectionObserver(entries=>{
+    for(const {target:el,isIntersecting} of entries){
+      if(!isIntersecting || !el.isConnected)continue;
+      wxVisible.unobserve(el);
+      const ca=wxAddr(wxCards.get(el).ev.ca), cached=wxTokenCache.get(ca);
+      if(cached?.until>Date.now()){if(cached.meta)wxDraw(el,cached.meta);continue;}
+      const local=Date.now()-trackRowsAt<90000 && wxExact(trackRows,ca);
+      if(local){
+        wxDraw(el,local);
+        if(local.name && local.logo && local.mc)return;
+      }
+      if(!wxTokenPending.has(ca))wxTokenPending.set(ca,new Set());
+      wxTokenPending.get(ca).add(el);
+    }
+    wxNextLookup();
+  });
+  function localWeChatCard(ev,cache){
+    if(cache.has(ev.key))return cache.get(ev.key);
+    const el=document.createElement('div');
+    el.className='gdh-wx-ca';
+    const root=el.attachShadow({mode:'closed'});
+    const zh=/^zh/i.test(document.documentElement.lang);
+    function node(tag,parent,text=''){
+      const x=document.createElement(tag);x.textContent=text;parent.append(x);return x;
+    }
+    node('style',root, cssWx);
+    const stack=node('section',root);
+    const by=node('div',stack),author=node('i',by);
+    wxIcon(author,ev.avatar,ev.sender);
+    node('b',by,ev.sender||(zh?'群友':'Member')).title=ev.sender;
+    node('strong',by,zh?'微信 CA':'WeChat CA');
+    node('time',by,new Date(ev.ts).toTimeString().slice(0,8));
+    const token=node('div',stack),asset=node('i',token);
+    const label=node('b',token),mc=node('span',token);
+    const address=node('div',stack),chain=node('small',address);
+    const display=ev.ca.slice(0,8)+'…'+ev.ca.slice(-6)+'  ⧉';
+    const copy=node('button',address,display);
+    copy.type='button';copy.title=(zh?'复制地址':'Copy address')+'\n'+ev.ca;
+    let restore;
+    copy.addEventListener('click',async e=>{
+      e.preventDefault();e.stopPropagation();
+      if(!e.isTrusted)return;
+      try{await navigator.clipboard.writeText(ev.ca);copy.textContent=zh?'已复制':'Copied';}
+      catch{copy.textContent=ev.ca;copy.style.userSelect='all';}
+      clearTimeout(restore);
+      restore=setTimeout(()=>{copy.textContent=display;},2200);
+    });
+    wxCards.set(el,{ev,zh,author,asset,label,mc,chain});
+    wxDraw(el);
+    cache.set(ev.key,el);
+    el.gdhReleaseLocal=()=>wxVisible.unobserve(el);
+    wxVisible.observe(el);
+    return el;
+  }
+  const cssWx='section{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;font:12px/16px system-ui;color:inherit}div{display:flex;align-items:center;gap:6px;min-width:0;height:17px}i{flex:none;position:relative;width:16px;height:16px;border-radius:50%;overflow:hidden;background:#29423c;text-align:center;font:10px/16px system-ui;color:#72f0c4}img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}b,button{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}strong,time,small,span{flex:none;font-size:11px;font-weight:500}strong{color:#19be88}time,span{margin-left:auto;font-variant-numeric:tabular-nums}time,small{opacity:.7}button{cursor:pointer;border:0;padding:0;color:inherit;background:none;font:11px monospace}button:hover{text-decoration:underline}'+
+    '@container (max-height:53px){section{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;row-gap:1px}section>div:nth-child(2){grid-column:1 / -1;grid-row:2}section>div:nth-child(3){grid-column:2;grid-row:1}time{display:none}strong,button{font-size:10px}button{max-width:92px}}';
+  globalThis.__gdhWxAvatar=(keys,data)=>{
+    for(const cache of [fomoFeedCards,...nativeTrackerFeedCards.values()])for(const key of keys){
+      const card=wxCards.get(cache.get(key));
+      if(card)wxIcon(card.author,data,card.ev.sender);
+    }
+  };
+
+  // Only the isolated extension world holds the CA. The page recycler gets a
+  // random slot key and time, so it cannot read the address from its projection.
+  let wechatRows = globalThis.__gdhWxRows || [];
+  globalThis.__gdhWxRender = rows => {
+    wechatRows = rows;
+    if(!rows.length)wxTokenCache.clear();
+    if (document.body) scanFomoFeed();
+  };
+  function interleaveWeChat(events) {
+    return wechatRows.length ? events.concat(wechatRows).sort((a,b)=>b.ts-a.ts) : events;
+  }
+
   function fomoFeedCardFor(ev, cache = fomoFeedCards) {
+    if (ev.source === 'wechat') return localWeChatCard(ev, cache);
     let el = cache.get(ev.key);
     if (!(el instanceof HTMLElement) || GdhMonitorFeedFilters.cardChanged(el, ev)) {
       const previous = el;
@@ -9219,7 +9369,7 @@ ${flapTooltipText(info)}
 
   function scheduleFomoFeedRowReflow() {
     if (fomoFeedReflowRaf) return;
-    if (!document.querySelector('.gdh-fomofeed.is-abs, [data-gdh-token-blocked="1"]')) return;
+    if (!document.querySelector('.gdh-fomofeed.is-abs, .gdh-wx-ca.is-abs, [data-gdh-token-blocked="1"]')) return;
     fomoFeedReflowRaf = window.requestAnimationFrame(() => {
       fomoFeedReflowRaf = 0;
       refreshFomoFeedFixedRowShifts();
@@ -9272,9 +9422,9 @@ ${flapTooltipText(info)}
   }
 
   function teardownFomoFeed() {
-    for (const el of fomoFeedCards.values()) el.remove();
+    for (const el of fomoFeedCards.values()) { el.gdhReleaseLocal?.();el.remove(); }
     fomoFeedCards.clear();
-    for (const cache of nativeTrackerFeedCards.values()) for (const el of cache.values()) el.remove();
+    for (const cache of nativeTrackerFeedCards.values()) for (const el of cache.values()) { el.gdhReleaseLocal?.();el.remove(); }
     nativeTrackerFeedCards.clear();
     clearFomoFeedShifts();
     resetFomoFeedTableLayout();
@@ -9347,8 +9497,8 @@ ${flapTooltipText(info)}
 
   function mountNativeTrackerFeeds(refresh = false) {
     for (const [panel, cache] of nativeTrackerFeedCards) {
-      if (!panel.isConnected) { nativeTrackerFeedCards.delete(panel); continue; }
-      for (const [key, card] of cache) if (!nativeTrackerFeeds.has(key)) { card.remove(); cache.delete(key); }
+      if (!panel.isConnected) { for(const el of cache.values())el.gdhReleaseLocal?.(); nativeTrackerFeedCards.delete(panel); continue; }
+      for (const [key, card] of cache) if (!nativeTrackerFeeds.has(key)) { card.gdhReleaseLocal?.();card.remove(); cache.delete(key); }
     }
     for (const slot of document.querySelectorAll('[data-gdh-native-recycler="1"] [data-gdh-native-feed-key]')) {
       const key = slot.getAttribute('data-gdh-native-feed-key');
@@ -9369,6 +9519,7 @@ ${flapTooltipText(info)}
       if (card.parentElement !== slot) slot.replaceChildren(card);
     }
     for (const [key, card] of fomoFeedCards) {
+      card.gdhReleaseLocal?.();
       card.remove();
       fomoFeedCards.delete(key);
     }
@@ -9395,7 +9546,7 @@ ${flapTooltipText(info)}
 
   function scanFomoFeed() {
     // 屏蔽折叠和 fomo 混排是两件事：就算关掉了 fomo 推送，被屏蔽的行照样得折叠掉
-    if (settings.enableFomoFeed === false && settings.enablePumpFeed === false) {
+    if (!wechatRows.length && settings.enableFomoFeed === false && settings.enablePumpFeed === false) {
       nativeTrackerFeeds.clear();
       publishTrackerProjection('feeds', []);
       teardownFomoFeed();
@@ -9414,7 +9565,7 @@ ${flapTooltipText(info)}
     if (document.querySelector('[data-gdh-native-recycler="1"]')) {
       // 让原生 recycler 同时决定过滤后的总行数、占位高度与可见窗口。
       // 去重在 MAIN 对完整原生 data 执行，不随当前挂载的行来回增删推送。
-      const events = visibleTrackingFeedEvents();
+      const events = interleaveWeChat(visibleTrackingFeedEvents());
       nativeTrackerFeeds = new Map(events.map(ev => [ev.key, ev]));
       clearFomoFeedShifts();
       document.querySelectorAll('[data-gdh-native-recycler="1"] [data-gdh-token-blocked]').forEach(el => el.removeAttribute('data-gdh-token-blocked'));
@@ -9428,7 +9579,7 @@ ${flapTooltipText(info)}
     }
     nativeTrackerFeeds.clear();
     publishTrackerProjection('feeds', []);
-    const events = visibleTrackingFeedEvents(nativeTrackingFeedRows(cards));
+    const events = interleaveWeChat(visibleTrackingFeedEvents(nativeTrackingFeedRows(cards)));
     if (!events.length || !cards.length) {
       teardownFomoFeed();
       // 没有 fomo 卡要插，但被屏蔽的行仍要折叠——否则屏蔽完就是一排空白
@@ -9487,6 +9638,7 @@ ${flapTooltipText(info)}
     // 移除不再显示的
     for (const [key, el] of fomoFeedCards) {
       if (!placements.has(key)) {
+        el.gdhReleaseLocal?.();
         el.remove();
         fomoFeedCards.delete(key);
       }
