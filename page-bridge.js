@@ -15,7 +15,7 @@
     syncTrackerRecycler();
   }
   function publishTrackedTokens(rows) {
-    const now = Date.now(), cutoff = now - trackWindowMs;
+    const now = Date.now(), cutoff = now - trackWindowMs, archiveCutoff = now - 86400000;
     if (!rows.length && !observedTokens.size) return;
     for (const row of rows) {
       if (!row || !['buy','sell'].includes(row.side)) continue;
@@ -27,7 +27,7 @@
       if (/^0x/i.test(maker)) maker=maker.toLowerCase();
       const stamp = Number(row.timestamp);
       const at = Math.round(stamp < 1e11 ? stamp*1000 : stamp);
-      if (!(at > cutoff && at <= now+30000)) continue;
+      if (!(at > archiveCutoff && at <= now+30000)) continue;
       const key = chain + ':' + address;
       const t = observedTokens.get(key) || {chain,address,fills:new Map(),at:0};
       if (!t.fills.size) observedTokens.set(key,t);
@@ -61,11 +61,13 @@
     trackIndexAt=now;
     const tokens=new Map();
     const latest=[...observedTokens].sort((a,b)=>b[1].at-a[1].at);
+    let retained=0;
     for (const [key,t] of latest) {
-      if (t.at<=cutoff || tokens.size>=300) { observedTokens.delete(key); continue; }
-      for (const [id,fill] of t.fills) if (fill[1]<=cutoff) t.fills.delete(id);
+      if (t.at<=archiveCutoff || ++retained>300) { observedTokens.delete(key); continue; }
+      for (const [id,fill] of t.fills) if (fill[1]<=archiveCutoff) t.fills.delete(id);
+      if (t.at<=cutoff) continue;
       const {chain,address,name,symbol,logo,at,mcAt}=t;
-      tokens.set(key,{chain,address,name,symbol,logo,at,mcAt,fills:[...t.fills.values()],
+      tokens.set(key,{chain,address,name,symbol,logo,at,mcAt,fills:[...t.fills.values()].filter(f=>f[1]>cutoff),
         mc:mcAt>cutoff ? t.mc : 0});
     }
     if (!tokens.size) return;
@@ -88,7 +90,7 @@
   }
   document.addEventListener('gdh-track-request', event => {
     if (typeof event.detail === 'number') trackWindowMs = globalThis.GdhMonitorFeedFilters.trackedMinutes(event.detail)*60000;
-    trackIndexAt=0; trackIndexSignature=''; syncTrackerRecycler();
+    trackIndexAt=0; trackIndexSignature=''; scanTrackerRows(); publishTrackedTokens([]);
   });
   function syncTrackerRecycler(mounted = []) {
     if (!trackerRecycler || !document.documentElement) return;

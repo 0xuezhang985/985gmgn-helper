@@ -55,12 +55,26 @@ try {
   await send985([{...series[0],source:'fomo',action:'open',at:observed+1,mc:50300},
     {...series[0],source:'fomo',action:'open',at:observed+1,mc:50300},
     {...series[0],source:'fomo',side:'sell',tx:'out',at:observed+2}]);
-  await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='追踪 1h建仓 1卖出 1');
+  await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='回看 1h建仓 1卖出 1');
   assert.equal(await main.locator('#solo .gdh-coin-mc').first().textContent(),'MC $50.3K');
+  // A token never seen live must map to an already visible post when the window grows.
+  await main.evaluate(()=>{
+    const test=document.createElement('article');
+    test.id='archive-only'; test.className='card';
+    test.innerHTML='<div class="body">$ARCHIVEONLY</div>';
+    document.body.prepend(test);
+    document.addEventListener('gdh-985-mention-start',function history({detail:minutes}){
+      if (!test.isConnected) return document.removeEventListener('gdh-985-mention-start',history);
+      const at=Date.now()-7200000;
+      const item={chain:'bsc',address:'0x'+'9'.repeat(40),symbol:'ARCHIVEONLY',name:'Archive',mc:16500,at,fills:[['b1.2',at,0]]};
+      const send=(m)=>document.dispatchEvent(new CustomEvent('gdh-985-mention-history',{detail:JSON.stringify({minutes:m,rows:[item,item]})}));
+      send(minutes); send(1440); // ignore a late response for another window
+    });
+  });
   const picker=main.locator('#solo .gdh-ca-window select').first();
   assert.equal(await picker.inputValue(),'60');
   await picker.press('Home');
-  await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='追踪 5m建仓 1卖出 1');
+  await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='回看 5m建仓 1卖出 1');
   assert.equal(await worker.evaluate(async()=>(await chrome.storage.local.get('trackedCaMinutes')).trackedCaMinutes),5);
   await main.waitForFunction(()=>{
     const elements=document.querySelectorAll('#solo .gdh-ca-window select');
@@ -80,10 +94,13 @@ try {
   await popup.close();
   await main.bringToFront();
   await main.waitForFunction(()=>document.querySelector('#solo .gdh-ca-window select')?.value==='180');
+  await main.waitForFunction(()=>document.querySelector('#archive-only .gdh-coin-moves')?.textContent==='回看 3h建仓 1');
   await send985([{...series[0],source:'fomo',side:'sell',tx:'earlier',at:Date.now()-7200000,mc:0}]);
-  await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='追踪 3h建仓 1卖出 2');
+  await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='回看 3h建仓 1卖出 2');
   await worker.evaluate(()=>chrome.storage.local.remove('trackedCaMinutes'));
-  await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='追踪 1h建仓 1卖出 1');
+  await main.waitForFunction(()=>!document.querySelector('#archive-only .gdh-track-entry'));
+  await main.evaluate(()=>document.querySelector('#archive-only').remove());
+  await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='回看 1h建仓 1卖出 1');
   await main.evaluate(()=>{document.querySelector('#solo').remove();document.dispatchEvent(new Event('gdh-985-mention-reset'));});
   // CA-only posts use the tracked contract, not its symbol or a remote lookup.
   const exact=main.locator('#exact');
@@ -217,12 +234,12 @@ try {
   },{ca});
   const metrics=main.locator('#reply .gdh-coin-moves');
   await main.waitForFunction(()=>document.querySelector('#reply .gdh-coin-moves')?.textContent.includes('清仓 1'));
-  assert.equal(await metrics.textContent(),'追踪 1h建仓 2加仓 1清仓 1买入 1');
+  assert.equal(await metrics.textContent(),'回看 1h建仓 2加仓 1清仓 1买入 1');
   const duplicate={chain:'robinhood',address:ca,symbol:'INTERA',name:'OnlyOnPump',side:'buy',source:'pump',
     at:Date.now()-30000,tx:'0x'+'D'.repeat(64)};
   await send985([duplicate,{...duplicate,source:'fomo'},{...duplicate,source:'fomo',tx:'2',side:'sell',action:'reduce'}]);
   await main.waitForFunction(()=>document.querySelector('#reply .gdh-coin-moves')?.textContent.includes('减仓 1'));
-  assert.equal(await metrics.textContent(),'追踪 1h建仓 2加仓 1减仓 1清仓 1买入 1');
+  assert.equal(await metrics.textContent(),'回看 1h建仓 2加仓 1减仓 1清仓 1买入 1');
   assert.equal(await main.locator('#reply .gdh-track-entry').count(),1);
   assert.equal(await main.locator('#reply .gdh-coin-mc').innerText(),'MC $253K');
   await main.bringToFront();

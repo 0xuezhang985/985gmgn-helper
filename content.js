@@ -15,14 +15,21 @@
     const messageText = '.body,.event-spotlight-pin .event-spotlight-value,.em-body,.wechat-text,.tweet-text,.dex-tweet-text,.card-text,.fomo-comment,.fomo-post,.fomo-trans,.translation';
     const trackText = new Set(), decorated = new Map(), repaint = new Set();
     let observed985 = [], imported = [], mergeTimer;
-    let retention = 60;
+    let retention = 60, pattern = '';
+    // Separate the read-only archive from the live tab and GMGN indexes.
+    const history985 = new Map();
+    const tokenId = t => t.chain+':'+t.address;
+    function requestMentionWindow() {
+      if (enabled) document.dispatchEvent(new CustomEvent('gdh-985-mention-start',{detail:retention}));
+    }
+    document.addEventListener('gdh-985-mention-ready',requestMentionWindow);
     const shortTime = m => m < 60 ? m+'m' : (m/60)+'h';
     function windowPicker() {
       const label = document.createElement('label');
       label.className='gdh-ca-window';
-      label.append((zh()?'追踪 ':'Tracked ')+shortTime(retention));
+      label.append((zh()?'回看 ':'Lookback ')+shortTime(retention));
       const select = document.createElement('select');
-      select.setAttribute('aria-label',zh()?'关联 CA 缓存和统计时长':'Linked CA retention and trade window');
+      select.setAttribute('aria-label',zh()?'推文关联 CA 回看时长':'Linked CA lookback for posts');
       for (const minutes of GdhMonitorFeedFilters.trackedWindows) {
         const option=document.createElement('option');
         option.value=String(minutes);
@@ -203,7 +210,7 @@
         trade.textContent = '↗ '+(zh() ? '交易' : 'Trade');
         const summary=document.createElement('div');
         summary.className='gdh-coin-moves';
-        summary.title=zh()?'点击修改全部关联 CA 的缓存时长。统计近 '+shortTime(retention)+' 本机收到的 GMGN、985 FOMO/Pump 成交，不回补历史。':'Change retention for all linked CAs. Locally observed GMGN and 985 FOMO/Pump trades over '+shortTime(retention)+', no backfill.';
+        summary.title=zh()?'点击修改推文回看范围。按最近 '+shortTime(retention)+' 的 985 FOMO/Pump 历史和本机已收到的 GMGN 成交匹配。':'Change lookback. Match the last '+shortTime(retention)+' of 985 FOMO/Pump history and locally observed GMGN trades.';
         summary.append(windowPicker());
         const labelsBySide=zh()?['建仓','加仓','减仓','清仓','买入','卖出']:['Open','Add','Trim','Exit','Buy','Sell'];
         if (t.validTo>Date.now() && t.counts?.some(Boolean)) {
@@ -318,9 +325,24 @@
       const merge=GdhMonitorFeedFilters.mergeTracked;
       observed985 = observed985.filter(t=>t.until>now);
       imported = imported.filter(t=>t.until>now && (!t.at || t.at>now-retention*60000));
-      const tokens = merge(imported,observed985,now,1200,retention);
+      const live = merge(imported,observed985,now,1200,retention);
+      // Do not reparse an entire day of fills on each SSE tick.
+      const tokens = new Map();
+      for (const [key,item] of history985) {
+        if (item.until<=now) { history985.delete(key); continue; }
+        if ((item.validTo && item.validTo<=now) || (item.mcAt && item.mcAt+retention*60000<=now)) {
+          const fresh=merge([item],[],now,1,retention)[0];
+          if (!fresh) { history985.delete(key); continue; }
+          history985.set(key,fresh);
+        }
+        tokens.set(key,history985.get(key));
+      }
+      for (const t of live) {
+        const key=tokenId(t), older=tokens.get(key);
+        tokens.set(key,older ? merge([older],[t],now,1,retention)[0] : t);
+      }
       clearTimeout(expireTimer);
-      tracked = tokens.filter(t=>t.until>Date.now());
+      tracked = [...tokens.values()].filter(t=>t.until>now);
       const next = new Map();
       byAddress.clear();
       for (const t of tracked) {
@@ -341,7 +363,11 @@
       }
       const terms = [...next.keys()].sort((a,b)=>b.length-a.length).map(s=>s.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&'));
       aliases=next;
-      matcher=terms.length ? new RegExp('(?<![a-zA-Z0-9_@#$])\\$?(?:'+terms.join('|')+')(?![a-zA-Z0-9_])','giu') : null;
+      const source=terms.join('|');
+      if (pattern!==source || (!matcher && source)) {
+        pattern=source;
+        matcher=terms.length ? new RegExp('(?<![a-zA-Z0-9_@#$])\\$?(?:'+pattern+')(?![a-zA-Z0-9_])','giu') : null;
+      }
       if (!tracked.length) for (const el of decorated.keys()) clearMention(el);
       for (const el of trackText) queuePaint(el);
     }
@@ -381,9 +407,27 @@
     function clearMonitorTrades() {
       clearTimeout(mergeTimer);
       mergeTimer = 0;
-      observed985 = []; pending985 = []; imported = [];
+      observed985 = []; pending985 = []; imported = []; history985.clear();
       indexVersion++;
     }
+    document.addEventListener('gdh-985-mention-history',event=>{
+      if (!enabled || typeof event.detail!=='string' || event.detail.length>24000000) return;
+      let data;
+      try { data=JSON.parse(event.detail); } catch { return; }
+      if (data?.minutes!==retention || !Array.isArray(data.rows) || data.rows.length>120000) return;
+      let count=0;
+      const rows=[];
+      for (const row of data.rows) {
+        if (!Number.isSafeInteger(row?.at) || row.at<=0 || !Array.isArray(row.fills) || !row.fills.length) continue;
+        if ((count+=row.fills.length)>120000) return;
+        const {chain,address,at,name,symbol,logo,mc,mcAt,fills}=row;
+        rows.push({chain,address,at,name,symbol,logo,mc,mcAt,fills});
+      }
+      const history=GdhMonitorFeedFilters.mergeTracked([],rows,Date.now(),120000,retention);
+      history985.clear();
+      for (const t of history) if (t.fills.length) history985.set(tokenId(t),t);
+      setIndex();
+    });
     document.addEventListener('gdh-985-mention-trades',event=>{
       if (!enabled || typeof event.detail!=='string' || event.detail.length>200000 || pending985.length>=12000) return;
       let rows;
@@ -456,7 +500,7 @@
         ranges=new Highlight(); CSS.highlights.set(decorateKey,ranges);
       }
       refreshIndex();
-      document.dispatchEvent(new Event('gdh-985-mention-start'));
+      requestMentionWindow();
     }
     // END 985 TRACKED HIGHLIGHTS
 
@@ -606,7 +650,12 @@
           const now=Date.now();
           imported=GdhMonitorFeedFilters.mergeTracked(imported,[],now,1200,retention);
           observed985=GdhMonitorFeedFilters.mergeTracked(observed985,[],now,1200,retention);
+          for (const [key,item] of history985) {
+            const t=GdhMonitorFeedFilters.mergeTracked([item],[],now,1,retention)[0];
+            if (t) history985.set(key,t); else history985.delete(key);
+          }
           setIndex();
+          requestMentionWindow();
           // The user's explicit window change also applies to offscreen cards.
           for (const el of decorated.keys()) queuePaint(el);
           refreshIndex();
