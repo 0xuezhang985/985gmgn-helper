@@ -15,6 +15,36 @@
     const messageText = '.body,.event-spotlight-pin .event-spotlight-value,.em-body,.wechat-text,.tweet-text,.dex-tweet-text,.card-text,.fomo-comment,.fomo-post,.fomo-trans,.translation';
     const trackText = new Set(), decorated = new Map(), repaint = new Set();
     let observed985 = [], imported = [], mergeTimer;
+    let retention = 60;
+    const shortTime = m => m < 60 ? m+'m' : (m/60)+'h';
+    function windowPicker() {
+      const label = document.createElement('label');
+      label.className='gdh-ca-window';
+      label.append((zh()?'追踪 ':'Tracked ')+shortTime(retention));
+      const select = document.createElement('select');
+      select.setAttribute('aria-label',zh()?'关联 CA 缓存和统计时长':'Linked CA retention and trade window');
+      for (const minutes of GdhMonitorFeedFilters.trackedWindows) {
+        const option=document.createElement('option');
+        option.value=String(minutes);
+        option.label=zh() ? minutes<60 ? minutes+' 分钟' : minutes/60+' 小时' : shortTime(minutes);
+        option.selected=minutes===retention;
+        select.append(option);
+      }
+      label.addEventListener('click',e=>e.stopPropagation());
+      select.addEventListener('change',async e=>{
+        if (!e.isTrusted) return;
+        const minutes=Number(select.value);
+        if (!GdhMonitorFeedFilters.trackedWindows.includes(minutes)) return;
+        try {
+          await chrome.storage.local.set({trackedCaMinutes:minutes});
+        } catch {
+          select.value=String(retention);
+          label.title=zh()?'保存失败，请刷新后重试':'Not saved. Refresh and retry.';
+        }
+      });
+      label.append(select);
+      return label;
+    }
     let tracked = [], aliases = new Map(), matcher, style, ranges, paintTimer, expireTimer, indexVersion = 0;
     const byAddress = new Map();
     const caKey = s => /^0x[0-9a-f]{40}$/i.test(s) ? s.toLowerCase() : s;
@@ -68,7 +98,7 @@
       if (!box.classList.contains('dc-show-original') && !manualTranslations.has(segmentKey(box,original))) toggle.click();
     }
     const compactUSD=new Intl.NumberFormat('en-US',{notation:'compact',maximumSignificantDigits:3});
-    // Explicit contracts use the same per-wallet, one-hour ledger as name hits.
+    // Explicit contracts use the same time window and ledger as name hits.
     // Read only the monitor's full CA marks, never arbitrary text, URLs or wallet links.
     function exactContracts(el) {
       const exact = new Map(), marks = [];
@@ -139,7 +169,7 @@
         }
         const mc=document.createElement('span');
         mc.className='gdh-coin-mc';
-        const current=t.mcAt>Date.now()-3600000;
+        const current=t.mcAt>Date.now()-retention*60000;
         mc.textContent=current && t.mc ? 'MC $'+compactUSD.format(t.mc) : 'MC —';
         mc.title=zh()?'最近有市值的监控成交，非实时行情':'Market cap at tracked trade, not a live quote';
         head.append(avatar,token,chain);
@@ -173,10 +203,10 @@
         trade.textContent = '↗ '+(zh() ? '交易' : 'Trade');
         const summary=document.createElement('div');
         summary.className='gdh-coin-moves';
-        summary.title=zh()?'近 1 小时本机观察到的 GMGN、985 FOMO/Pump 成交，按笔统计，非当前持仓':'Trades observed locally in GMGN and 985 FOMO/Pump over 1h, not current positions';
+        summary.title=zh()?'点击修改全部关联 CA 的缓存时长。统计近 '+shortTime(retention)+' 本机收到的 GMGN、985 FOMO/Pump 成交，不回补历史。':'Change retention for all linked CAs. Locally observed GMGN and 985 FOMO/Pump trades over '+shortTime(retention)+', no backfill.';
+        summary.append(windowPicker());
         const labelsBySide=zh()?['建仓','加仓','减仓','清仓','买入','卖出']:['Open','Add','Trim','Exit','Buy','Sell'];
         if (t.validTo>Date.now() && t.counts?.some(Boolean)) {
-          summary.append(zh()?'追踪 1h':'Tracked 1h');
           t.counts.forEach((n,i)=>{
             if (!n) return;
             const item=document.createElement('span');
@@ -184,7 +214,7 @@
             item.textContent=labelsBySide[i]+' '+n;
             summary.append(item);
           });
-        } else summary.textContent=zh()?'暂无近期追踪数据':'No recent tracking data';
+        } else summary.append(zh()?'暂无近期追踪数据':'No recent tracking data');
         actions.append(ca,trade);
         line.append(head,mc,summary,actions);
         row.append(line);
@@ -253,7 +283,7 @@
       const shown = new Set(ranked.filter(t=>t.inline).map(t=>t.chain+':'+t.address));
       const marks = matched.filter(({keys})=>keys.some(k=>shown.has(k))).map(m=>m.mark);
       if (shown.size) ranked.sort(rank);
-      const signature=JSON.stringify(ranked.map(t=>[t.chain,t.address,t.name,t.symbol,t.logo,t.mc,t.counts,t.inline,t.showAddress,t.nativeIcon]));
+      const signature=retention+':'+zh()+':'+JSON.stringify(ranked.map(t=>[t.chain,t.address,t.name,t.symbol,t.logo,t.mc,t.counts,t.inline,t.showAddress,t.nativeIcon]));
       const old=decorated.get(el);
       if (old && old.signature===signature && old.row===el.nextElementSibling &&
           old.marks.length===marks.length && marks.every((m,i)=>m===old.marks[i]) &&
@@ -271,13 +301,13 @@
       decorated.set(el,{row,ranges:selected,signature,marks});
     }
     function queuePaint(el) {
-      if (!trackText.has(el)) return;
+      if (!trackText.has(el) && !decorated.has(el)) return;
       repaint.add(el);
       if (!paintTimer) paintTimer = requestAnimationFrame(function draw() {
         paintTimer=0;
         for (const target of [...repaint].slice(0,15)) {
           repaint.delete(target);
-          if (trackText.has(target)) markMentions(target);
+          if (trackText.has(target) || decorated.has(target)) markMentions(target);
         }
         if (repaint.size) paintTimer=requestAnimationFrame(draw);
       });
@@ -285,9 +315,10 @@
     function setIndex() {
       if (!enabled) return;
       const now = Date.now();
+      const merge=GdhMonitorFeedFilters.mergeTracked;
       observed985 = observed985.filter(t=>t.until>now);
-      imported = imported.filter(t=>t.until>now);
-      const tokens = GdhMonitorFeedFilters.mergeTracked(imported,observed985,now);
+      imported = imported.filter(t=>t.until>now && (!t.at || t.at>now-retention*60000));
+      const tokens = merge(imported,observed985,now,1200,retention);
       clearTimeout(expireTimer);
       tracked = tokens.filter(t=>t.until>Date.now());
       const next = new Map();
@@ -305,7 +336,7 @@
       }
       if (tracked.length) {
         const now=Date.now();
-        const oldest=Math.min(...tracked.flatMap(t=>[t.until,...[t.validTo,t.mcAt+3600000].filter(n=>n>now)]));
+        const oldest=Math.min(...tracked.flatMap(t=>[t.until,...[t.validTo,t.mcAt+retention*60000].filter(n=>n>now)]));
         expireTimer=setTimeout(setIndex,Math.max(1000,oldest-Date.now()+10));
       }
       const terms = [...next.keys()].sort((a,b)=>b.length-a.length).map(s=>s.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&'));
@@ -360,13 +391,13 @@
       if (!Array.isArray(rows) || rows.length>128) return;
       for (const row of rows) {
         if (!row || typeof row.chain!=='string' || typeof row.address!=='string' ||
-            typeof row.tx!=='string' && typeof row.key!=='string' || !Number.isSafeInteger(row.at) || row.at<=Date.now()-3600000 || row.at>Date.now()+30000) continue;
+            typeof row.tx!=='string' && typeof row.key!=='string' || !Number.isSafeInteger(row.at) || row.at<=Date.now()-retention*60000 || row.at>Date.now()+30000) continue;
         const trade = GdhMonitorFeedFilters.monitorTrade(row);
         if (trade) pending985.push(trade);
       }
       if (!mergeTimer && pending985.length) mergeTimer = setTimeout(()=>{
         mergeTimer = 0;
-        observed985 = GdhMonitorFeedFilters.mergeTracked(observed985,pending985,Date.now());
+        observed985 = GdhMonitorFeedFilters.mergeTracked(observed985,pending985,Date.now(),1200,retention);
         pending985 = [];
         setIndex();
       },100);
@@ -402,6 +433,10 @@
         '.card .gdh-coin-mc{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums;font-size:.94em;font-weight:600}',
         '.card .gdh-coin-moves{flex-wrap:wrap;font-size:.94em;color:inherit;opacity:.94}',
         '.card .gdh-coin-moves span{white-space:nowrap;font-weight:600}',
+        '.card .gdh-coin-moves .gdh-ca-window{display:inline-flex;position:relative;align-items:center;gap:3px;cursor:pointer;color:inherit;white-space:nowrap;line-height:1.45;margin:0}',
+        '.card .gdh-ca-window:after{content:"";border:3px solid transparent;border-top-color:currentColor;margin-top:4px;opacity:.72}',
+        '.card .gdh-ca-window:hover,.card .gdh-ca-window:focus-within{color:#4edfb4;text-decoration:underline}',
+        '.card .gdh-ca-window select{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;min-width:0;padding:0;margin:0}',
         '.card .gdh-coin-moves .gdh-buy{color:#72edbf}.card .gdh-coin-moves .gdh-sell{color:#ff9a9f}',
         'body.theme-light .card .gdh-coin-moves .gdh-sell{color:#ad222a}',
         'body.theme-light .card .gdh-coin-moves .gdh-buy,body.theme-light .card .gdh-track-links b{color:#00784b}',
@@ -558,9 +593,26 @@
       }
     }
     document.addEventListener('visibilitychange', schedule);
-    chrome.storage.local.get({ enabled: true }, prefs => setEnabled(prefs.enabled !== false));
+    chrome.storage.local.get({ enabled:true, trackedCaMinutes:60 }, prefs => {
+      retention=GdhMonitorFeedFilters.trackedMinutes(prefs.trackedCaMinutes);
+      setEnabled(prefs.enabled !== false);
+    });
     chrome.storage.onChanged.addListener((updates, area) => {
-      if (area === 'local' && updates.enabled) setEnabled(updates.enabled.newValue !== false);
+      if (area !== 'local') return;
+      if (updates.trackedCaMinutes) {
+        const old=retention;
+        retention=GdhMonitorFeedFilters.trackedMinutes(updates.trackedCaMinutes.newValue);
+        if (enabled && old!==retention && !updates.enabled) {
+          const now=Date.now();
+          imported=GdhMonitorFeedFilters.mergeTracked(imported,[],now,1200,retention);
+          observed985=GdhMonitorFeedFilters.mergeTracked(observed985,[],now,1200,retention);
+          setIndex();
+          // The user's explicit window change also applies to offscreen cards.
+          for (const el of decorated.keys()) queuePaint(el);
+          refreshIndex();
+        }
+      }
+      if (updates.enabled) setEnabled(updates.enabled.newValue !== false);
     });
     function reportTradeError() {
       document.getElementById('gdh-trade-error')?.remove();
@@ -1079,6 +1131,7 @@
     enableMonitorAggregate: true,
     enableSimilarTokenPanel: true,
     similarTokenCacheMinutes: 5,
+    trackedCaMinutes: 60,
     similarTokenPanelPin: null,
     syncGmgnTokenBlacklist: true,
     fomoFeedTypes: { buy: true, sell: true, swap: true, thesis: true, transferIn: true, refund: true },
@@ -9927,6 +9980,12 @@ ${flapTooltipText(info)}
 
   // BEGIN GMGN TRACKED SYMBOLS
   let trackRows = [], trackRowsAt = 0, trackTimer, lastProjection = '', lastProjectionAt = 0;
+  function syncTrackedWindow() {
+    if (location.hostname !== 'gmgn.ai' || window.top !== window) return;
+    lastProjection='';
+    const minutes=GdhMonitorFeedFilters.trackedMinutes(settings.trackedCaMinutes);
+    document.dispatchEvent(new CustomEvent('gdh-track-request',{detail:minutes}));
+  }
   function sendTrackProjection() {
     if (!chrome.runtime?.id || settings.enabled === false || location.hostname !== 'gmgn.ai') return;
     const tokens = new Map();
@@ -9960,7 +10019,7 @@ ${flapTooltipText(info)}
     ]) {
       if (!scope || scope!==GdhMonitorFeedFilters.accountKey(config?.wallet) || on===false) continue;
       for (const e of events) {
-        if (e.notFill || !['buy','sell'].includes(e.type) || e.ts<=Date.now()-3600000 ||
+        if (e.notFill || !['buy','sell'].includes(e.type) || e.ts<=Date.now()-GdhMonitorFeedFilters.trackedMinutes(settings.trackedCaMinutes)*60000 ||
             !allowed(e) || !GdhMonitorFeedFilters.typeShown(e,source,monitor985ChannelPrefs,config)) continue;
         const trade = GdhMonitorFeedFilters.monitorTrade({source,side:e.type,chain:e.chain,address:e.addr,
           at:e.ts,mc:e.mc,symbol:e.symbol,name:e.tokenName,logo:e.img,action:e.positionAction,
@@ -9981,12 +10040,12 @@ ${flapTooltipText(info)}
       try {
         const rows = JSON.parse(event.detail);
         if (!Array.isArray(rows) || !rows.every(r=>r && typeof r === 'object')) return;
-        trackRows = rows.slice(0,300);
+        // Multiple chunks can arrive in one dispatch cycle on busy trackers.
+        trackRows = trackTimer ? trackRows.concat(rows).slice(-300) : rows.slice(0,300);
         trackRowsAt = Date.now();
         if (!trackTimer) trackTimer = setTimeout(()=>{ trackTimer = null; sendTrackProjection(); },420);
       } catch { /* Malformed page projection. */ }
     });
-    document.dispatchEvent(new Event('gdh-track-request'));
   }
   // END GMGN TRACKED SYMBOLS
 
@@ -10283,6 +10342,7 @@ ${flapTooltipText(info)}
 
   chrome.storage.local.get(DEFAULTS, (stored) => {
     settings = { ...DEFAULTS, ...stored };
+    syncTrackedWindow();
     configureGraduations();
     configureHoldingSource();
     syncHoldingPanelVisibility();
@@ -10387,6 +10447,7 @@ ${flapTooltipText(info)}
       }
       if (!(key in DEFAULTS)) continue;
       settings[key] = change.newValue;
+      if (key === 'trackedCaMinutes') syncTrackedWindow();
       if (key === 'enableMonitorAggregate' || key === 'enableChartTrackedHoldings') monitorAggregateChanged = true;
     }
     rebuildWatchedMap();

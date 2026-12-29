@@ -147,10 +147,15 @@
       logo:e.logo, mc:e.mc, fills:[[id,e.at,action]]} : null;
   }
 
+  const trackedWindows = Object.freeze([5, 15, 30, 60, 180, 360, 720, 1440]);
+  function trackedMinutes(value) {
+    return trackedWindows.includes(Number(value)) ? Number(value) : 60;
+  }
+
   // Merge an observed batch with the previous, already-sanitized index.
   // Never infer a trade from the token's mere presence in a DOM row.
-  function mergeTracked(previous, batch, now, limit = 1200) {
-    const hour = 3600000, cutoff = now - hour, byId = new Map();
+  function mergeTracked(previous, batch, now, limit = 1200, minutes = 60) {
+    const ttl = trackedMinutes(minutes)*60000, cutoff = now - ttl, byId = new Map();
     const fresh = at => Number.isSafeInteger(at) && at > cutoff && at <= now + 30000;
     const text = (s,n) => typeof s === 'string' && s.length <= n &&
       !/[\x00-\x1f\u202a-\u202e\u2066-\u2069<>]/.test(s) ? s.trim() : '';
@@ -167,7 +172,8 @@
       const t = byId.get(k) || {...route, name:'', symbol:'', logo:'', at:0, mc:0, mcAt:0, until:0,
         aliases:new Set(), fills:new Map()};
       const name = text(item.name,64), symbol = text(item.symbol,32);
-      const at = fresh(item.at) ? item.at : 0;
+      // Anchor undated projections once. A settings change or redraw must not renew them.
+      const at = fresh(item.at) && item.at > 0 ? item.at : item.until ? 0 : now;
       const logo = trackedLogo(item.logo);
       if (name && (!t.name || at >= t.at)) t.name = name;
       if (symbol && (!t.symbol || at >= t.at)) t.symbol = symbol;
@@ -181,7 +187,7 @@
         t.mcAt = mcAt;
       }
       t.at = Math.max(t.at,at);
-      t.until = Math.max(t.until, at ? at+hour : Math.min(now+hour,Number(item.until)||now+hour));
+      t.until = Math.max(t.until, at ? at+ttl : Math.min(now+ttl,Number(item.until)||now+ttl));
       if (Array.isArray(item.fills)) {
         for (const f of item.fills) {
           if (!Array.isArray(f)) continue;
@@ -204,11 +210,11 @@
       t.validTo = t.fills.length ? t.until : 0;
       for (const [,ts,action] of t.fills) {
         ++t.counts[action];
-        t.validTo = Math.min(t.validTo,ts+hour);
+        t.validTo = Math.min(t.validTo,ts+ttl);
       }
     }
     return rows;
   }
 
-  return { monitorTrade, tradeId, mergeTracked, captureChannels, chainOf, allowed, typeShown, accountKey, prepareCards, cardChanged, tradeToken };
+  return { trackedWindows, trackedMinutes, monitorTrade, tradeId, mergeTracked, captureChannels, chainOf, allowed, typeShown, accountKey, prepareCards, cardChanged, tradeToken };
 });

@@ -26,3 +26,16 @@ const event=row({tx:'',key:'evt1'});
 assert.deepEqual(mergeTracked([],[event,event,row({tx:'',key:'evt2'})],now)[0].counts,[0,0,0,0,2,0]);
 assert.deepEqual(mergeTracked([],[row({logo:'https://example.test/a.png'})],now)[0].logo,'');
 console.log('PASS roll-off, name aliases, newest nonzero MC, transaction replays, chain, side and origin isolation');
+
+assert.equal(filters.trackedMinutes(-10),60);
+assert.equal(filters.trackedMinutes(99999),60);
+const recent = mergeTracked([], [second], now, 1200, 5);
+assert.equal(recent[0].until, second.at+300000);
+assert.equal(mergeTracked(recent, [], second.at+300000, 1200, 5).length,0);
+const held = mergeTracked(a, [], now, 1200, 180);
+assert.equal(held[0].until, now+10800000);
+assert.deepEqual(mergeTracked(held, [], now+3600001, 1200, 180)[0].counts,a[0].counts);
+assert.equal(mergeTracked(held, [], now+3600001, 1200, 15).length,0);
+assert.deepEqual(mergeTracked(held, [], now, 1200, 30)[0].counts,[0,1,0,1,0,0]);
+assert.equal(mergeTracked(held, [], now + 10800000, 1200, 1440).length,0);
+console.log('PASS tracked CA time windows, expiry boundaries, shortening and extending live entries');

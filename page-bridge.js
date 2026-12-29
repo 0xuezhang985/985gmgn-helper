@@ -9,13 +9,13 @@
   // No raw tx, maker, wallet name or trade size crosses the bridge.
   let trackIndexAt = 0, trackIndexSignature = '', trackIndexSentAt = 0;
   const observedTokens = new Map();
-  let trackFlushTimer;
+  let trackFlushTimer, trackWindowMs = 3600000;
   function flushTrackedTokens() {
     trackFlushTimer=0;
     syncTrackerRecycler();
   }
   function publishTrackedTokens(rows) {
-    const now = Date.now(), cutoff = now - 3600000;
+    const now = Date.now(), cutoff = now - trackWindowMs;
     if (!rows.length && !observedTokens.size) return;
     for (const row of rows) {
       if (!row || !['buy','sell'].includes(row.side)) continue;
@@ -41,6 +41,7 @@
       const id = globalThis.GdhMonitorFeedFilters.tradeId(row.side,tx,fallback);
       const prev = t.fills.get(id);
       if (!prev || (prev[2]>=4 && action<4)) t.fills.set(id,[id,at,action]);
+      if (t.fills.size > 10000) t.fills.delete(t.fills.keys().next().value);
       if (at>=t.at || !t.symbol) {
         t.symbol=String(row.base_symbol || row.base_token?.symbol || t.symbol || '').slice(0,32);
         t.name=String(row.base_name || row.base_token?.name || row.base_token_name || t.name || '').slice(0,64);
@@ -72,9 +73,21 @@
     if (detail === trackIndexSignature && now - trackIndexSentAt < 60000) return;
     trackIndexSignature = detail;
     trackIndexSentAt = now;
-    document.dispatchEvent(new CustomEvent('gdh-tracked-public-tokens', {detail}));
+    // Keep bursts below the isolated world's 1 MB per-message validation limit.
+    const publish = data => document.dispatchEvent(new CustomEvent('gdh-tracked-public-tokens', {detail:data}));
+    if (detail.length <= 1000000) publish(detail);
+    else {
+      let chunk = [], size = 2;
+      for (const token of tokens.values()) {
+        const length = JSON.stringify(token).length + 1;
+        if (size + length > 1000000) { publish(JSON.stringify(chunk)); chunk = []; size = 2; }
+        chunk.push(token); size += length;
+      }
+      if (chunk.length) publish(JSON.stringify(chunk));
+    }
   }
-  document.addEventListener('gdh-track-request', () => {
+  document.addEventListener('gdh-track-request', event => {
+    if (typeof event.detail === 'number') trackWindowMs = globalThis.GdhMonitorFeedFilters.trackedMinutes(event.detail)*60000;
     trackIndexAt=0; trackIndexSignature=''; syncTrackerRecycler();
   });
   function syncTrackerRecycler(mounted = []) {

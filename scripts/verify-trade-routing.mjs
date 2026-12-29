@@ -43,11 +43,11 @@ console.log('PASS split, window and platform priority, recent tab, isolation, ch
 // The GMGN projection must not leak wallet data or cross browsing modes.
 {
   let now = 1;
-  const db = {}, notified = [];
+  const db = {}, notified = [], prefs = {};
   const index = vm.runInNewContext(section(bg,'const QUICK_985_ORIGINS =','function quickProfileHandle(') +
     section(bg,'// BEGIN 985 TRACKED TOKEN INDEX','// END 985 TRACKED TOKEN INDEX') + ';updateTrackedTokens', {
     URL, Date:{now:()=>now}, GdhMonitorFeedFilters:filters, chrome:{runtime:{id:'test'},
-      storage:{session:{get:async()=>db, set:async obj=>Object.assign(db,obj)}},
+      storage:{local:{get:async()=>prefs},session:{get:async()=>db, set:async obj=>Object.assign(db,obj)}},
       tabs:{query:async()=>[{id:1,incognito:true},{id:2,incognito:false}],
         sendMessage:async id=>notified.push(id)}
     }
@@ -82,6 +82,12 @@ console.log('PASS split, window and platform priority, recent tab, isolation, ch
   assert.ok(!(await readIndex(false)).some(t=>t.symbol==='T402'));
   now+=3600001;
   assert.equal((await readIndex(true)).length+(await readIndex(false)).length,0);
+  prefs.trackedCaMinutes=180;
+  await publish([{...row(403),at:now}]);
+  now+=3600001;
+  assert.deepEqual(Array.from(await readIndex(false),t=>t.symbol),['T403']);
+  prefs.trackedCaMinutes=15;
+  assert.equal((await readIndex(false)).length,0);
   console.log('PASS tracked index sender, cap, serialized merge, validation, isolation, expiry');
 }
 

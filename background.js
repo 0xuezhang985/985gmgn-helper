@@ -2271,6 +2271,23 @@ async function connectFomoSse() {
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
+  if (changes.trackedCaMinutes) {
+    for (const mode of ['private','regular']) {
+      const key = 'gdhTrackedTokensV1:' + mode;
+      const prune = (trackWorkers.get(key) || Promise.resolve()).then(async () => {
+        const feedKey = key + ':monitor';
+        const stored = await chrome.storage.session.get([key, feedKey]);
+        const now = Date.now(), minutes = changes.trackedCaMinutes.newValue;
+        const merge = GdhMonitorFeedFilters.mergeTracked;
+        const patch = {};
+        if (stored[key]) patch[key] = merge(stored[key], [], now, 300, minutes);
+        const feed = stored[feedKey];
+        if (feed?.rows) patch[feedKey] = {scope:feed.scope, rows:merge(feed.rows, [], now, 600, minutes)};
+        if (Object.keys(patch).length) await chrome.storage.session.set(patch);
+      });
+      trackWorkers.set(key,prune.catch(()=>{}));
+    }
+  }
   if (!changes.monitor985SessionV1) return;
   resetMonitor985EventCaches();
   const session = changes.monitor985SessionV1;
@@ -2863,14 +2880,17 @@ function updateTrackedTokens(message, sender) {
   const key = 'gdhTrackedTokensV1:' + (sender.tab.incognito ? 'private' : 'regular');
   const feedKey = key + ':monitor';
   const next = (trackWorkers.get(key) || Promise.resolve()).then(async () => {
-    const now = Date.now(), stored = await chrome.storage.session.get([key,feedKey]);
+    const [stored, prefs] = await Promise.all([
+      chrome.storage.session.get([key,feedKey]), chrome.storage.local.get('trackedCaMinutes'),
+    ]);
+    const now = Date.now(), minutes = prefs.trackedCaMinutes;
     const scope = GdhMonitorFeedFilters.accountKey(message.scope).slice(0,128);
     const prev = stored[key] || [], feed = scope && stored[feedKey]?.scope===scope ? stored[feedKey].rows : [];
     const merge = GdhMonitorFeedFilters.mergeTracked;
-    if (!write) return merge(prev,feed,now);
+    if (!write) return merge(prev,feed,now,1200,minutes);
     if (!Array.isArray(message.tokens)) return [];
-    const native = merge(prev,message.tokens.slice(0,300),now,300);
-    const forwarded = merge(feed,Array.isArray(message.monitor) ? message.monitor.slice(0,300) : [],now,600);
+    const native = merge(prev,message.tokens.slice(0,300),now,300,minutes);
+    const forwarded = merge(feed,Array.isArray(message.monitor) ? message.monitor.slice(0,300) : [],now,600,minutes);
     const changes = {};
     if (JSON.stringify(native)!==JSON.stringify(prev)) changes[key] = native;
     if (scope && JSON.stringify(forwarded)!==JSON.stringify(feed)) changes[feedKey] = {scope,rows:forwarded};

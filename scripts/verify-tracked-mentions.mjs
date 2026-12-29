@@ -13,6 +13,7 @@ try {
   const worker=ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
   const requests=[];
   await ctx.route('**/*',r=>{
+    if (r.request().url().startsWith('chrome-extension://')) return r.continue();
     if (!r.request().isNavigationRequest()) {
       if (r.request().url()==='https://img.gmgn.ai/tokens/example.png') {
         return r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16" fill="orange"/></svg>'});
@@ -56,6 +57,33 @@ try {
     {...series[0],source:'fomo',side:'sell',tx:'out',at:observed+2}]);
   await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='追踪 1h建仓 1卖出 1');
   assert.equal(await main.locator('#solo .gdh-coin-mc').first().textContent(),'MC $50.3K');
+  const picker=main.locator('#solo .gdh-ca-window select').first();
+  assert.equal(await picker.inputValue(),'60');
+  await picker.press('Home');
+  await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='追踪 5m建仓 1卖出 1');
+  assert.equal(await worker.evaluate(async()=>(await chrome.storage.local.get('trackedCaMinutes')).trackedCaMinutes),5);
+  await main.waitForFunction(()=>{
+    const elements=document.querySelectorAll('#solo .gdh-ca-window select');
+    return elements.length===24 && [...elements].every(x=>x.value==='5');
+  });
+  const popup=await ctx.newPage();
+  await popup.goto(new URL('popup.html',worker.url()).href);
+  const setting=popup.locator('#tracked-ca-minutes');
+  await popup.waitForFunction(()=>document.querySelector('#tracked-ca-minutes')?.value==='5');
+  await setting.selectOption('1440');
+  await popup.click('#save');
+  await popup.waitForFunction(async()=>(await chrome.storage.local.get('trackedCaMinutes')).trackedCaMinutes===1440);
+  await popup.reload();
+  await popup.waitForFunction(()=>document.querySelector('#tracked-ca-minutes')?.value==='1440');
+  await worker.evaluate(()=>chrome.storage.local.set({trackedCaMinutes:180}));
+  await popup.waitForFunction(()=>document.querySelector('#tracked-ca-minutes').value==='180');
+  await popup.close();
+  await main.bringToFront();
+  await main.waitForFunction(()=>document.querySelector('#solo .gdh-ca-window select')?.value==='180');
+  await send985([{...series[0],source:'fomo',side:'sell',tx:'earlier',at:Date.now()-7200000,mc:0}]);
+  await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='追踪 3h建仓 1卖出 2');
+  await worker.evaluate(()=>chrome.storage.local.remove('trackedCaMinutes'));
+  await main.waitForFunction(()=>document.querySelector('#solo .gdh-coin-moves')?.textContent==='追踪 1h建仓 1卖出 1');
   await main.evaluate(()=>{document.querySelector('#solo').remove();document.dispatchEvent(new Event('gdh-985-mention-reset'));});
   // CA-only posts use the tracked contract, not its symbol or a remote lookup.
   const exact=main.locator('#exact');

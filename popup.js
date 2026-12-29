@@ -45,6 +45,7 @@ const DEFAULTS = {
   flapRpc: '',
   enableFomoFeed: false,
   enablePumpFeed: true,
+  trackedCaMinutes: 60,
   fomoFeedChainOnly: false,
   enableMonitorAggregate: true,
   enableXxyyStyle: false,
@@ -138,6 +139,11 @@ const surge5mInput = document.querySelector('#holding-surge-5m');
 const durationInput = document.querySelector('#alert-duration-sec');
 const surgeCooldownInput = document.querySelector('#holding-surge-cooldown');
 const similarTokenCacheInput = document.querySelector('#similar-token-cache-minutes');
+const trackedCaMinutesInput = document.querySelector('#tracked-ca-minutes');
+function normalizeTrackedCaMinutes(value) {
+  const minutes = Number(value);
+  return [5, 15, 30, 60, 180, 360, 720, 1440].includes(minutes) ? minutes : DEFAULTS.trackedCaMinutes;
+}
 const transparencyInputs = {
   similarTokenPanelTransparency: document.querySelector('#similar-token-panel-transparency'),
 };
@@ -415,6 +421,7 @@ const settingControls = {
   holdingSurgeThreshold: surgeThresholdInput, holdingSurgeCooldown: surgeCooldownInput,
   holdingSurge5mThreshold: surge5mInput, alertDurationSec: durationInput,
   similarTokenCacheMinutes: similarTokenCacheInput, flapRpc: flapRpcInput,
+  trackedCaMinutes: trackedCaMinutesInput,
   markedHolders: markedListInput,
   ...Object.fromEntries(Object.entries(badgeColorInputs).map(([key, input]) => [`badgeColors.${key}`, input])),
   ...Object.fromEntries(Object.entries(fomoFeedTypeInputs).map(([key, input]) => [`fomoFeedTypes.${key}`, input])),
@@ -483,6 +490,7 @@ chrome.storage.local.get(DEFAULTS, (stored) => {
   surgeCooldownInput.value = String(stored.holdingSurgeCooldown || DEFAULTS.holdingSurgeCooldown);
   similarTokenCacheInput.value = String([1, 5, 10, 30].includes(Number(stored.similarTokenCacheMinutes))
     ? Number(stored.similarTokenCacheMinutes) : DEFAULTS.similarTokenCacheMinutes);
+  trackedCaMinutesInput.value = String(normalizeTrackedCaMinutes(stored.trackedCaMinutes));
   flapRpcInput.value = String(stored.flapRpc || '');
   const feedSound = stored.feedSound && typeof stored.feedSound === 'object'
     ? stored.feedSound : DEFAULTS.feedSound;
@@ -536,6 +544,9 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       || (changes.holdingSurgeFollowApp && !settingEdits.has('holdingSurgeFollowApp'))) {
       renderGmgnHoldingSyncState(lastHoldingAppState);
       refreshAlertHealth();
+    }
+    if (changes.trackedCaMinutes && !settingEdits.has('trackedCaMinutes')) {
+      trackedCaMinutesInput.value = String(normalizeTrackedCaMinutes(changes.trackedCaMinutes.newValue));
     }
     if (changes.similarTokenPanelTransparency && !settingEdits.has('similarTokenPanelTransparency')) {
       setTransparencyInput('similarTokenPanelTransparency', changes.similarTokenPanelTransparency.newValue);
@@ -591,6 +602,7 @@ saveButton.addEventListener('click', async () => {
     holdingSurgeCooldown: Number(surgeCooldownInput.value) || DEFAULTS.holdingSurgeCooldown,
     similarTokenCacheMinutes: [1, 5, 10, 30].includes(Number(similarTokenCacheInput.value))
       ? Number(similarTokenCacheInput.value) : DEFAULTS.similarTokenCacheMinutes,
+    trackedCaMinutes: normalizeTrackedCaMinutes(trackedCaMinutesInput.value),
     flapRpc: flapRpcInput.value.trim(),
     feedSound: {
       on: feedSoundOnInput.checked,
