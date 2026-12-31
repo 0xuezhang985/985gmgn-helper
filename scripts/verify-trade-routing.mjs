@@ -257,7 +257,44 @@ try {
   await ca.click();await gmPage.waitForURL(second); await page.bringToFront();
   console.log('PASS exact contract before wallets, cross-chain, public quotes only, dedup, false positive, chain choice, unknown and 429');
 
-  await gmPage.evaluate(()=>{ window.next={}; });
+  // Real 985 FOMO button -> MV3 worker -> GMGN MAIN bridge, without Next.
+  const bridge = read('page-bridge.js');
+  await gmPage.addScriptTag({content: '(()=>{\n' +
+    section(bridge, '  const GDH_NAV_RE', '  let nativeBlacklistApi') +
+    bridge.slice(bridge.indexOf("  document.addEventListener('gdh-navigate',"))});
+  const rhOptimi = gm+'robinhood/token/0x8c401a14512a6c2e09ea047f00e03416b0121e18';
+  const bscOptimi = gm+'bsc/token/0xca520000000000000000001212ee360046a87777';
+  await gmPage.evaluate(()=>{
+    delete window.next;
+    const root = document.createElement('div');
+    root.id='root'; document.body.append(root);
+    const child=root.appendChild(document.createElement('div'));
+    const router={state:{location:{pathname:location.pathname}},subscribe(){},createHref:path=>path,
+      async navigate(path) {
+        calls.push(path);
+        await new Promise(resolve=>setTimeout(resolve,160));
+        history.pushState({},'',path); this.state.location.pathname=path;
+      }};
+    child.__reactFiber$test={memoizedProps:{value:{basename:'/',static:false,router}}};
+  });
+  const via985 = async url=>{
+    await page.bringToFront();
+    await trade.evaluate((el,to)=>el.closest('a').href=to,url);
+    await trade.click();
+    await gmPage.waitForURL(url);
+    await active(gm);
+    assert.equal(await gmPage.evaluate(()=>performance.timeOrigin),gmOrigin);
+    assert.equal(ctx.pages().length,3);
+  };
+  await via985(rhOptimi);
+  await via985(bscOptimi);
+  await via985(bscOptimi);
+  assert.deepEqual(await gmPage.evaluate(()=>calls.slice(-2)),[new URL(rhOptimi).pathname,new URL(bscOptimi).pathname]);
+  await via985(second);
+  assert.equal(await page.locator('#gdh-trade-error').count(),0);
+  console.log('PASS 985 FOMO reuses current React Router for Robinhood and BSC, no reload or duplicate');
+  await trade.evaluate((el,to)=>el.closest('a').href=to,first);
+  await gmPage.evaluate(()=>{ document.getElementById('root').remove(); window.next={}; });
   await page.bringToFront(); await trade.click();
   await page.waitForSelector('#gdh-trade-error');
   assert.equal(ctx.pages().length,3);

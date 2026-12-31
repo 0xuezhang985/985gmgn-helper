@@ -3012,11 +3012,31 @@ async function routeTradeToken(gmgn, chain, address) {
   const sameAddress = value => ['sol', 'tron'].includes(chain) ? value === address : value.toLowerCase() === address.toLowerCase();
   if (gmgn) {
     const path = '/' + chain + '/token/';
-    if (location.pathname.startsWith(path) && sameAddress(location.pathname.slice(path.length))) return true;
-    const router = window.next?.router;
-    if (typeof router?.push !== 'function') return false;
-    const result = await router.push(path + address);
-    return result !== false && location.pathname.startsWith(path) && sameAddress(location.pathname.slice(path.length));
+    const arrived = () => location.pathname.startsWith(path) && sameAddress(location.pathname.slice(path.length).replace(/\/$/, ''));
+    if (arrived()) return true;
+    // Reuse GMGN's MAIN bridge (React Router and legacy Next). Dispatch once:
+    // a consumed event only means "accepted", not that this contract is open.
+    const root = document.documentElement;
+    const route = path + address;
+    root.setAttribute('data-gdh-nav-spa-only', '1');
+    root.setAttribute('data-gdh-nav', route);
+    try {
+      document.dispatchEvent(new Event('gdh-navigate'));
+      if (root.hasAttribute('data-gdh-nav')) {
+        // Older tabs without the bridge may still have the Next router.
+        const legacy = window.next?.router;
+        if (typeof legacy?.push !== 'function' || await legacy.push(route) === false) return false;
+      }
+    } finally {
+      root.removeAttribute('data-gdh-nav');
+      root.removeAttribute('data-gdh-nav-spa-only');
+    }
+    const deadline = Date.now() + 10500;
+    while (!arrived()) {
+      if (root.hasAttribute('data-gdh-nav-error') || Date.now() >= deadline) return false;
+      await new Promise(resolve => setTimeout(resolve, 60));
+    }
+    return true;
   }
   // Preserve the current DeBot invite prefix, never take one from 985.
   const current = location.pathname.match(/^\/token\/([a-z0-9_-]+)\/([a-zA-Z0-9_-]{1,64}_)?([a-zA-Z0-9]+)\/?$/);
