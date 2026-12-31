@@ -3561,10 +3561,17 @@ ${flapTooltipText(info)}
   function syncWalletTokenMenu(card) {
     if (card.closest('.gdh-pin-strip,.gdh-priority-push,.gdh-fomofeed')) return;
     const d = card.dataset;
+    const symbol = card.querySelector(TRACKER_SYMBOL_CELL);
+    const maker = card.querySelector(TRACKER_MAKER_CELL);
+    // 单行列表的首列只有 32px。不能把它当成双行卡片的时间栏：
+    // 追加菜单会换行并改变 lastElementChild，下一次扫描又把菜单搬走。
+    const table = !!card.closest('[data-sentry-component="TableItem"]')
+      || (symbol?.parentElement === card && maker?.parentElement === card);
+    card.toggleAttribute('data-gdh-track-table', table);
     let button = card.querySelector('.gdh-pair-trigger');
     if (!d.gdhTrackMaker || !d.gdhTrackAddr || !d.gdhTrackChain) { button?.remove(); return; }
-    const host = card.querySelector('[data-testid="follow-tracking-row-top-right"]') || trackerCardTimeRow(card)
-      || card.querySelector(TRACKER_SYMBOL_CELL) || card.querySelector(TRACKER_MAKER_CELL);
+    const host = table ? symbol || maker
+      : card.querySelector('[data-testid="follow-tracking-row-top-right"]') || trackerCardTimeRow(card) || symbol || maker;
     if (!host) return;
     if (!button) {
       button = document.createElement('button');
@@ -3805,7 +3812,8 @@ ${flapTooltipText(info)}
     button.dataset.gdhTbSymbol = symbol || '';
     button.dataset.gdhTbChain = (card.getAttribute('href') || '').match(/^\/(\w+)\/token\//)?.[1] || card.dataset.gdhTrackChain || '';
     const blocked = isTokenBlocked(address, button.dataset.gdhTbChain);
-    button.textContent = blocked ? '🔔' : '🚫';
+    const icon = blocked ? '🔔' : '🚫';
+    if (button.textContent !== icon) button.textContent = icon;
     button.title = blocked
       ? `点一下恢复 ${symbol || '该币'} 在追踪里的推送`
       : settings.syncGmgnTokenBlacklist !== false
@@ -3946,7 +3954,8 @@ ${flapTooltipText(info)}
 
   function trackerCardTimeRow(card) {
     for (const row of card.children) {
-      const last = row.lastElementChild;
+      let last = row.lastElementChild;
+      if (last?.classList.contains('gdh-pair-trigger')) last = last.previousElementSibling;
       if (!(last instanceof HTMLElement)) continue;
       const text = String(last.textContent || '').trim();
       if (/^(?:\d+\s*(?:s|m|h|d|秒|分|小时|天)|刚刚)/i.test(text)) return row;
@@ -3984,7 +3993,8 @@ ${flapTooltipText(info)}
       badge.className = 'gdh-token-relation';
     }
     const relationLabel = relation === 'current' ? '当前币' : '同名币';
-    badge.textContent = tableMode ? (relation === 'current' ? '●' : '◆') : relationLabel;
+    const text = tableMode ? (relation === 'current' ? '●' : '◆') : relationLabel;
+    if (badge.textContent !== text) badge.textContent = text;
     badge.title = relationLabel;
     badge.setAttribute('aria-label', relationLabel);
     badge.classList.toggle('is-current', relation === 'current');
@@ -3996,7 +4006,8 @@ ${flapTooltipText(info)}
       if (host.firstElementChild !== badge) host.prepend(badge);
       return;
     }
-    const time = ownFeed ? host.querySelector('.gdh-fomofeed__time') : host.lastElementChild;
+    let time = ownFeed ? host.querySelector('.gdh-fomofeed__time') : host.lastElementChild;
+    if (time?.classList.contains('gdh-pair-trigger')) time = time.previousElementSibling;
     if (time instanceof HTMLElement && time !== badge && time.previousElementSibling !== badge) {
       host.insertBefore(badge, time);
     }

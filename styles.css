@@ -1665,6 +1665,27 @@ html[data-gdh-hide-holdings] body > :is([data-sentry-component="CustomRndView"],
 .gdh-pair-trigger:is(:hover,:focus-visible,[aria-expanded="true"]) {
   color: #f5b83d; background: rgba(238,181,61,.14);
 }
+/* 原生单行追踪已有最左侧色条。只保留星标及底色，不在时间前再画一条。 */
+[data-gdh-track-table][data-gdh-special="1"] {
+  box-shadow: none !important;
+}
+[data-gdh-track-table] [data-testid="follow-tracking-row-maker"] :has(> [data-testid="follow-tracking-row-remark-edit"]) {
+  min-width: 0;
+}
+[data-gdh-track-table] :is(.gdh-star-button--inline, .gdh-color-button) {
+  align-self: center;
+}
+[data-gdh-track-table] [data-testid="follow-tracking-row-symbol"] > .gdh-tokenblock {
+  margin-left: 0;
+  padding: 0;
+  flex: 0 0 14px;
+}
+[data-gdh-track-table] [data-testid="follow-tracking-row-symbol"] > .gdh-pair-trigger {
+  order: 1;
+  margin-left: auto;
+  align-self: center;
+  height: 20px;
+}
 .gdh-pair-menu {
   position: fixed; z-index: 2147483646; width: min(232px, calc(100vw - 12px));
   display: grid; gap: 6px; padding: 11px; box-sizing: border-box;
