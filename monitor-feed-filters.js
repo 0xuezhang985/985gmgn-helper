@@ -216,5 +216,44 @@
     return rows;
   }
 
-  return { trackedWindows, trackedMinutes, monitorTrade, tradeId, mergeTracked, captureChannels, chainOf, allowed, typeShown, accountKey, prepareCards, cardChanged, tradeToken };
+  // One whole rule wins. Do not merge a group's mute/floor back into a personal override.
+  function walletRules(config) {
+    const result = new Map();
+    if (!config || config.enabled !== true) return result;
+    const canonical = raw => {
+      if (typeof raw !== 'string') return '';
+      const s = raw.trim();
+      return /^0x[\da-f]{40}$/i.test(s) ? s.toLowerCase() : /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s) ? s : '';
+    };
+    function compile(rule) {
+      if (!rule || !Number.isInteger(rule.mask) || rule.mask < 0 || rule.mask > 31) return null;
+      const positive = value => Number.isFinite(+value) && +value > 0 ? +value : 0;
+      const r = { mask:rule.mask, chains:[] };
+      for (const k of ['min','max','mcMin','mcMax','age','cool']) r[k] = positive(rule[k]);
+      if ((r.max && r.min > r.max) || (r.mcMax && r.mcMin > r.mcMax)) return null;
+      if (Array.isArray(rule.chains)) {
+        r.chains = [...new Set(rule.chains.filter(s => typeof s === 'string' && /^[a-z0-9][a-z0-9_-]{0,19}$/i.test(s)).map(s => s.toLowerCase()))];
+        if (r.chains.length > 32) return null;
+      }
+      if (/^#[0-9a-f]{6}$/i.test(rule.color)) r.color = rule.color;
+      if (rule.pin === true) r.pin = true;
+      if (['beep','bell','chime','rise','radar','alarm'].includes(rule.sound)) r.sound = rule.sound;
+      return r;
+    }
+    for (const [maker,raw] of Object.entries(config.personal || {})) {
+      const wallet = canonical(maker), rule = compile(raw);
+      if (wallet && rule) result.set(wallet,rule);
+    }
+    for (const g of Array.isArray(config.groups) ? config.groups : []) {
+      const rule = compile(g?.rule);
+      if (!rule || !Array.isArray(g.members)) continue;
+      for (const member of g.members) {
+        const wallet = canonical(member);
+        if (wallet && !result.has(wallet)) result.set(wallet,rule);
+      }
+    }
+    return result;
+  }
+
+  return { walletRules, trackedWindows, trackedMinutes, monitorTrade, tradeId, mergeTracked, captureChannels, chainOf, allowed, typeShown, accountKey, prepareCards, cardChanged, tradeToken };
 });

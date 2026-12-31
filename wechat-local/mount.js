@@ -6,7 +6,7 @@
   globalThis.__gdhLocalWeChat=true;
   const slots={}, ext=chrome.runtime;
   // Old isolated worlds can leave inert UI when the helper reloads.
-  document.querySelectorAll('#wx985-open, .wx985-local-dialog, .wx985-local-feed').forEach(el=>el.remove());
+  document.querySelectorAll('#wx985-open, .wx985-local-dialog, .wx985-local-feed, .wx985-priority').forEach(el=>el.remove());
   let port, layout={}, lastInfo='', timer, menu, box, button, height=0, stale=false;
   // Keep local CA references inside the extension world. The same renderer
   // places them between native rows in card, table and fixed-height layouts.
@@ -22,7 +22,45 @@
   let auto=!gmgn && location.hash==='#local-wechat';
   const lang=()=>/^zh/i.test(document.documentElement.lang)?'zh':'en';
   const label=()=>lang()==='zh'?'本机微信':'Local WeChat';
+  // Local visual alert only. No audio, website notifications, clipboard or order actions.
+  let flashTimer,flash;
+  function dismiss(){
+    clearTimeout(flashTimer);flash?.remove();flash=null;
+  }
+  function highlight(m){
+    if(!layout.visible || !document.body || document.hidden)return;
+    dismiss();
+    const el=flash=document.createElement('div');
+    el.className='wx985-priority';
+    el.style.cssText='position:fixed;top:64px;right:20px;z-index:2147483646;pointer-events:none;max-width:min(335px,90vw)';
+    const root=el.attachShadow({mode:'closed'});
+    const alert=document.createElement('div'),by=document.createElement('strong');
+    alert.setAttribute('role','status');
+    alert.style.cssText='background:#181815;color:#f7f7f2;border:1px solid #584a2d;border-left:3px solid #f1bc4c;border-radius:8px;box-shadow:0 6px 24px #0005;padding:10px 14px;font:13px/1.5 system-ui;overflow:hidden;white-space:nowrap;text-overflow:ellipsis';
+    const zh=lang()==='zh';
+    by.style.color='#f1c569';
+    by.textContent=zh?'微信 · 重点':'WeChat · Priority';
+    const ca=gmgn?m.ca:'';
+    let detail=zh?'新消息':'New message';
+    if(gmgn)detail=m.sender+'  '+ca.slice(0,6)+'…'+ca.slice(-4);
+    else if(m.hasCA)detail=zh?'新 CA':'New CA';
+    alert.append(by,document.createTextNode('  '+detail));
+    root.append(alert);document.body.append(el);
+    flashTimer=setTimeout(dismiss,6500);
+  }
   function post(data) { try {port?.postMessage(data);} catch {} }
+  // The site's isolated content script owns the same, account-scoped index
+  // used for tweet matches. Send only display fields for visible addresses.
+  const watched=new Map();
+  if(!gmgn)globalThis.__gdhWxIndexChanged=()=>{
+    for(const [ca,last] of watched){
+      const rows=globalThis.__gdhWxTracked?.(ca)||[];
+      const signature=JSON.stringify(rows);
+      if(last===signature)continue;
+      watched.set(ca,signature);
+      post({type:'coin-meta',ca,rows});
+    }
+  };
   function drop(role) {
     const r=slots[role]; if(!r)return;
     delete slots[role];r.node.remove();post({type:'drop',role,ticket:r.ticket});
@@ -83,7 +121,7 @@
     if(!gmgn)entry();
     const feed=gmgn?null:document.getElementById('feed');
     const columns=feed?Array.from(feed.querySelectorAll(':scope > .feed-col[data-history-column],:scope > .feed-row-stack > .feed-col[data-history-column]')):[];
-    const info=JSON.stringify({type:'info',lang:lang(),columns:columns.map(e=>e.dataset.historyColumn)});
+    const info=JSON.stringify({type:'info',lang:lang(),columns:columns.map(e=>e.dataset.historyColumn),lookup:gmgn&&!!globalThis.__gdhWxLookup});
     if(lastInfo!==info){lastInfo=info;post(JSON.parse(info));}
     if(auto && feed && port){auto=false;open();}
     if(gmgn)return;
@@ -107,6 +145,21 @@
     lastInfo='';
     p.onMessage.addListener(m=>{
       if(p!==port)return;
+      if(m.type==='highlight')highlight(m);
+      if(m.type==='coin-watch'){
+        for(const ca of watched.keys())if(!m.cas.includes(ca))watched.delete(ca);
+        for(const ca of m.cas){
+          if(watched.has(ca))continue;
+          watched.set(ca,null);
+          if(gmgn)globalThis.__gdhWxLookup?.(ca,{
+            live:()=>p===port && watched.has(ca) && layout.visible,
+            draw:meta=>{
+              if(meta && watched.has(ca))post({type:'coin-meta',ca,rows:meta.matches||[meta]});
+            }
+          });
+        }
+        if(!gmgn)globalThis.__gdhWxIndexChanged();
+      }
       if(m.type==='ca' && gmgn)deliver(m.rows);
       if(m.type==='ca-avatar' && gmgn){
         for(const row of globalThis.__gdhWxRows||[])if(m.keys.includes(row.key))row.avatar=m.data;
@@ -114,6 +167,7 @@
       }
       if(m.type==='close')close();
       if(m.type==='layout'){
+        if(!m.visible)dismiss();
         if(layout.visible!==m.visible || layout.column!==m.column){
           clearTimeout(timer);timer=null;layout=m;schedule();
         }else layout=m;
@@ -131,7 +185,8 @@
     p.onDisconnect.addListener(()=>{
       void ext.lastError;
       if(p!==port)return;
-      if(gmgn)deliver([]);
+      watched.clear();
+      dismiss();if(gmgn)deliver([]);
       port=null;lastInfo='';layout={};drop('feed');close();
       if(ext.id && !stale) setTimeout(connect,2500);
     });

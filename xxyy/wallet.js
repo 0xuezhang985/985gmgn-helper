@@ -33,7 +33,8 @@
     </div><button type="button" class="xxw-details" aria-expanded="false">···</button>`;
   function closeDetail(slot,v){slot.removeAttribute('data-gdh-xxw-open');set(v.querySelector('.xxw-details'),'aria-expanded','false');}
   function rowKey(slot,src,isFeed){
-    return slot.dataset.recyclerKey+'|'+(isFeed?src.dataset.gdhFomoKey:src.dataset.gdhTrackTx||src.getAttribute('href'));
+    return slot.dataset.recyclerKey+'|'+(isFeed?src.dataset.gdhFomoKey:
+      [src.dataset.gdhTrackTx,src.getAttribute('href'),src.dataset.gdhTrackMaker,src.dataset.gdhTrackChain,src.dataset.gdhTrackAddr].join('|'));
   }
   function paintOrigin(badge,src){
     const hint=src.dataset.gdhFeedSource?.toLowerCase();
@@ -65,8 +66,21 @@
       const favorite=src.querySelector('.gdh-star-button');
       if(favorite&&favorite.dataset.gdhStarAddr===s.starAddr)favorite.click();
     });
-    const b=refs['.xxw-details'];b.addEventListener('click',e=>{e.stopPropagation();e.preventDefault();const was=slot.hasAttribute('data-gdh-xxw-open');
-      if(was)closeDetail(slot,v);else{slot.setAttribute('data-gdh-xxw-open','');set(b,'aria-expanded','true');}});
+    const b=refs['.xxw-details'];
+    const showDetails=()=>{slot.setAttribute('data-gdh-xxw-open','');set(b,'aria-expanded','true');};
+    b.addEventListener('pointerdown',e=>e.stopPropagation());
+    b.addEventListener('click',e=>{
+      e.stopPropagation();e.preventDefault();
+      if(!e.isTrusted)return;
+      if(slot.hasAttribute('data-gdh-xxw-open'))return closeDetail(slot,v);
+      if(!isFeed&&src.querySelector('.gdh-pair-trigger')&&globalThis.gdhShowWalletTokenMenu){
+        const key=s.key;
+        globalThis.gdhShowWalletTokenMenu(src,b,{
+          isCurrent:()=>cards.get(slot)===s&&slot.contains(src)&&rowKey(slot,src,isFeed)===key,
+          showDetails
+        });
+      }else showDetails();
+    });
     v.addEventListener('keydown',e=>{if(e.key==='Escape'){closeDetail(slot,v);b.focus();}});
     const who=v.querySelector('.btn-wallet');who.addEventListener('click',e=>{
       if(!e.isTrusted)return;e.preventDefault();e.stopPropagation();
@@ -91,14 +105,20 @@
     const maker=isFeed?src.querySelector('.gdh-fomofeed__name'):src.querySelector(tid('maker'));
     const name=isFeed?txt(maker):txt(maker?.querySelector('a[href*="/address/"]'))||src.dataset.gdhTrackNick||txt(maker);
     const symBox=src.querySelector(tid('symbol')), symbol=isFeed?txt(src.querySelector('.gdh-fomofeed__sym')):txt(symBox?.querySelector(':scope > span.whitespace-nowrap'))||src.dataset.gdhTrackSymbol||'';
-    const dir=isFeed?(src.classList.contains('is-buy')?'buy':src.classList.contains('is-sell')?'sell':''):src.dataset.gdhXxyyDirection||'';
+    const dir=isFeed?(src.classList.contains('is-buy')?'buy':src.classList.contains('is-sell')?'sell':''):src.dataset.gdhTrackSide||src.dataset.gdhXxyyDirection||'';
     const action=txt(src.querySelector(isFeed?'.gdh-fomofeed__tag':tid('side')));
-    const tradeside=/^(建仓|加仓)$/.test(action)?'买入 ('+action+')':/^(清仓|减仓)$/.test(action)?'卖出 ('+action+')':action;
+    const burst=!isFeed&&src.dataset.gdhBurstLabel;
+    const tradeside=burst?(dir==='buy'?(zh?'买入':'Buy'):(zh?'卖出':'Sell')):/^(建仓|加仓)$/.test(action)?'买入 ('+action+')':/^(清仓|减仓)$/.test(action)?'卖出 ('+action+')':action;
     const a=src.querySelector(tid('amount'));let amount=isFeed?txt(src.querySelector('.gdh-fomofeed__usd')):txt(a);
     const u=a?.querySelector('[data-sentry-component]')?.dataset.sentryComponent, unit=({IconBnbBall:'BNB',IconSolBall:'SOL',IconEthBall:'ETH'})[u];
     if(unit&&amount&&!/[a-z]{2,}|\$/i.test(amount))amount+=' '+unit;
+    if(burst)amount=burst;
     const time=isFeed?src.querySelector('.gdh-fomofeed__time'):src.querySelector(':scope > div:has('+tid('maker')+') > :last-child');
-    const timeText=txt(time);const rel=/^(?:\d+[smhdw]|\d+\s*(?:秒|分|小时|天|分钟)(?:前)?|刚刚|now)(?:\s*(?:前|ago))?$/i.test(timeText)?timeText:'';
+    // Do not copy the hidden native action button into the visible relative time.
+    const timeText=time?.querySelector('.gdh-pair-trigger')
+      ? Array.from(time.childNodes,n=>n.matches?.('.gdh-pair-trigger')?'':n.textContent).join('').trim()
+      : txt(time);
+    const rel=/^(?:\d+[smhdw]|\d+\s*(?:秒|分|小时|天|分钟)(?:前)?|刚刚|now)(?:\s*(?:前|ago))?$/i.test(timeText)?timeText:'';
     const m=isFeed?src.querySelector('.gdh-fomofeed__mc'):src.querySelector(':scope > div:has('+tid('symbol')+') > :last-child');
     const cap=txt(m).match(/(?:\bMC|市值|Market cap)\s*[:：]?\s*([\$¥€]?[\d.,]+\s*[KMBT万亿]?)/i)?.[1]||'—';
     const role=txt(src.querySelector('.gdh-token-relation'));
@@ -116,8 +136,11 @@
     const color=favorite?.style.color||'';if(r['.star'].style.color!==color)r['.star'].style.color=color;
     const fields={'.star':favorite?(starred?'★':'☆'):'','.pnl':/^[+−-]?[\d.,]+%$/.test(perf)?perf:'','time':date(isFeed?src.dataset.gdhStrategyTs:src.dataset.gdhTrackTs),'.ago':rel||(!isFeed&&timeText.length<12?timeText:''),'.btn-wallet b':name||'—','.status-text':tradeside||'—','.amount':amount||'—','.btn-token em':symbol||'—','.cap-label':zh?'市值:':'MC:','.cap':cap,'.relation':role};
     for(const [i,s] of Object.entries(fields))setText(r[i],s);
-    set(v,'data-side',dir);set(r['.xxw-details'],'aria-label',zh?'切换原卡详情与助手操作':'Toggle original card and helper actions');
-    set(r['.xxw-details'],'title',zh?'原卡详情 · 助手操作':'Original card · Helper actions');set(r['.btn-wallet b'],'title',name);
+    const details=r['.xxw-details'],hasPair=!isFeed&&!!src.querySelector('.gdh-pair-trigger');
+    const title=hasPair?(zh?'交易明细 · 屏蔽 · 此人规则':'Trade details · Mute · Wallet rules'):(zh?'原卡详情 · 助手操作':'Original card · Helper actions');
+    set(v,'data-side',dir);set(details,'aria-label',title);set(details,'title',title);
+    if(hasPair)set(details,'aria-haspopup','dialog');else details.removeAttribute('aria-haspopup');
+    set(r['.btn-wallet b'],'title',name);
     state.avatar=isFeed?src.querySelector('.gdh-fomofeed__av img'):maker?.querySelector('img');
     state.logo=isFeed?src.querySelector('img.gdh-fomofeed__logo,.gdh-fomofeed__logo img'):symBox?.querySelector('img');
     icon(r['.wallet-avatar canvas'],state.avatar,name);

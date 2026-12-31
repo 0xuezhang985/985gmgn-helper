@@ -58,7 +58,7 @@ globalThis.gdhCreatePalette = (checkStandalone) => {
         if(!el?.closest('[data-gdh-xxw-view],[data-gdh-xxw-tools]'))queue(el);
       }
     });
-    state.observer.observe(p,{subtree:true,childList:true,characterData:true,attributeFilter:['aria-pressed','data-gdh-track-ts','data-gdh-strategy-ts','data-gdh-track-tx','data-gdh-track-nick','data-gdh-track-symbol','data-gdh-fomo-key','data-recycler-key']});
+    state.observer.observe(p,{subtree:true,childList:true,characterData:true,attributeFilter:['aria-pressed','data-gdh-burst-label','data-gdh-track-ts','data-gdh-strategy-ts','data-gdh-track-tx','data-gdh-track-nick','data-gdh-track-symbol','data-gdh-fomo-key','data-recycler-key']});
     p.addEventListener('load',state.load=e=>queue(e.target),true);
     panels.set(p,state);paint(p);
   }

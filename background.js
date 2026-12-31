@@ -3071,7 +3071,51 @@ function queueMonitorTrade(message, sender) {
 }
 // END 985 TRADE ROUTING
 
+// Serialize changes from tracker tabs and the manager. This list is intentionally
+// separate from both the GMGN blacklist and the plugin's whole-wallet filters.
+let walletMuteQueue = Promise.resolve();
+async function changeWalletTokenMute(action, item) {
+  const chain = typeof item?.chain === 'string' ? item.chain.toLowerCase() : '';
+  const addr = value => {
+    if (typeof value !== 'string') return '';
+    if (chain === 'sol' || chain === 'solana') return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value) ? value : '';
+    return /^0x[0-9a-f]{40}$/i.test(value) ? value.toLowerCase() : '';
+  };
+  const wallet = addr(item?.wallet), token = addr(item?.token);
+  if (!wallet || !token || !/^[a-z0-9][a-z0-9_-]{0,19}$/.test(chain) || !['add','remove'].includes(action)) {
+    return {ok:false,error:'invalid'};
+  }
+  const key = 'walletTokenMutesV1';
+  const stored = (await chrome.storage.local.get(key))[key] ?? [];
+  if (!Array.isArray(stored)) return {ok:false,error:'storage'};
+  const matches = row => row?.wallet === wallet && row.chain === chain && row.token === token;
+  if (stored.some(matches) === (action === 'add')) return {ok:true};
+  const label = value => typeof value === 'string'
+    ? value.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0,64) : '';
+  const next = action === 'remove' ? stored.filter(row => !matches(row))
+    : [{wallet, chain, token, symbol:label(item.symbol), label:label(item.label), at:Date.now()}, ...stored];
+  await chrome.storage.local.set({[key]:next});
+  return {ok:true};
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'gdh-wallet-token-mute') {
+    if (sender.id !== chrome.runtime.id || !(
+      sender.url?.startsWith('https://gmgn.ai/') ||
+      sender.url?.startsWith(chrome.runtime.getURL('popup.html?rules=1')))) return false;
+    walletMuteQueue = walletMuteQueue.then(() => changeWalletTokenMute(message.action, message.item))
+      .catch(() => ({ok:false,error:'storage'}));
+    walletMuteQueue.then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'gdh-open-wallet-rules') {
+    const address = message.address;
+    if (sender.id === chrome.runtime.id && sender.url?.startsWith('https://gmgn.ai/')
+      && typeof address === 'string' && /^(?:0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/.test(address)) {
+      chrome.tabs.create({ url: chrome.runtime.getURL('popup.html?rules=1&wallet=' + encodeURIComponent(address)) }).catch(() => {});
+    }
+    return false;
+  }
   if (message?.type === '985-track-publish' || message?.type === '985-track-read') {
     updateTrackedTokens(message, sender).then(sendResponse, () => sendResponse([]));
     return true;

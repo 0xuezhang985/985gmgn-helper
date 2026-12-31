@@ -40,7 +40,7 @@ try {
     window.next={router:{push:async path=>{routerCalls.push(path);await new Promise(r=>setTimeout(r,1200));history.pushState({},'',path);return true;}}};
     const fomoFeedSeen=new Set(), FOMO_FEED_SEEN_MAX=100;
     const rememberBoundedSet=(set,key)=>set.add(key);
-    ${bridge.match(/const GDH_NAV_RE = [^;]+;/)[0]}
+    ${bridge.slice(bridge.indexOf('  const GDH_NAV_RE'), bridge.indexOf('  let nativeBlacklistApi'))}
     ${take('gdhSpaNavigate')}
     ${take('attachFomoFeedCardBehavior')}
     ${navBridge}
@@ -76,5 +76,33 @@ try {
   assert.equal(await page.evaluate(() => routerCalls.length), 2);
   assert.deepEqual(errors, []);
   pass('已在目标页不重复跳转，跨站地址被桥接白名单拒绝，无脚本异常');
+  const bsc='/bsc/token/0x'+'5'.repeat(40);
+  await page.evaluate(target=>{
+    delete window.next;
+    window.__reactRouterVersion='8';
+    const root=document.createElement('div');
+    root.id='root'; document.body.append(root);
+    const child=document.createElement('div');root.append(child);
+    const router={state:{location:{pathname:location.pathname}},subscribe(){},createHref:path=>path,
+      navigate(path){routerCalls.push(path);history.pushState({},'',path);this.state.location.pathname=path;return Promise.resolve();}};
+    let fiber={memoizedProps:{value:{basename:'/',static:false,router}}};
+    for(let i=0;i<65;i++)fiber={return:fiber};
+    child.__reactFiber$test=fiber;
+    gdhSpaNavigate(target);
+  },bsc);
+  assert.equal(new URL(page.url()).pathname,bsc);
+  assert.equal(await page.evaluate(()=>routerCalls.filter(p=>p===location.pathname).length),1);
+  assert.equal(await page.evaluate(()=>document.documentElement.hasAttribute('data-gdh-nav-error')),false);
+  assert.equal(await page.evaluate(()=>performance.timeOrigin),origin);
+  pass('新版 GMGN 不提供 next.router，复用当前 React Router 切到 BSC 代币，不整页刷新');
+  await page.evaluate(()=>{
+    document.querySelector('#root').remove();
+    window.next={router:{push:async()=>false}};
+    gdhSpaNavigate('/arc/token/0x'+'9'.repeat(40));
+  });
+  assert.equal(await page.evaluate(()=>navigationErrors),3);
+  assert.equal(new URL(page.url()).pathname,bsc);
+  assert.deepEqual(errors,[]);
+  pass('明确拒绝的导航不再无声失败，也不整页刷新');
   console.log(`SPA navigation: ${checks} checks passed`);
 } finally { await browser.close(); }

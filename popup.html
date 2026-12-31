@@ -71,7 +71,10 @@
       </section>
 
       <section class="settings-section">
-        <div class="section-heading" id="feed-heading"><div><h2>追踪流与特别关注</h2><small>GMGN / DeBot 共用</small></div></div>
+        <div class="section-heading" id="feed-heading">
+          <div><h2>追踪流与特别关注</h2><small>GMGN / DeBot 共用</small></div>
+          <a class="wr-launch" href="popup.html?rules=1" target="_blank" rel="noopener">钱包规则 ↗</a>
+        </div>
         <div class="feature-list">
           <label class="switch-row"><span><strong>特别关注高亮</strong><small>点击人物旁的 ☆ 加入特别关注，颜色与置顶跨站共用。GMGN 钱包心形旁可打开详细设置（含持有人详情）。</small></span><input id="enable-special-wallet" type="checkbox" /></label>
           <details class="sub-settings compact">
@@ -89,7 +92,8 @@
           <label class="switch-row"><span><strong>GMGN 监控全链聚合</strong><small>汇总各链追踪代币，并沿用监控面板当前筛选条件</small></span><input id="enable-monitor-aggregate" type="checkbox" /></label>
           <label class="switch-row"><span><strong>同名 / 相似币浮窗 <em class="new-badge">NEW</em></strong><small>GMGN / DeBot：当前币与 ≥90% 相似币一起排序；支持拖动标题栏、📌 固定位置（刷新后保留）、点击 × 关闭；市值跟随追踪缓存更新，点击无刷新跳转</small></span><input id="enable-similar-token-panel" type="checkbox" /></label>
           <label class="option-row" for="similar-token-cache-minutes"><span><strong>相似币缓存保留 <em class="new-badge">NEW</em></strong><small>GMGN / DeBot：移出列表后继续保留；更新市值不续期，无新数据时保留最后值</small></span><select id="similar-token-cache-minutes"><option value="1">1 分钟</option><option value="5">5 分钟</option><option value="10">10 分钟</option><option value="30">30 分钟</option></select></label>
-          <label class="switch-row"><span><strong>屏蔽同步 GMGN 黑名单 <em class="new-badge">NEW</em></strong><small>仅 GMGN：长按追踪卡 🚫 或相似币浮窗，加入所属链原生合约黑名单；DeBot 仅插件内屏蔽</small></span><input id="sync-gmgn-token-blacklist" type="checkbox" /></label>
+          <label class="switch-row"><span><strong>合并连续交易</strong><small>GMGN 钱包追踪：同人、同链、同币、同方向连续 60 秒内的成交合计显示，点「⋯」查看明细。</small></span><input id="merge-tracking-trades" type="checkbox" /></label>
+          <label class="switch-row"><span><strong>屏蔽同步 GMGN 黑名单 <em class="new-badge">NEW</em></strong><small>追踪卡「⋯ → 全局屏蔽这个币」或长按 🚫 时同步原生合约黑名单；仅屏蔽单人单币不会同步。</small></span><input id="sync-gmgn-token-blacklist" type="checkbox" /></label>
           <div class="sub-settings compact">
             <div class="option-row"><span><strong>新关注默认行为</strong><small>以后新加的钱包采用这些默认值</small></span></div>
             <div class="check-grid two"><label><input id="special-wallet-default-highlight" type="checkbox" />高亮</label><label><input id="special-wallet-default-pin" type="checkbox" />置顶</label></div>
@@ -230,6 +234,196 @@
       <div class="save-bar"><div id="status" aria-live="polite"></div><button id="save" type="button">保存全部设置</button></div>
       <footer>数据直接读取当前 GMGN / DeBot 页面，不使用 API Key。</footer>
     </main>
+    <template id="wallet-rules-page">
+      <main class="wr-shell">
+        <header class="wr-top">
+          <img class="brand-icon" src="icons/icon48.png" alt="" />
+          <div class="wr-title">
+            <small>better gmgn</small>
+            <h1 data-zh="钱包规则">Wallet rules</h1>
+          </div>
+          <label class="wr-master"><input id="wr-enabled" type="checkbox" /><b id="wr-state"></b></label>
+          <div class="wr-tools">
+            <button id="wr-mutes" aria-haspopup="dialog" data-zh="单币屏蔽">Muted pairs</button>
+            <button id="wr-import" data-zh="导入 GMGN">Import GMGN</button>
+            <button id="wr-export" data-zh="备份 JSON">Back up JSON</button>
+            <button id="wr-restore" data-zh="恢复备份">Restore</button>
+            <button id="wr-lang" lang="zh-CN">中文</button>
+          </div>
+        </header>
+        <div class="wr-alert" id="wr-conflict" role="alert" hidden>
+          <span id="wr-conflict-text"></span>
+          <button id="wr-reload" data-zh="重新载入">Reload</button>
+        </div>
+        <div class="wr-workspace">
+          <aside class="wr-directory">
+            <div class="wr-tabs">
+              <button id="wr-wallets"><span data-zh="钱包">Wallets</span><small id="wr-wallet-count"></small></button>
+              <button id="wr-groups"><span data-zh="分组">Groups</span><small id="wr-group-count"></small></button>
+            </div>
+            <div class="wr-find">
+              <input type="search" id="wr-search" autocomplete="off" spellcheck="false" />
+              <button id="wr-new"></button>
+            </div>
+            <div class="wr-list-head">
+              <span id="wr-matches"></span>
+              <label id="wr-filter"><input id="wr-only" type="checkbox" /><span data-zh="仅个人规则">Overrides only</span></label>
+            </div>
+            <div id="wr-list" class="wr-scroll"></div>
+            <div class="wr-guide">
+              <p data-zh="个人规则优先，其次按顺序取首个已配置的分组，否则不过滤。整条生效，不叠加。">Personal rules override the first configured group in order. Otherwise, no filter applies. Rules never stack.</p>
+              <p data-zh="仅影响本机 GMGN 原生列表，不改变 GMGN 原生通知或 985 独立内容。置顶等提醒需开启「特别关注」。">Only affects the native GMGN list on this device. GMGN notifications and standalone 985 content stay unchanged. Enable Special Watch for pinning and related alerts.</p>
+            </div>
+          </aside>
+          <form id="wr-form" autocomplete="off" novalidate>
+            <div class="wr-scroll" id="wr-editor">
+              <div class="wr-row wr-heading">
+                <h2 id="wr-heading"></h2>
+                <button type="button" id="wr-wallet-mutes" aria-haspopup="dialog" data-zh="此钱包的单币屏蔽" hidden>Muted pairs for this wallet</button>
+                <div id="wr-order" class="wr-row" hidden>
+                  <button type="button" id="wr-up" data-zh="↑ 上移">↑ Move up</button>
+                  <button type="button" id="wr-down" data-zh="↓ 下移">↓ Move down</button>
+                  <button type="button" id="wr-delete" class="wr-danger" data-zh="删除分组">Delete group</button>
+                </div>
+              </div>
+              <div class="wr-identity" id="wr-wallet">
+                <label><span data-zh="钱包地址">Wallet address</span><input id="wr-address" type="text" spellcheck="false" placeholder="0x… / Solana" /></label>
+                <label><span data-zh="备注">Label</span><input id="wr-label" type="text" /></label>
+                <button type="button" id="wr-existing" data-zh="已收录此地址，打开钱包 →" hidden>Already listed. Open wallet →</button>
+              </div>
+              <div id="wr-group" hidden>
+                <label><span data-zh="分组名称">Group name</span><input id="wr-name" type="text" /></label>
+                <p id="wr-native" data-zh="GMGN 快照组 · 下次导入按组名更新成员，保留同名规则。" hidden>GMGN snapshot · Importing again refreshes members and keeps rules by group name.</p>
+                <details open>
+                  <summary id="wr-member-count"></summary>
+                  <div class="wr-members">
+                    <textarea id="wr-members" rows="4" spellcheck="false"></textarea>
+                    <div id="wr-member-list" class="wr-scroll"></div>
+                  </div>
+                </details>
+              </div>
+              <div class="wr-source wr-row">
+                <div><strong id="wr-source"></strong><p id="wr-inherit"></p></div>
+                <select id="wr-preset">
+                  <option value="" data-zh="整条规则预设…">Rule presets…</option>
+                  <option value="pass" data-zh="全部放行">Pass everything</option>
+                  <option value="early" data-zh="建仓 · 币龄 ≤ 30 分钟">Open · age ≤ 30 min</option>
+                  <option value="large" data-zh="买入 ≥ $1,000">Buys ≥ $1,000</option>
+                  <option value="exit" data-zh="卖出 ≥ $5,000 · 置顶">Sells ≥ $5,000 · pin</option>
+                  <option value="block" data-zh="全部屏蔽">Block everything</option>
+                </select>
+                <button type="button" id="wr-mode"></button>
+              </div>
+              <section>
+                <div class="wr-row">
+                  <h3 data-zh="交易动作">Actions</h3>
+                  <div class="wr-presets" id="wr-presets">
+                    <button type="button" data-mask="31" data-zh="全部">All</button>
+                    <button type="button" data-mask="1" data-zh="仅建仓">Entries</button>
+                    <button type="button" data-mask="3" data-zh="买入">Buys</button>
+                    <button type="button" data-mask="12" data-zh="卖出">Sells</button>
+                    <button type="button" data-mask="0" class="wr-danger" data-zh="屏蔽">Block</button>
+                  </div>
+                </div>
+                <div class="wr-chips" id="wr-actions">
+                  <button type="button" data-bit="1" data-zh="建仓">Open</button>
+                  <button type="button" data-bit="2" data-zh="加仓">Add</button>
+                  <button type="button" data-bit="4" data-zh="减仓">Reduce</button>
+                  <button type="button" data-bit="8" data-zh="清仓">Close</button>
+                  <button type="button" data-bit="16" data-zh="其他">Other</button>
+                </div>
+                <div class="wr-row wr-chain-head">
+                  <h3 data-zh="适用链">Networks</h3>
+                  <button type="button" id="wr-all" data-zh="不限链">All networks</button>
+                </div>
+                <div class="wr-chips" id="wr-chains"></div>
+                <input id="wr-extra" type="text" spellcheck="false" />
+              </section>
+              <section>
+                <div class="wr-row">
+                  <h3 data-zh="过滤条件">Filters</h3>
+                  <small data-zh="0 表示不限；缺金额、市值或年龄时，该项放行。">0 = unlimited. Missing amount, market cap or age passes that filter.</small>
+                </div>
+                <div class="wr-grid">
+                  <label><span data-zh="最小金额 · USD">Min amount · USD</span><input id="wr-min" type="number" min="0" step="any" /></label>
+                  <label><span data-zh="最大金额 · USD">Max amount · USD</span><input id="wr-max" type="number" min="0" step="any" /></label>
+                  <label><span data-zh="代币最长年龄 · 分钟">Max token age · min</span><input id="wr-age" type="number" min="0" step="any" /></label>
+                  <label><span data-zh="最小市值 · USD">Min market cap · USD</span><input id="wr-mcMin" type="number" min="0" step="any" /></label>
+                  <label><span data-zh="最大市值 · USD">Max market cap · USD</span><input id="wr-mcMax" type="number" min="0" step="any" /></label>
+                  <label><span data-zh="冷却 · 秒">Cooldown · sec</span><input id="wr-cool" type="number" min="0" step="any" /></label>
+                </div>
+                <small data-zh="冷却按同钱包、同链、同一合约、同一动作独立计算。">Cooldown is separate for each wallet, chain, token contract and action.</small>
+              </section>
+              <section>
+                <h3 data-zh="提醒样式">Alerts</h3>
+                <div class="wr-grid">
+                  <div>
+                    <label for="wr-color" data-zh="高亮颜色">Highlight</label>
+                    <div class="wr-row wr-color">
+                      <input id="wr-picker" type="color" />
+                      <input id="wr-color" type="text" placeholder="#rrggbb" spellcheck="false" />
+                      <button type="button" id="wr-unset" data-zh="清空">Clear</button>
+                    </div>
+                  </div>
+                  <label><span data-zh="提示音">Sound</span>
+                    <select id="wr-sound">
+                      <option value="" data-zh="无">None</option>
+                      <option value="beep" data-zh="短鸣">Beep</option>
+                      <option value="bell" data-zh="铃声">Bell</option>
+                      <option value="chime" data-zh="风铃">Chime</option>
+                      <option value="rise" data-zh="升调">Rise</option>
+                      <option value="radar" data-zh="雷达">Radar</option>
+                      <option value="alarm" data-zh="警报">Alarm</option>
+                    </select>
+                  </label>
+                  <label class="wr-pin"><input id="wr-pin" type="checkbox" /><span data-zh="置顶提醒">Pin alerts</span></label>
+                </div>
+              </section>
+            </div>
+            <div class="wr-bottom wr-row">
+              <span id="wr-status" role="status"></span>
+              <button type="button" id="wr-reset" data-zh="撤销修改">Discard</button>
+              <button type="submit" class="wr-primary" id="wr-save" data-zh="保存修改">Save changes</button>
+            </div>
+          </form>
+        </div>
+        <dialog id="wr-mute-dialog" aria-labelledby="wr-mute-title" aria-describedby="wr-mute-help">
+          <div class="wr-row">
+            <h2 id="wr-mute-title" data-zh="单币屏蔽">Muted pairs</h2>
+            <button id="wr-mute-close" data-zh="关闭">Close</button>
+          </div>
+          <p id="wr-mute-help" data-zh="只屏蔽该钱包在指定链上的指定币。名单独立保存，关闭钱包规则总开关仍生效，不参与规则 JSON 备份或恢复。">Each mute covers one wallet, chain and token. Mutes stay active when rules are paused and are excluded from rule JSON.</p>
+          <form id="wr-mute-form" autocomplete="off" novalidate>
+            <label><span data-zh="完整钱包地址">Full wallet address</span><input id="wr-mute-wallet" type="text" spellcheck="false" placeholder="0x… / Solana" /></label>
+            <label><span data-zh="昵称（选填）">Nickname (optional)</span><input id="wr-mute-label" type="text" maxlength="64" /></label>
+            <label><span data-zh="链">Chain</span><input id="wr-mute-chain" type="text" list="wr-mute-networks" spellcheck="false" placeholder="bsc / sol" /></label>
+            <datalist id="wr-mute-networks"></datalist>
+            <label><span data-zh="完整代币合约地址（CA）">Full token address (CA)</span><input id="wr-mute-token" type="text" spellcheck="false" placeholder="0x… / Solana" /></label>
+            <label><span data-zh="币名（选填）">Token name (optional)</span><input id="wr-mute-symbol" type="text" maxlength="64" /></label>
+            <button type="submit" id="wr-mute-add" class="wr-primary" data-zh="添加屏蔽">Mute pair</button>
+          </form>
+          <p id="wr-mute-status" role="status"></p>
+          <div class="wr-mute-filters">
+            <input id="wr-mute-search" type="search" autocomplete="off" spellcheck="false" autofocus />
+            <select id="wr-mute-filter"></select>
+            <button id="wr-mute-all" data-zh="查看全部钱包" hidden>Show all wallets</button>
+          </div>
+          <p id="wr-mute-count"></p>
+          <div id="wr-mute-list" class="wr-scroll"></div>
+        </dialog>
+        <dialog id="wr-transfer">
+          <h2 id="wr-transfer-title"></h2>
+          <p id="wr-transfer-help"></p>
+          <input id="wr-file" type="file" accept=".json,application/json" />
+          <textarea id="wr-json" spellcheck="false" rows="7"></textarea>
+          <p id="wr-preview" role="status"></p>
+          <div class="wr-row">
+            <button id="wr-cancel" data-zh="取消">Cancel</button>
+            <button id="wr-apply" class="wr-primary"></button>
+          </div>
+        </dialog>
+      </main>
+    </template>
     <script src="buy-strategies.js"></script>
     <script src="popup.js"></script>
   </body>

@@ -22,7 +22,9 @@ try {
     }},storage:{local:{get:(defaults,cb)=>cb(typeof defaults==='object'?defaults:{}),set:(_s,cb)=>cb?.()},onChanged:{addListener:f=>storageListeners.push(f)}},tabs:{create:()=>{}}};
   `});
   await page.addScriptTag({content:read('buy-strategies.js')});
-  await page.addScriptTag({content:read('popup.js')});
+  // The rules page has its own scope. Expose a state fixture only in this mock popup.
+  await page.addScriptTag({content:read('popup.js').replace('initializeUpdateState();',
+    'initializeUpdateState(); window.mockVersion = s => {historyVersions=[];renderUpdateState(s);};')});
   assert.equal(await page.locator('#enable-fomo-rank-contribution').count(),0);
   assert.equal(await page.locator('#accept-fomo-update-notice').count(),0);
   assert.equal(await page.locator('section#fomo-update-notice').count(),0);
@@ -56,11 +58,11 @@ try {
   assert.doesNotMatch(read('popup.js'),/chrome\.runtime\.reload\s*\(/);
   assert.equal(await page.evaluate(()=>reloads),0);
   console.log(`PASS ${++checks}: 回退和升级只展示结果，不由弹窗重复重载`);
-  await page.evaluate(()=>{historyVersions=[];renderUpdateState({...state,protocolVersion:1});document.querySelector('#update-history').open=false;});
+  await page.evaluate(()=>{mockVersion({...state,protocolVersion:1});document.querySelector('#update-history').open=false;});
   await page.locator('#update-history summary').click();
   await page.waitForFunction(()=>!document.querySelector('#updater-setup').hidden);
   assert.match(await page.locator('#history-status').innerText(),/首次运行新版安装器/);console.log(`PASS ${++checks}: 旧更新器明确引导升级，不提供无效回退按钮`);
-  await page.evaluate(()=>{state={status:'latest',currentVersion:'0.46.73',latestVersion:'0.46.73',updateAvailable:false};renderUpdateState(state);});
+  await page.evaluate(()=>{state={status:'latest',currentVersion:'0.46.73',latestVersion:'0.46.73',updateAvailable:false};mockVersion(state);});
   assert.equal(await page.locator('#check-update').innerText(),'重新检查');
   await page.locator('#check-update').click();
   assert.equal(await page.evaluate(()=>msgs.filter(m=>m.type==='check-update').length>0),true);

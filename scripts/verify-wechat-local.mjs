@@ -11,7 +11,7 @@ const ext=path.join(dir,'extension');
 const a='a'.repeat(64),b='b'.repeat(64);
 const ref='bdhjiabmohplopjledcagfaejbgdeonf';
 const page985='<!doctype html><html lang="zh-CN"><style>body{background:#0a0a09;color:#eee}main{display:flex;gap:10px}.feed-col{width:290px}.card{background:#202120;padding:20px}</style><div id="user-config-modal"><nav class="uc-tabs"><button id="uc-billing-open">额度</button></nav></div><main id="feed" class="feed-split"><div class="feed-col" data-history-column="main"><div class="card">985 · Main</div></div><div class="feed-col" data-history-column="side"><div class="card">985 · Side</div></div></main></html>';
-const pageGM='<!doctype html><html lang="en"><style>body{background:#101015;color:#eee}</style><div data-sentry-component="WalletTrack" style="width:280px;height:680px"><div id="stack" style="height:100%;display:flex;flex-direction:column"><b>GMGN · Wallet tracking</b><div style="display:flex;flex:1 1 0%;min-height:0"><div data-sentry-component="TrackingBody" style="flex:1 1 0%;"><div data-gdh-native-recycler="1" style="height:100%;overflow:auto"><div style="position:relative;height:3000px"><a data-sentry-component="TrackerListItem" style="position:absolute;top:0">Native row</a></div></div></div></div></div></div></html>';
+const pageGM='<!doctype html><html lang="en"><style>body{font:14px/21px system-ui;background:#111114;color:#fdfbfc}</style><div data-sentry-component="WalletTrack" style="width:280px;height:680px"><div id="stack" style="height:100%;display:flex;flex-direction:column"><b>GMGN · Wallet tracking</b><div style="display:flex;flex:1 1 0%;min-height:0"><div data-sentry-component="TrackingBody" style="flex:1 1 0%;"><div data-gdh-native-recycler="1" style="height:100%;overflow:auto"><div style="position:relative;height:3000px"><a data-sentry-component="TrackerListItem" style="position:absolute;top:0">Native row</a></div></div></div></div></div></div></html>';
 async function iframe(page,role){
  for(let i=0;i<50;i++){
   const f=page.frames().find(f=>f.url().includes('panel.html#'+role+'.'));
@@ -35,7 +35,7 @@ async function run(){
  const bg=path.join(ext,'background.js');
  fs.writeFileSync(bg,"globalThis.fetch=async()=>new Response('{}',{status:503});chrome.runtime.sendNativeMessage=(_name,_action,cb)=>cb?.({ok:false});\n"+fs.readFileSync(bg,'utf8'));
 
- fs.writeFileSync(sw,"globalThis.stubs=[];\nchrome.runtime.connectNative=(name)=>{\n if(name!=='com.monitor985.wechat_local')throw Error('No other native connections in this test');\n const e={disconnected:false,ids:[],onDisconnect:{addListener(cb){e.stop=cb}},onMessage:{addListener(cb){e.emit=cb}},postMessage(data){e.ids=data.ids;e.people=data.people},disconnect(){e.disconnected=true;e.stop?.()}};\n stubs.push(e);\n setTimeout(()=>{e.emit({type:'status',state:'online'});e.emit({type:'rooms',rooms:[{id:'a'.repeat(64),name:'测试群甲'},{id:'b'.repeat(64),name:'测试群乙'}]}); e.emit({type:'members',members:[{room:'a'.repeat(64),id:'c'.repeat(64),name:'Member A'},{room:'b'.repeat(64),id:'c'.repeat(64),name:'Member B'},{room:'b'.repeat(64),id:'d'.repeat(64),name:'Member A'}]})},55);\n return e\n};\n"+'\n'+fs.readFileSync(sw,'utf8'));
+ fs.writeFileSync(sw,"globalThis.stubs=[];\nchrome.runtime.connectNative=(name)=>{\n if(name!=='com.monitor985.wechat_local')throw Error('No other native connections in this test');\n const e={disconnected:false,ids:[],onDisconnect:{addListener(cb){e.stop=cb}},onMessage:{addListener(cb){e.emit=cb}},postMessage(data){e.ids=data.ids;e.people=data.people;e.first=data.first},disconnect(){e.disconnected=true;e.stop?.()}};\n stubs.push(e);\n setTimeout(()=>{e.emit({type:'status',state:'online',first:true});e.emit({type:'rooms',rooms:[{id:'a'.repeat(64),name:'测试群甲'},{id:'b'.repeat(64),name:'测试群乙'}]}); e.emit({type:'members',members:[{room:'a'.repeat(64),id:'c'.repeat(64),name:'Member A'},{room:'b'.repeat(64),id:'c'.repeat(64),name:'Member B'},{room:'b'.repeat(64),id:'d'.repeat(64),name:'Member A'}]})},55);\n return e\n};\n"+'\n'+fs.readFileSync(sw,'utf8'));
  const ctx=await chromium.launchPersistentContext(path.join(dir,'profile'),{headless:true,channel:'chromium',viewport:{width:1024,height:804},
    args:['--host-resolver-rules=MAP * ~NOTFOUND','--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-networking']});
  const errors=[],queries=[];
@@ -51,6 +51,11 @@ async function run(){
      const address=new URL(url).searchParams.get('q');
      if(url!=='https://gmgn.ai/vas/api/v1/search_v3?q='+address)errors.push('unexpected query');
      queries.push(address);
+     if(address==='0x'+'ef'.repeat(20))return route.fulfill({json:{code:0,data:{coins:[],wallets:[{chain:'eth',address,last_active_time:1}]}}});
+     if(address==='0x'+'de'.repeat(20))return route.fulfill({json:{code:0,data:{coins:[]}}});
+     if(address==='0x'+'ce'.repeat(20)){
+       return route.fulfill({json:{code:0,data:{coins:['base','bsc'].map(chain=>({address,chain,symbol:'MULTI'}))}}});
+     }
      const sol=!address.startsWith('0x');
      return route.fulfill({json:{code:0,data:{coins:[
        {address:'0x'+'55'.repeat(20),chain:'bsc',symbol:address,mcp:'9999999'},
@@ -118,6 +123,22 @@ async function run(){
    await cfg.click('#save');
    await cfg.getByText('已保存到本机',{exact:true}).waitFor();
   };
+  await cfg.fill('#search','member A');
+  assert.equal(await cfg.locator('#matches input').count(),2);
+  await cfg.fill('#search',' ＭＥＭＢＥＲ b ');
+  assert.equal(await cfg.locator('#matches input').count(),1);
+  await cfg.locator('#matches input').check();
+  assert.equal(await cfg.locator('#picked .mode').count(),1);
+  await cfg.selectOption('#picked .mode','hot');
+  await cfg.fill('#search','Member A');
+  assert.equal(await cfg.locator('#matches input:checked').count(),1);
+  await cfg.locator('#matches input:not(:checked)').check();
+  assert.equal(await cfg.locator('#picked select').count(),2);
+  await cfg.fill('#search','Member B');
+  assert.equal(await cfg.locator('#picked select').count(),1);
+  assert.equal(await cfg.inputValue('#picked select'),'hot');
+  await cfg.click('#none');
+  assert.equal(await cfg.locator('#matches input:checked').count(),0);
   await cfg.fill('#search','甲');assert.equal(await cfg.locator('#rooms input.whole').count(),1);
   await cfg.locator('#rooms label').first().click();assert.equal(await cfg.locator('#rooms input.whole').first().isChecked(),true);await cfg.fill('#search','');
   await cfg.selectOption('#column','side');await save();
@@ -156,13 +177,62 @@ async function run(){
   await gm.bringToFront();
   for(let i=0;i<35&&queries.length<2;i++)await gm.waitForTimeout(120);
   assert.deepEqual(queries.sort(),[ca.toLowerCase(),sol].sort());
+  const coinAt=address=>left.locator('article > .ca-row').filter({hasText:address}).first().locator('.ca-coin');
+  await coinAt(ca).first().waitFor();
+  await coinAt(sol).first().waitFor();
+  assert.equal(await coinAt(ca).locator('b').textContent(),'$SAMPLE');
+  assert.equal(await coinAt(ca).locator('.coin-name').textContent(),'Demo name');
+  assert.equal(await coinAt(ca).locator('strong').textContent(),'市值 $3.21M');
+  assert.equal(await coinAt(sol).locator('strong').textContent(),'市值 $125K');
+  assert.equal(await coinAt(sol).locator('small').textContent(),'SOL');
+  await left.waitForFunction(()=>document.querySelector('.coin-logo img')?.naturalWidth===1);
+  const mirror=await ctx.newPage();
+  await mirror.goto('https://www.985monitor.xyz/');
+  const mirrorFeed=await iframe(mirror,'feed');
+  await mirrorFeed.locator('.ca-coin').nth(1).waitFor({timeout:5000});
+  assert.equal(await mirrorFeed.locator('.ca-coin b').first().textContent(),'$SAMPLE');
+  assert.equal(queries.length,2,'reuse results across two monitor tabs');
+  await mirror.close();
   await gm.waitForTimeout(260);
   const ax=await gm.context().newCDPSession(gm);
   const visible=(await ax.send('Accessibility.getFullAXTree')).nodes.map(n=>n.name?.value||'').join(' ');
+  assert.doesNotMatch(visible,/WeChat CA|WeChat · New|Priority|★/);
   assert.match(visible,/示例成员/);assert.match(visible,/SAMPLE/);assert.match(visible,/Demo name/);assert.match(visible,/DEMO/);
   assert.match(visible,/MC \$125K/);assert.match(visible,/MC \$3.21M/);
   assert.doesNotMatch(visible,/wx-private|测试群甲/);
-  await ax.detach();await home.bringToFront();
+  // Real pointer events through the closed shadow root and the installed MAIN-world bridge.
+  await gm.evaluate(()=>{
+    window.wxRoutes=[];
+    window.next={router:{push:url=>{window.wxRoutes.push(url);return Promise.resolve(true);}}};
+  });
+  const routes=()=>gm.evaluate(()=>window.wxRoutes);
+  const resize=async (card,h)=>card.evaluate((el,h)=>el.parentElement.style.height=h+'px',h);
+  const card=cells.first();
+  await resize(card,102);
+  if(process.env.WX_MOCK_PREVIEW)await card.screenshot({path:path.join(process.env.WX_MOCK_PREVIEW,'wx-normal.png')});
+  await card.click({position:{x:30,y:12}});
+  await cells.nth(1).click({position:{x:86,y:32}});
+  assert.deepEqual((await routes()).sort(),['/bsc/token/'+ca.toLowerCase(),'/sol/token/'+sol].sort());
+  const assertBadge=async (height,size,bottom)=>{
+    const tree=await ax.send('Accessibility.getFullAXTree');
+    const badges=tree.nodes.filter(n=>n.role?.value==='image' && n.name?.value==='WeChat');
+    assert.equal(badges.length,2);
+    const {model}=await ax.send('DOM.getBoxModel',{backendNodeId:badges[0].backendDOMNodeId});
+    const box=await card.boundingBox();
+    assert.equal(box.height,height);
+    assert.equal(model.width,size);assert.equal(model.height,size);
+    assert.equal(Math.round(box.x+box.width-model.border[2]),7);
+    assert.equal(Math.round(box.y+box.height-model.border[5]),bottom+1); // 1px row border
+  };
+  await assertBadge(102,16,12);
+  await card.click({position:{x:238,y:84}});
+  assert.equal((await routes()).length,2,'copy must not navigate');
+  await card.click({position:{x:266,y:81}});
+  assert.equal((await routes()).length,3,'badge does not intercept the card link');
+  await resize(card,64);
+  await assertBadge(64,16,5);
+  if(process.env.WX_MOCK_PREVIEW)await card.screenshot({path:path.join(process.env.WX_MOCK_PREVIEW,'wx-mid.png')});
+  await home.bringToFront();
   assert.deepEqual(await gm.locator('[data-gdh-native-recycler] > div > div').evaluateAll(es=>es.map(e=>e.hasAttribute('data-gdh-native-feed-key'))),[false,true,true,false]);
   assert.equal(await cells.first().evaluate(el=>el.shadowRoot),null);
   assert.equal(await cells.first().evaluate(el=>el.getBoundingClientRect().height),64);
@@ -170,7 +240,12 @@ async function run(){
   assert.doesNotMatch(await worker.evaluate(async()=>JSON.stringify(await chrome.storage.local.get(null))),/测试群甲|wx-private|示例成员/);
   await cells.first().evaluate(el=>el.parentElement.style.height='44px');
   assert.equal(await cells.first().evaluate(el=>el.getBoundingClientRect().height),44);
+  await assertBadge(44,14,4);
+  await ax.detach();
   assert.ok(await cells.first().evaluate(el=>el.scrollHeight<=el.clientHeight));
+  if(process.env.WX_MOCK_PREVIEW)await card.screenshot({path:path.join(process.env.WX_MOCK_PREVIEW,'wx-small.png')});
+  await card.click({position:{x:28,y:31}});
+  assert.equal((await routes()).length,4,'compact token click');
   await gm.evaluate(()=>document.dispatchEvent(new Event('gdh-tracker-projection')));
   await cells.nth(1).waitFor();
   const persisted=await worker.evaluate(async()=>await new Promise((res,rej)=>{
@@ -185,6 +260,18 @@ async function run(){
   await home.click('#wx985-open');cfg=await iframe(home,'settings');
   await cfg.uncheck('#gmgn');await save();
   await cells.first().waitFor({state:'detached'});
+  await coinAt(ca).waitFor({state:'detached'});
+  // Same per-tab token index as a tweet. No GMGN lookup when forwarding is off.
+  const localCA='0x'+'aa'.repeat(20),beforeLookup=queries.length;
+  await emit(a,'a1',localCA);
+  await home.evaluate(address=>document.dispatchEvent(new CustomEvent('gdh-985-mention-trades',{detail:JSON.stringify([
+   {address,source:'pump',chain:'bsc',side:'buy',at:Date.now(),key:'wx1',name:'Pump Token',symbol:'LOCAL',logo:'https://img.invalid/blocked',mc:12500},
+   {address,source:'fomo',chain:'base',side:'buy',at:Date.now(),key:'wx2',name:'Fomo Token',symbol:'LOCAL',mc:80000}
+  ])})),localCA);
+  await coinAt(localCA).nth(1).waitFor();
+  assert.deepEqual(await coinAt(localCA).locator('.coin-name').allTextContents(),['Fomo Token','Pump Token']);
+  assert.equal(await coinAt(localCA).locator('img').count(),0);
+  assert.equal(queries.length,beforeLookup);
   await cfg.check('#paused');await save();
   await home.waitForSelector('.wx985-local-feed',{state:'detached'});
   assert.deepEqual(await worker.evaluate(()=>stubs.at(-1).ids),[]);
@@ -264,16 +351,169 @@ async function run(){
   await cfg.click('#close');
   await left.locator('article').first().locator('.context').click();
   assert.match(await left.locator('article').first().locator('.earlier').textContent(),/matched/);
+  await left.locator('article').first().locator('.earlier .ca-coin').first().waitFor();
   await home.click('#wx985-open');cfg=await iframe(home,'settings');
   await cfg.uncheck('#monitor');await save();
   await home.waitForSelector('.wx985-local-feed',{state:'detached'});
   await emit(b,'cd','wx-private '+ca);await cells.first().waitFor();
   await cfg.click('#clear');await cells.first().waitFor({state:'detached'});
-  await cfg.click('#none');await save();await cfg.click('#close');
+  await cfg.click('#none');await cfg.fill('#addresses','');await cfg.check('#monitor');
+  await cfg.fill('#search','member b');await cfg.locator('#matches input').check();
+  await cfg.check('#remember');
+  await cfg.selectOption('#picked .mode','hot');await save();
+  await cfg.click('#close');await home.click('#wx985-open');cfg=await iframe(home,'settings');
+  assert.equal(await cfg.inputValue('#picked .mode'),'hot');
+  assert.equal(await cfg.isChecked('#remember'),true);
+  await worker.evaluate(()=>stubs.at(-1).emit({type:'members',members:[]}));
+  await cfg.waitForFunction(()=>document.querySelector('.room-count')?.textContent.includes('0'));
+  await cfg.fill('#search','Member B');
+  assert.equal(await cfg.locator('#matches input:checked').count(),1);
+  await gm.evaluate(()=>document.querySelector('[data-sentry-component=WalletTrack] b').textContent='钱包追踪');
+  await emit(b,'01','not CA');
+  await emit(b,'02','hot '+ca);
+  await cells.first().waitFor();left=await iframe(home,'feed');
+  if(process.env.WX_MOCK_PREVIEW){
+    await resize(cells.first(),102);
+    await cells.first().screenshot({path:path.join(process.env.WX_MOCK_PREVIEW,'wx-hot.png')});
+  }
+  await left.locator('article[data-mode=hot] .priority').waitFor();
+  const starProbe=await gm.context().newCDPSession(gm);
+  const hotNodes=(await starProbe.send('Accessibility.getFullAXTree')).nodes;
+  assert.equal(hotNodes.filter(n=>n.role?.value==='image' && n.name?.value==='重点提醒').length,1);
+  assert.ok(hotNodes.some(n=>n.role?.value==='image' && n.name?.value==='微信'));
+  assert.doesNotMatch(hotNodes.map(n=>n.name?.value||'').join(' '),/微信 CA|微信 · 首见/);
+  await starProbe.detach();
+  assert.equal(await left.locator('.body').count(),1);
+  assert.equal(await home.locator('.wx985-priority').count(),1);
+  assert.equal(await home.locator('.wx985-priority').textContent(),'');
+  await cfg.selectOption('#picked .mode','first');await save();
+  assert.equal(await worker.evaluate(()=>stubs.at(-1).first),true);
+  await cells.first().waitFor({state:'detached'});
+  await emit(b,'03',ca);
+  const fresh=async(id,firstCas)=>worker.evaluate(item=>stubs.at(-1).emit(item),{type:'message',room:b,
+   name:'测试群乙',sender:'示例成员',ts:Date.now(),id:id.repeat(32),text:ca+' '+sol,person:who,firstCas});
+  await fresh('04',[]);await fresh('05',[sol]);
+  await cells.first().waitFor();await left.locator('article[data-mode=first]').waitFor();
+  assert.equal(await cells.count(),1);
+  assert.equal(await left.locator('.body').textContent(),sol);
+  await cfg.selectOption('#picked .mode','quiet');await save();
+  await emit(b,'06','quiet');await left.locator('article[data-mode=quiet]').waitFor();
+  assert.equal(await cells.count(),0);
+  await cfg.selectOption('#picked .mode','focus');await save();await emit(b,'07','focus');
+  await left.locator('article[data-mode=focus]').waitFor();
+  assert.equal(await cells.count(),0);
+  await gm.bringToFront();
+  const multi='0x'+'ce'.repeat(20);
+  await emit(b,'08',multi);
+  await cells.first().waitFor();
+  // The closed shadow deliberately prevents page locators from finding the links.
+  const probe=await gm.context().newCDPSession(gm);
+  let baseLink;
+  for(let i=0;i<40 && !baseLink;i++){
+    const tree=await probe.send('Accessibility.getFullAXTree');
+    baseLink=tree.nodes.find(n=>n.role?.value==='link' && n.name?.value==='BASE');
+    if(!baseLink)await gm.waitForTimeout(125);
+  }
+  assert.ok(baseLink,'explicit Base link in closed shadow');
+  const {model}=await probe.send('DOM.getBoxModel',{backendNodeId:baseLink.backendDOMNodeId});
+  await probe.detach();
+  if(process.env.WX_MOCK_PREVIEW)await cells.first().screenshot({path:path.join(process.env.WX_MOCK_PREVIEW,'wx-multi.png')});
+  await cells.first().click({position:{x:12,y:10}});
+  assert.equal((await routes()).length,4,'ambiguous address must not guess a chain');
+  await gm.mouse.click((model.content[0]+model.content[4])/2,(model.content[1]+model.content[5])/2);
+  assert.equal((await routes()).at(-1),'/base/token/'+multi);
+  await emit(b,'09','0x'+'de'.repeat(20));
+  await cells.nth(1).waitFor();
+  const checkZh=await gm.context().newCDPSession(gm);
+  let labels='';
+  for(let i=0;i<45;i++){
+    labels=(await checkZh.send('Accessibility.getFullAXTree')).nodes.map(n=>n.name?.value||'').join(' ');
+    if(labels.includes('链未确认'))break;
+    await gm.waitForTimeout(125);
+  }
+  assert.doesNotMatch(labels,/微信 CA|微信 · 首见|WeChat CA|WeChat · New/);assert.match(labels,/市值:/);assert.match(labels,/链未确认/);
+  await checkZh.detach();
+  await cells.first().click({position:{x:30,y:20}});
+  assert.equal((await routes()).length,5,'unknown chain must not route to BSC');
+  await home.bringToFront();
+  await cfg.click('#close');
+  // 985 WeChat uses an isolated extension iframe, not the website's CA anchors.
+  await gm.evaluate(()=>{window.next.router.push=async url=>{
+    history.pushState({},'',url);window.wxRoutes.push(url);return true;
+  }});
+  await emit(b,'10',ca+' / '+ca.toLowerCase()+' / '+sol,Date.now()+660000);
+  const wxRow=address=>left.locator('article > .ca-row').filter({hasText:address});
+  const clickTrade=async address=>{
+    await home.bringToFront();
+    await wxRow(address).locator('.ca-trade').first().click();
+  };
+  const checkPath=async path=>{
+    await gm.waitForFunction(path=>location.pathname===path,path);
+    assert.equal((await routes()).at(-1),path);
+  };
+  await wxRow(sol).waitFor();
+  await coinAt(sol).first().waitFor();
+  assert.equal(await coinAt(multi).count(),2);
+  assert.equal(await coinAt(multi).first().locator('strong').textContent(),'市值 —');
+  assert.equal(await coinAt('0x'+'de'.repeat(20)).count(),0);
+  assert.equal(await wxRow(ca).count(),1);
+  assert.equal(await wxRow(ca).locator('.ca-trade').textContent(),'↗ 交易');
+  await home.locator('.feed-col').last().evaluate(el=>el.style.width='246px');
+  await left.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>window.copied=text}}));
+  await wxRow(ca).locator('.ca').click();
+  assert.equal(await left.evaluate(()=>window.copied),ca);
+  await wxRow(ca).locator('.ca-trade').evaluate(el=>el.click());
+  await home.waitForTimeout(120);
+  assert.equal((await routes()).length,5,'copy and untrusted clicks never route');
+  await clickTrade(ca);
+  await checkPath('/bsc/token/'+ca.toLowerCase());
+  await clickTrade(sol);
+  await checkPath('/sol/token/'+sol);
+  assert.equal(await left.evaluate(()=>window.copied),ca);
+  await home.bringToFront();
+  const latest=left.locator('article').first();
+  await latest.locator('.context').click();
+  assert.ok(await latest.locator('.earlier .ca-trade').count()>=2);
+  await latest.locator('.context').click();
+  assert.ok(await wxRow(ca).evaluate(el=>el.scrollWidth<=el.clientWidth && el.querySelector('.ca').getBoundingClientRect().right<el.querySelector('.ca-trade').getBoundingClientRect().left));
+  if(process.env.WX_MOCK_PREVIEW)await latest.screenshot({path:path.join(process.env.WX_MOCK_PREVIEW,'wx-985-trade.png')});
+  if(process.env.WX_COIN_PREVIEW)await latest.screenshot({path:path.join(process.env.WX_COIN_PREVIEW,'wx-coins.png')});
+  await home.waitForTimeout(500);
+  await clickTrade(multi);
+  const choices=wxRow(multi).locator('.ca-options button');
+  await choices.first().waitFor();
+  assert.equal(await choices.count(),2);
+  assert.equal((await routes()).length,7);
+  await choices.filter({hasText:'BASE'}).click();
+  await checkPath('/base/token/'+multi);
+  const wallet='0x'+'ef'.repeat(20);
+  await emit(b,'11',wallet);
+  await home.waitForTimeout(550);
+  // Chrome can start tabs.create navigation before Playwright attaches to the
+  // new tab. Inspect the exact requested destination without making a request.
+  await worker.evaluate(()=>{
+    globalThis.wxOpened=[];
+    chrome.tabs.create=async options=>{wxOpened.push(options.url);return {};};
+  });
+  const opened=async(address,url)=>{
+    await clickTrade(address);
+    await wxRow(address).locator('.ca-trade:enabled').first().waitFor();
+    assert.deepEqual(await worker.evaluate(()=>wxOpened.splice(0)),[url]);
+    assert.equal((await routes()).length,8,'wallet and unknown addresses are not tokens');
+  };
+  await opened(wallet,'https://gmgn.ai/eth/address/'+wallet);
+  await home.waitForTimeout(500);
+  await opened('0x'+'de'.repeat(20),'https://dexscreener.com/search?q=0x'+'de'.repeat(20));
+  await home.bringToFront();
+  await home.click('#wx985-open');cfg=await iframe(home,'settings');
+  await cfg.uncheck('#remember');
+  await cfg.click('#none');await save();
+  assert.equal(await cfg.locator('#matches input').count(),0);
+  await cfg.click('#close');
   await home.waitForSelector('.wx985-local-feed',{state:'detached'});
   assert.ok(await worker.evaluate(()=>stubs.at(-1).disconnected));
   assert.deepEqual(errors,[]);
-  console.log('PASS: sender identity in one/all rooms, CA filter + allowlist, mixed GMGN recycler, opt in, search, column, two sites, isolation, grouping, dedup, remount, toggle, pause, reconnect, long text, switch rooms, clear, deselect.');
+  console.log('PASS: 985 WeChat token metadata, logo, market cap, per-tab Pump/FOMO, shared lookup, BSC/SOL navigation, copy isolation, multi-chain choice and unknown CA, Chinese locale, sender rules, CA filter + allowlist, mixed GMGN recycler, opt in, search, column, isolation, grouping, dedup, remount, toggle, pause, reconnect, long text, switch rooms, clear, deselect.');
  } finally {await ctx.close();}
 }
 run().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{

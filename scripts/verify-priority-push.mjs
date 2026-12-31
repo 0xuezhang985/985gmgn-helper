@@ -37,7 +37,7 @@ async function fixture(site) {
   await page.exposeFunction('storageSet', (values) => local.set(values));
   await page.evaluate(() => {
     window.storageListeners = [];
-    window.chrome = { runtime: { sendMessage: window.sendFixture }, storage: { local: { get: window.storageGet, set: window.storageSet }, onChanged: { addListener: (fn) => storageListeners.push(fn) } } };
+    window.chrome = { runtime: { id:'fixture', sendMessage: window.sendFixture }, storage: { local: { get: window.storageGet, set: window.storageSet }, onChanged: { addListener: (fn) => storageListeners.push(fn) } } };
   });
   pages.add(page);
   await page.addScriptTag({ content: code });
@@ -57,6 +57,96 @@ try {
   assert.equal((await send('gmgn.ai', { type: 'priority-push-list' }, 'other-extension')).ok, false);
   assert.equal((await send('gmgn.ai', { type: 'priority-push-add', id: 'bad', record: { ...record('gmgn.ai'), href: 'https://evil.example/token/a' } })).ok, false);
   pass('后台拒绝异站、其他扩展和外部跳转地址');
+  // A disconnected tab must not reject the serialized operation behind its reply.
+  listener({ type:'priority-push-add', id:'gone', record:record('gmgn.ai') },
+    { id:'fixture', url:'https://gmgn.ai/test' }, () => { throw Error('message port closed'); });
+  const next = await send('gmgn.ai', { type:'priority-push-add', id:'next', record:record('gmgn.ai') });
+  assert.equal(next.record?.id, 'next');
+  assert.ok(stored['gdhPriorityPushV1:gmgn.ai:gone']);
+  await send('gmgn.ai', {type:'priority-push-clear'});
+  pass('断开页面的回执不阻塞或跳过下一笔保存');
+
+  const recovery = await fixture('gmgn.ai');
+  await recovery.evaluate(() => {
+    const send = chrome.runtime.sendMessage;
+    window.attempts = {};
+    chrome.runtime.sendMessage = async message => {
+      const id = message.id || message.type;
+      attempts[id] = (attempts[id] || 0) + 1;
+      if (id === 'invalid') throw Error('Extension context invalidated.');
+      // Trigger clear while the first add is in flight, not after Playwright's click delay.
+      if (id === 'lost' && attempts[id] === 1) document.querySelector('.gdh-priority-clear').click();
+      if (id === 'late' || id === 'lost' || (id === 'busy' && attempts[id] === 1))
+        throw Error('Could not establish connection. Receiving end does not exist.');
+      if (id === 'empty' && attempts[id] === 1) return undefined;
+      const result = await send(message);
+      if (id === 'ack' || id === 'priority-push-clear') throw Error('The message port closed before a response was received.');
+      return result;
+    };
+  });
+  for (const id of ['busy','empty','ack']) assert.equal(await capture(recovery, 'gmgn.ai', id), true, id);
+  assert.deepEqual(await recovery.evaluate(()=>[attempts.busy,attempts.empty,attempts.ack]), [2,2,1]);
+  assert.equal(await recovery.locator('article').count(), 3);
+  assert.doesNotMatch(await recovery.locator('header').innerText(), /失败|重载|重新加载/);
+  pass('临时无接收端、空响应自动恢复；已收到写入通知时不重复补写或误报');
+  assert.equal(await capture(recovery, 'gmgn.ai','late'), false);
+  assert.doesNotMatch(await recovery.locator('header').innerText(), /重载|重新加载|刷新/);
+  assert.ok(await recovery.evaluate(()=>attempts.late<=3));
+  await send('gmgn.ai',{type:'priority-push-add',id:'late',record:record('gmgn.ai')});
+  assert.doesNotMatch(await recovery.locator('header').innerText(), /失败|重试|未保存/);
+  pass('短暂断连重试有上限，另一页补写同笔后撤销对应错误');
+  await capture(recovery, 'gmgn.ai', 'lost');
+  await recovery.waitForFunction(()=>!document.querySelector('.gdh-priority-push article'));
+  assert.equal(await recovery.evaluate(()=>attempts.lost), 1);
+  assert.equal(await recovery.locator('.gdh-priority-retry').count(), 0);
+  await capture(recovery, 'gmgn.ai','after-ack-loss');
+  await recovery.waitForTimeout(450);
+  assert.equal(await recovery.evaluate(()=>attempts['priority-push-clear']), 1);
+  assert.equal(await recovery.locator('[data-priority-id="after-ack-loss"]').count(), 1);
+  pass('全清已执行但回复丢失时不重放，不误删其后新到达的提醒');
+
+  await recovery.evaluate(()=>{
+    const send=chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage=async m=>{
+      if(m.type==='priority-push-clear'||m.type==='priority-push-dismiss')throw Error('The message channel closed before a response was received.');
+      return send(m);
+    };
+  });
+  failWrite=true;
+  assert.equal(await capture(recovery,'gmgn.ai','failed-before-clear'),false);
+  failWrite=false;
+  await recovery.locator('.gdh-priority-clear').click();
+  await recovery.waitForFunction(()=>document.querySelector('header')?.textContent.includes('全部清除未保存'));
+  await capture(recovery,'gmgn.ai','after-clear-click');
+  await send('gmgn.ai',{type:'priority-push-dismiss',id:'after-ack-loss'});
+  assert.equal(await recovery.locator('.gdh-priority-retry').count(),0);
+  assert.equal(await recovery.locator('[data-priority-id="after-clear-click"]').count(),1);
+  assert.doesNotMatch(await recovery.locator('header').innerText(),/未保存|失败/);
+  await recovery.locator('article > button').click();
+  await recovery.waitForFunction(()=>document.querySelector('header')?.textContent.includes('关闭未保存'));
+  await send('gmgn.ai',{type:'priority-push-dismiss',id:'after-clear-click'});
+  assert.equal(await recovery.locator('.gdh-priority-push').count(),0);
+  pass('清除或关闭的确认晚于回包断线时撤销提示，只取消清除前的待补写记录');
+  await capture(recovery,'gmgn.ai','still-visible');
+  assert.equal(await capture(recovery, 'gmgn.ai','invalid'), false);
+  await capture(recovery, 'gmgn.ai','after-invalid');
+  assert.equal(await recovery.evaluate(()=>attempts['after-invalid'] || 0), 0);
+  assert.equal(await recovery.locator('.gdh-priority-retry').count(), 0);
+  assert.match(await recovery.locator('header').innerText(), /刷新/);
+  assert.doesNotMatch(await recovery.locator('header').innerText(), /重新加载扩展|保存失败/);
+  assert.equal(await recovery.locator('article').count(), 1);
+  await recovery.evaluate(()=>{window.confirm=()=>{window.prompted=true;return false;};});
+  await recovery.getByRole('button',{name:'刷新本页'}).click();
+  assert.equal(await recovery.evaluate(()=>window.prompted && !!window.api), true);
+  pass('真实上下文失效只提示刷新当前页，不循环发送，不移除已显示的卡片');
+  pages.delete(recovery);await recovery.close();
+  await send('gmgn.ai', {type:'priority-push-clear'});
+  const stale = await fixture('gmgn.ai');
+  await stale.evaluate(()=>{chrome.runtime.id=undefined;api.setContext(document.querySelector('#root'),45,wallets);});
+  assert.equal(await stale.locator('.gdh-priority-push .gdh-priority-retry').count(),0);
+  assert.equal(await stale.getByRole('button',{name:'刷新本页'}).count(),1);
+  pages.delete(stale);await stale.close();
+  pass('重载后无新成交也能检测失效，用户取消刷新时保留页面');
   const gmgn = await fixture('gmgn.ai');
   await capture(gmgn, 'gmgn.ai', 'event-1');
   await gmgn.waitForSelector('.gdh-priority-push article');
@@ -100,10 +190,11 @@ try {
   const beforeKeys = Object.keys(stored).length;
   await Promise.all([capture(gmgn, 'gmgn.ai', 'event-1'), capture(restored, 'gmgn.ai', 'event-1')]);
   assert.equal(Object.keys(stored).length, beforeKeys);
+  const dismissed = await restored.locator('[data-priority-id]').first().getAttribute('data-priority-id');
   await restored.locator('.gdh-priority-push article>button').first().click();
   await restored.waitForFunction(() => document.querySelector('.gdh-priority-push header')?.textContent.includes('24 条'));
   assert.match(await gmgn.locator('.gdh-priority-push header').innerText(), /24 条/);
-  const dismissed = Object.values(stored).find((value) => value.dismissed).id;
+  assert.equal(stored['gdhPriorityPushV1:gmgn.ai:' + dismissed].dismissed, true);
   const reload = await fixture('gmgn.ai');
   await capture(reload, 'gmgn.ai', dismissed);
   assert.match(await reload.locator('.gdh-priority-push header').innerText(), /24 条/);
@@ -241,10 +332,10 @@ try {
     if (site === 'gmgn.ai') {
       await page.addScriptTag({ content: `
         const specialWalletMap = new Map([['${wallet}',{label:'测试人物',persistentPin:true,pin:true}]]);
-        const settings={enableSpecialWallet:true};
+        const settings={enableSpecialWallet:true},activeWalletRules=new Map(),walletRulesSince=0;
         const specialPinSeen=new Set(); const SPECIAL_PIN_SEEN_MAX=400; let specialPinBaselineDone=false;
         const priorityPush={capture:(id,record)=>{window.captured=[id,record]},setContext:()=>{}};
-        const trackerCards=()=>[...document.querySelectorAll('[data-fixture-row]')];
+        const trackerCards=()=>[...document.querySelectorAll('[data-fixture-row]')], mutedTrackerCard=()=>false, trackerTokenBlocked=()=>false;
         const extractRowWalletAddress=card=>card.dataset.gdhTrackMaker;
         const extractRowWalletLabel=()=>'测试人物';const pinTrackerCard=()=>{throw Error('must not double pin')};
         ${['hasPinnedWallets','trackerCardSignature','rememberPinSeen','scanPinnedPush'].map((n)=>take('content.js',n)).join('\n')}

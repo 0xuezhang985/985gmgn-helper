@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: https://gmgn.ai https://img.gmgn.ai https://static.gmgn.ai https://image.gmgn.ai https://cdn.gmgn.ai https://www.985monitor.xyz https://ipfs.io https://cf-ipfs.com https://cdn.dexscreener.com https://dd.dexscreener.com https://pump.mypinata.cloud https://ipfs.pump.fun; base-uri 'none'; form-action 'none'">
   <title>985 · WeChat Local</title>
   <link rel="stylesheet" href="panel.css">
   <script src="panel.js" defer></script>
@@ -33,6 +33,10 @@
           <button id="globalPeople" data-t="globalPeople" aria-expanded="false" aria-controls="memberPicker"></button>
         </div>
         <div id="roomList" class="list">
+          <div id="hits" hidden>
+            <div class="hit-title"><strong id="hitCount" aria-live="polite"></strong><span data-t="hitScope"></span></div>
+            <div id="matches" role="group" data-label="speakers"></div>
+          </div>
           <div id="rooms" role="group" data-label="groups"></div>
           <div id="memberPicker" role="group" hidden>
             <div class="scope-row">
@@ -44,7 +48,9 @@
           </div>
         </div>
       </div>
+      <p id="firstWarning" class="notice" data-t="firstWarning" hidden></p>
       <div id="picked" role="group" data-label="picked" hidden></div>
+      <p class="note" id="ruleHelp" hidden></p>
       <div class="row destinations">
         <b data-t="where"></b>
         <label><input type="checkbox" id="monitor">985</label>
@@ -59,6 +65,8 @@
       </div>
       <textarea id="addresses" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="addressHint addressCount"></textarea>
       <p class="note" id="addressHint" data-t="addressHint"></p>
+      <label class="filter"><input type="checkbox" id="remember"><span data-t="remember"></span></label>
+      <p class="note" data-t="forget"></p>
       <p class="note privacy" data-t="privacy"></p>
     </main>
     <footer>

@@ -1,5 +1,9 @@
 'use strict';
 
+if (new URLSearchParams(location.search).get('rules') === '1') {
+  initWalletRules(new URLSearchParams(location.search));
+} else {
+
 let buyStrategyEditor = null, buyStrategyConfig = {}, buyStrategyWallets = [];
 
 const ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
@@ -12,6 +16,7 @@ const DEFAULTS = {
   enableManifestoToast: true,
   enableManifestoTab: true,
   enableSpecialWallet: true,
+  mergeTrackingTrades: true,
   specialWallets: [],
   priorityBuyStrategies: { group: { enabled: false, wallets: [], windowSeconds: 300 }, amount: { enabled: false, wallets: [], minUsd: 1000 } },
   disableTrackerPersonNavigation: false,
@@ -82,6 +87,7 @@ const featureInputs = {
   enableManifestoToast: document.querySelector('#enable-manifesto-toast'),
   enableManifestoTab: document.querySelector('#enable-manifesto-tab'),
   enableSpecialWallet: document.querySelector('#enable-special-wallet'),
+  mergeTrackingTrades: document.querySelector('#merge-tracking-trades'),
   disableTrackerPersonNavigation: document.querySelector('#disable-tracker-person-navigation'),
   enableRemindAlert: document.querySelector('#enable-remind-alert'),
   enableChartTrackedHoldings: document.querySelector('#enable-chart-tracked-holdings'),
@@ -902,3 +908,839 @@ chrome.storage.local.get({ specialWallets: [] }, (stored) => renderPriorityWalle
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.specialWallets) renderPriorityWallets(changes.specialWallets.newValue);
 });
+
+}
+
+// The rules tab never initializes the settings popup, its update checks or its save handler.
+async function initWalletRules(params) {
+  const KEY = 'walletRulesV1', LANG = 'walletRulesLangV1';
+  const MUTES = 'walletTokenMutesV1';
+  const storage = chrome.storage.local;
+  const $ = id => document.getElementById('wr-' + id);
+  document.body.replaceChildren(document.getElementById('wallet-rules-page').content);
+  document.body.classList.add('wr');
+  const shell = document.querySelector('.wr-shell');
+  const translations = [...shell.querySelectorAll('[data-zh]')].map(node => [node, node.textContent]);
+  const numbers = ['min', 'max', 'mcMin', 'mcMax', 'age', 'cool'];
+  const networks = ['bsc', 'sol', 'eth', 'base', 'robinhood', 'arc', 'xlayer', 'hyperevm'];
+  const sounds = ['', 'beep', 'bell', 'chime', 'rise', 'radar', 'alarm'];
+  const blank = { mask: 31, min: 0, max: 0, mcMin: 0, mcMax: 0, age: 0, cool: 0, chains: [], color: '', pin: false, sound: '' };
+  const empty = { enabled: false, rev: 0, groups: [], personal: {}, labels: {} };
+  let db = empty, pending = null, stale = false, dirty = false, zh = false;
+  let groupView = false, selected = '', explicit = false, mask = 31;
+  let addresses = new Set(), inherited = new Map();
+  const t = (en, cn) => zh ? cn : en;
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const unique = values => [...new Set(values)];
+  const short = addr => addr.slice(0, 7) + '…' + addr.slice(-5);
+
+  function check(ok, en = 'Invalid wallet rules JSON.', cn = '钱包规则 JSON 格式无效。') {
+    if (!ok) throw new Error(t(en, cn));
+  }
+
+  function address(raw) {
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    if (/^0x[a-f0-9]{40}$/i.test(value)) return value.toLowerCase();
+    return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value) ? value : '';
+  }
+
+  function wallet(raw) {
+    const key = address(raw);
+    check(key, 'Enter a full EVM or Solana address.', '请输入完整的 EVM 或 Solana 地址。');
+    return key;
+  }
+
+  function name(value, allowEmpty = false) {
+    check(typeof value === 'string' && !/[\r\n\0]/.test(value) && (allowEmpty || value.trim()),
+      'Invalid or missing name.', '名称为空或包含无效字符。');
+    return value.trim();
+  }
+
+  function rule(raw) {
+    check(record(raw) && Object.keys(raw).every(key => Object.hasOwn(blank, key)));
+    check(Number.isInteger(raw.mask) && raw.mask >= 0 && raw.mask <= 31);
+    for (const key of numbers) {
+      check(Number.isFinite(raw[key]) && raw[key] >= 0, 'Use non-negative numbers.', '请输入非负数。');
+    }
+    check(!raw.max || raw.max >= raw.min, 'Check the amount range.', '最大金额不能小于最小金额。');
+    check(!raw.mcMax || raw.mcMax >= raw.mcMin, 'Check the market cap range.', '最大市值不能小于最小市值。');
+    check(Array.isArray(raw.chains) && raw.chains.every(c => typeof c === 'string' && /^[a-z0-9][a-z0-9_-]{0,19}$/.test(c)),
+      'Chain IDs: 1–20 lowercase letters, digits, _ or -. Start with a letter or digit.',
+      '链名为 1–20 位小写字母、数字、下划线或短横线，以字母或数字开头。');
+    const chains = unique(raw.chains);
+    check(chains.length <= 32, 'Select at most 32 networks.', '最多选择 32 条链。');
+    check(typeof raw.color === 'string' && (!raw.color || /^#[a-f0-9]{6}$/i.test(raw.color)),
+      'Use #rrggbb or clear the color.', '请填写 #rrggbb 或清空颜色。');
+    check(typeof raw.pin === 'boolean' && sounds.includes(raw.sound));
+    return { ...blank, ...raw, chains, color: raw.color.toLowerCase() };
+  }
+
+  function walletMap(raw, parse) {
+    check(record(raw));
+    const result = {};
+    for (const key of Object.keys(raw).sort()) {
+      const addr = wallet(key);
+      check(!Object.hasOwn(result, addr), 'Duplicate wallet address.', '钱包地址重复。');
+      result[addr] = parse(raw[key]);
+    }
+    return result;
+  }
+
+  function config(raw) {
+    check(record(raw) && typeof raw.enabled === 'boolean' && Number.isSafeInteger(raw.rev) && raw.rev >= 0 && Array.isArray(raw.groups));
+    const names = new Set();
+    const groups = raw.groups.map(g => {
+      check(record(g) && Array.isArray(g.members) && (g.native === undefined || typeof g.native === 'boolean'));
+      const title = name(g.name);
+      const key = (g.native ? 'gmgn:' : 'local:') + title;
+      check(!names.has(key), 'Duplicate group name.', '分组名称重复。');
+      names.add(key);
+      const group = { name: title, members: unique(g.members.map(wallet)), rule: g.rule === null ? null : rule(g.rule) };
+      if (g.native !== undefined) group.native = g.native;
+      return group;
+    });
+    return { enabled: raw.enabled, rev: raw.rev, groups, personal: walletMap(raw.personal, rule), labels: walletMap(raw.labels, v => name(v, true)) };
+  }
+
+  function indexWallets() {
+    addresses = new Set([...Object.keys(db.personal), ...Object.keys(db.labels)]);
+    inherited = new Map();
+    db.groups.forEach((group, i) => {
+      for (const addr of group.members) {
+        addresses.add(addr);
+        if (group.rule && !inherited.has(addr)) inherited.set(addr, i);
+      }
+    });
+  }
+
+  function status(text, error = false) {
+    $('status').textContent = text;
+    $('status').classList.toggle('wr-error', error);
+  }
+
+  function conflict() {
+    stale = true;
+    if ($('transfer').open) $('transfer').close();
+    $('conflict').hidden = false;
+    $('conflict-text').textContent = t('Rules changed elsewhere. Reload before saving.', '其他页面已更改规则，请重新载入后再保存。');
+    for (const id of ['save', 'enabled', 'import', 'restore', 'delete', 'up', 'down']) $(id).disabled = true;
+  }
+
+  function master() {
+    $('enabled').checked = db.enabled;
+    $('state').textContent = db.enabled ? t('Enabled', '已开启') : t('Paused', '已暂停');
+  }
+
+  function canLeave() {
+    return !dirty || confirm(t('Discard unsaved changes?', '放弃未保存的修改？'));
+  }
+
+  // Serialize extension tabs, then compare the full snapshot as well as the revision.
+  // Never put unrelated popup preferences or an unsaved editor draft in a write.
+  async function commit(next, after) {
+    if (stale || pending) return;
+    try {
+      pending = config({ ...next, rev: db.rev + 1 });
+      shell.inert = true;
+      await navigator.locks.request(KEY, async () => {
+        const current = await storage.get(KEY);
+        if (stale || !same(current[KEY] === undefined ? empty : config(current[KEY]), db)) return conflict();
+        await storage.set({ [KEY]: pending });
+        if (!same(config((await storage.get(KEY))[KEY]), pending)) conflict();
+      });
+      if (stale) return;
+      db = pending;
+      indexWallets();
+      if (after) after();
+      status(t('Saved', '已保存') + ' · r' + db.rev + (dirty ? t(' · Draft not saved', ' · 草稿尚未保存') : ''));
+    } catch (err) {
+      status(t('Not saved: ', '未保存：') + err.message, true);
+    } finally {
+      pending = null;
+      shell.inert = false;
+      master();
+    }
+  }
+
+  function element(tag, text, className) {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  function button(text, action, className) {
+    const node = element('button', text, className);
+    node.type = 'button';
+    node.addEventListener('click', action);
+    return node;
+  }
+
+  function paged(host, items, makeRow) {
+    host.replaceChildren();
+    let offset = 0;
+    function more() {
+      const page = items.slice(offset, offset + 80);
+      for (const item of page) host.append(makeRow(item));
+      offset += page.length;
+      if (offset < items.length) {
+        const next = button(t('Show more', '显示更多') + ' · ' + (items.length - offset), () => {
+          next.remove();
+          more();
+        }, 'wr-more');
+        host.append(next);
+      }
+    }
+    more();
+  }
+
+  function groupTitle(i) {
+    return '#' + (i + 1) + ' · ' + db.groups[i].name;
+  }
+
+  // Mutes are an independent, background-owned list. Never commit or reload a rule draft here.
+  let mutedPairs, muteScope = '';
+
+  function muteStatus(message, error = false) {
+    $('mute-status').textContent = message;
+    $('mute-status').classList.toggle('wr-error', error);
+  }
+
+  async function changeMute(action, item) {
+    if ($('mute-form').inert) return;
+    $('mute-form').inert = $('mute-list').inert = true;
+    muteStatus(t('Saving…', '正在保存…'));
+    try {
+      const result = await chrome.runtime.sendMessage({ type: 'gdh-wallet-token-mute', action, item });
+      if (result?.error === 'invalid') throw new Error(t('Check the chain and both addresses.', '请检查链名和两个地址。'));
+      if (result?.error === 'storage') throw new Error(t('Cannot update local storage.', '无法更新本地存储。'));
+      if (!result?.ok) throw new Error(result?.error || t('No confirmation from the extension.', '插件未确认操作。'));
+      if (action === 'add') {
+        $('mute-token').value = $('mute-symbol').value = '';
+        muteStatus(t('Pair muted.', '已添加屏蔽。'));
+      } else {
+        muteStatus(t('Pair unmuted.', '已解除屏蔽。'));
+      }
+    } catch (error) {
+      muteStatus(t('Not saved: ', '未保存：') + error.message, true);
+    } finally {
+      $('mute-form').inert = $('mute-list').inert = false;
+    }
+  }
+
+  function muteRow(item) {
+    const row = element('div', '', 'wr-mute-pair');
+    const owner = element('div', ''), coin = element('div', '');
+    const label = item.label || db.labels[item.wallet] || t('Unnamed wallet', '未命名钱包');
+    const symbol = item.symbol || t('Unnamed token', '未命名代币');
+    const title = element('b', symbol);
+    title.prepend(element('strong', item.chain.toUpperCase()));
+    owner.title = label;
+    coin.title = item.chain.toUpperCase() + ' · ' + symbol;
+    owner.append(element('b', label), element('small', item.wallet));
+    coin.append(title, element('small', item.token));
+    row.append(owner, coin, button(t('Unmute', '解除'), () => changeMute('remove', item)));
+    return row;
+  }
+
+  function muteList() {
+    const query = $('mute-search').value.trim(), lower = query.toLowerCase();
+    const chain = $('mute-filter').value;
+    const matchesAddress = addr => addr.includes(addr.startsWith('0x') ? lower : query);
+    const items = mutedPairs.filter(item => (!muteScope || item.wallet === muteScope) &&
+      (!chain || item.chain === chain) && (!query || matchesAddress(item.wallet) || matchesAddress(item.token) ||
+        item.chain.includes(lower) || item.symbol.toLowerCase().includes(lower) ||
+        (item.label || db.labels[item.wallet] || '').toLowerCase().includes(lower)));
+    $('mute-count').textContent = (muteScope ? t('This wallet', '当前钱包') : t('All wallets', '全部钱包')) +
+      ' · ' + items.length + t(' muted', ' 条屏蔽');
+    paged($('mute-list'), items, muteRow);
+    if (!items.length) $('mute-list').append(element('p', query || chain
+      ? t('No matches', '没有匹配结果') : t('No muted pairs yet.', '暂无单币屏蔽。'), 'wr-empty'));
+  }
+
+  function muteFilters() {
+    const filter = $('mute-filter'), current = filter.value;
+    const chains = unique([current, ...mutedPairs.map(item => item.chain)].filter(Boolean)).sort();
+    filter.replaceChildren(new Option(t('All chains', '全部链'), ''), ...chains.map(c => new Option(c.toUpperCase(), c)));
+    filter.value = current;
+    muteList();
+  }
+
+  function loadMutes(value) {
+    mutedPairs = (Array.isArray(value) ? value : []).filter(item => record(item) && typeof item.chain === 'string')
+      .sort((a, b) => b.at - a.at)
+      .map(item => ({
+        wallet: address(item.wallet), chain: item.chain.trim().toLowerCase(), token: address(item.token),
+        symbol: typeof item.symbol === 'string' ? item.symbol : '', label: typeof item.label === 'string' ? item.label : ''
+      })).filter(item => item.wallet && item.chain && item.token);
+    if ($('mute-dialog').open) muteFilters();
+  }
+
+  function openMutes(scope) {
+    muteScope = scope;
+    $('mute-form').reset();
+    $('mute-wallet').value = scope;
+    $('mute-wallet').readOnly = !!scope;
+    $('mute-all').hidden = !scope;
+    if (scope && !scope.startsWith('0x')) $('mute-chain').value = 'sol';
+    $('mute-search').value = $('mute-filter').value = '';
+    muteStatus('');
+    muteFilters();
+    $('mute-dialog').showModal();
+  }
+
+  for (const chain of networks) $('mute-networks').append(new Option(chain, chain));
+  $('mutes').onclick = () => openMutes('');
+  $('wallet-mutes').onclick = () => openMutes(address($('address').value));
+  $('mute-close').onclick = () => $('mute-dialog').close();
+  $('mute-all').onclick = () => {
+    muteScope = '';
+    $('mute-wallet').readOnly = false;
+    $('mute-all').hidden = true;
+    muteList();
+  };
+  $('mute-search').oninput = $('mute-filter').onchange = muteList;
+  $('mute-form').onsubmit = event => {
+    event.preventDefault();
+    try {
+      const addr = wallet($('mute-wallet').value);
+      const token = address($('mute-token').value);
+      check(token, 'Enter the full token address (CA).', '请输入完整代币合约地址（CA）。');
+      const chain = $('mute-chain').value.trim().toLowerCase();
+      check(/^[a-z0-9][a-z0-9_-]{0,19}$/.test(chain), 'Enter a chain ID, e.g. bsc or sol.', '请填写链名，例如 bsc 或 sol。');
+      const evm = chain !== 'sol' && chain !== 'solana';
+      check([addr, token].every(a => a.startsWith('0x') === evm),
+        'Wallet and token addresses must match the chain.', '钱包和代币合约地址必须与链匹配。');
+      changeMute('add', { wallet: addr, chain, token, symbol: $('mute-symbol').value.trim(),
+        label: $('mute-label').value.trim() || db.labels[addr] || '' });
+    } catch (error) {
+      muteStatus(error.message, true);
+    }
+  };
+
+  function walletRow(addr, member = false) {
+    const row = button('', () => navigate(false, addr), 'wr-item');
+    const label = db.labels[addr];
+    const text = element('span', '');
+    text.append(element('b', label || short(addr)));
+    if (label && !member) text.append(element('small', short(addr)));
+    row.title = (label ? label + '\n' : '') + addr;
+    const group = inherited.get(addr);
+    const own = db.personal[addr];
+    const tag = own ? t('Personal', '个人') : group === undefined ? '—' : '#' + (group + 1);
+    row.append(text, element('small', member ? (label ? short(addr) : '→') : tag, own ? 'wr-own' : ''));
+    if (group !== undefined) row.title += '\n' + groupTitle(group);
+    if (!member) row.setAttribute('aria-pressed', String(selected === addr));
+    return row;
+  }
+
+  function groupRow(i) {
+    const group = db.groups[i];
+    const row = button('', () => navigate(true, i), 'wr-item');
+    const text = element('span', '');
+    text.append(element('b', groupTitle(i)), element('small',
+      (group.native ? 'GMGN' : t('Local', '本地')) + ' · ' + group.members.length + t(' wallets', ' 个钱包')));
+    const tag = !group.rule ? t('Skipped', '未配置') : group.rule.mask ? t('Rule', '已配置') : t('Block', '屏蔽');
+    row.append(text, element('small', tag, group.rule ? 'wr-own' : ''));
+    row.title = group.name;
+    row.setAttribute('aria-pressed', String(selected === i));
+    return row;
+  }
+
+  function directory() {
+    $('wallets').setAttribute('aria-pressed', String(!groupView));
+    $('groups').setAttribute('aria-pressed', String(groupView));
+    $('wallet-count').textContent = addresses.size;
+    $('group-count').textContent = db.groups.length;
+    $('filter').hidden = groupView;
+    const query = $('search').value.trim();
+    const lower = query.toLowerCase();
+    const full = address(query);
+    const items = groupView
+      ? db.groups.map((_, i) => i).filter(i => db.groups[i].name.toLowerCase().includes(lower))
+      : [...addresses].filter(addr => (!$('only').checked || db.personal[addr]) &&
+          (!query || addr.includes(addr.startsWith('0x') ? lower : query) || db.labels[addr]?.toLowerCase().includes(lower)));
+    const hint = groupView ? t('Find group', '搜索分组') : t('Label or full address', '备注或完整地址');
+    $('search').placeholder = hint;
+    $('search').setAttribute('aria-label', hint);
+    $('new').textContent = !groupView && full ? t('Open →', '打开 →') : t('+ New', '+ 新建');
+    $('matches').textContent = items.length + (groupView ? t(' groups · in priority order', ' 个分组 · 按优先级') : t(' wallets', ' 个钱包'));
+    const host = $('list');
+    paged(host, items, groupView ? groupRow : addr => walletRow(addr));
+    if (!items.length) {
+      host.append(element('p', query ? t('No matches', '没有匹配结果') : groupView
+        ? t('Create a local group or import GMGN.', '新建本地分组或导入 GMGN。')
+        : t('Paste an address above or import a GMGN snapshot.', '在上方粘贴地址，或导入 GMGN 快照。'), 'wr-empty'));
+    }
+  }
+
+  function memberData() {
+    const members = new Set();
+    let badLine = 0;
+    $('members').value.split(/\r?\n/).forEach((line, i) => {
+      if (!line.trim()) return;
+      const addr = address(line);
+      if (addr) members.add(addr);
+      else if (!badLine) badLine = i + 1;
+    });
+    return { members: [...members], badLine };
+  }
+
+  function memberList() {
+    const { members, badLine } = memberData();
+    $('member-count').textContent = t('Members', '成员') + ' · ' + members.length +
+      (badLine ? t(' · Invalid address on line ', ' · 地址无效，行号：') + badLine : t(' · Click a wallet to edit', ' · 点击钱包进入个人规则'));
+    $('member-count').classList.toggle('wr-error', !!badLine);
+    paged($('member-list'), members, addr => walletRow(addr, true));
+  }
+
+  function fallback() {
+    return groupView ? undefined : inherited.get(address($('address').value));
+  }
+
+  function source() {
+    const i = fallback();
+    const base = i === undefined ? t('No filter', '不过滤') : groupTitle(i);
+    $('source').textContent = groupView
+      ? (explicit ? t('Group rule', '分组规则') : t('No rule · skipped', '未配置 · 匹配时跳过'))
+      : (explicit ? t('Personal override', '个人规则优先') : t('Inherited: ', '当前继承：') + base);
+    if (!mask) $('source').textContent += t(' · All actions blocked', ' · 屏蔽所有动作');
+    $('source').classList.toggle('wr-error', !mask);
+    $('inherit').textContent = explicit
+      ? (groupView ? t('Applies in priority order unless a personal rule exists.', '按分组顺序匹配，个人规则优先。') : t('Without this rule: ', '清除后：') + base)
+      : t('Editing the settings below creates a rule.', '修改下方设置即创建规则。');
+    $('mode').textContent = groupView
+      ? (explicit ? t('Remove rule', '取消配置') : t('Set rule', '配置规则'))
+      : (explicit ? t('Clear & inherit', '清除并继承') : t('Override', '个人覆盖'));
+    $('mode').classList.toggle('wr-danger', explicit);
+    $('existing').hidden = !!selected || !addresses.has(address($('address').value));
+    $('wallet-mutes').hidden = groupView || !address($('address').value);
+  }
+
+  function paintMask(next) {
+    mask = next;
+    for (const node of $('actions').children) node.setAttribute('aria-pressed', String(!!(mask & Number(node.dataset.bit))));
+    for (const node of $('presets').children) node.setAttribute('aria-pressed', String(mask === Number(node.dataset.mask)));
+  }
+
+  function pressed(node) {
+    return node.getAttribute('aria-pressed') === 'true';
+  }
+
+  function chainState() {
+    $('all').setAttribute('aria-pressed', String(![...$('chains').children].some(pressed) && !$('extra').value.trim()));
+  }
+
+  function fillRule(value) {
+    const r = value || db.groups[fallback()]?.rule || blank;
+    paintMask(r.mask);
+    for (const key of numbers) $(key).value = r[key];
+    for (const node of $('chains').children) node.setAttribute('aria-pressed', String(r.chains.includes(node.dataset.chain)));
+    $('extra').value = r.chains.filter(c => !networks.includes(c)).join(', ');
+    chainState();
+    $('pin').checked = r.pin;
+    $('color').value = r.color;
+    $('picker').value = r.color || '#61cf91';
+    $('sound').value = r.sound;
+  }
+
+  function readRule() {
+    if (!explicit) return null;
+    const chains = [...$('chains').children].filter(pressed).map(node => node.dataset.chain);
+    chains.push(...$('extra').value.trim().toLowerCase().split(/[\s,，]+/).filter(Boolean));
+    const values = {};
+    for (const key of numbers) {
+      const input = $(key);
+      values[key] = input.value === '' && !input.validity.badInput ? 0 : input.valueAsNumber;
+    }
+    return rule({ mask, ...values, chains, color: $('color').value.trim(), sound: $('sound').value, pin: $('pin').checked });
+  }
+
+  function heading() {
+    const group = db.groups[selected];
+    $('heading').textContent = groupView
+      ? (group ? t('Group ', '分组 ') + '#' + (selected + 1) : t('New group', '新建分组'))
+      : (selected ? db.labels[selected] || short(selected) : t('New wallet', '新建钱包'));
+    $('order').hidden = !groupView || !group;
+    $('up').disabled = stale || selected === 0;
+    $('down').disabled = stale || selected === db.groups.length - 1;
+    $('native').hidden = !groupView || !group?.native;
+    if (groupView) memberList();
+    source();
+  }
+
+  function select(groups, key) {
+    if (groupView !== groups) {
+      $('search').value = '';
+      $('only').checked = false;
+    }
+    groupView = groups;
+    selected = key;
+    const group = groups && db.groups[key];
+    const current = groups ? group?.rule : db.personal[key];
+    explicit = !!current;
+    dirty = false;
+    $('group').hidden = !groups;
+    $('wallet').hidden = groups;
+    $('name').value = group?.name || '';
+    $('members').value = group ? group.members.join('\n') : '';
+    $('address').value = groups ? '' : key;
+    $('address').readOnly = !groups && !!key;
+    $('label').value = groups ? '' : db.labels[key] || '';
+    fillRule(current);
+    heading();
+    directory();
+    $('editor').scrollTop = 0;
+    status(t('Saved locally', '本地存储') + ' · r' + db.rev);
+  }
+
+  function navigate(groups, key) {
+    if (!canLeave()) return;
+    select(groups, key);
+    if (groups && key === -1) $('name').focus();
+    if (!groups && key === '') $('address').focus();
+  }
+
+  function edit(changedRule = false) {
+    if (changedRule) explicit = true;
+    dirty = true;
+    source();
+    status(t('Unsaved changes', '有未保存的修改'));
+  }
+
+  function language() {
+    document.documentElement.lang = zh ? 'zh-CN' : 'en';
+    document.title = t('Wallet rules', '钱包规则') + ' · better gmgn';
+    for (const [node, en] of translations) node.textContent = zh ? node.dataset.zh : en;
+    $('lang').textContent = zh ? 'English' : '中文';
+    $('lang').lang = zh ? 'en' : 'zh-CN';
+    $('preset').setAttribute('aria-label', t('Rule presets', '整条规则预设'));
+    $('picker').setAttribute('aria-label', t('Pick a color', '选取颜色'));
+    $('extra').placeholder = t('More chain IDs, comma-separated · 20 characters each, 32 networks total', '其他链名，逗号分隔 · 每个最多 20 位，共限 32 条链');
+    $('members').placeholder = t('One full address per line', '每行一个完整地址');
+    $('mute-search').placeholder = t('Search nickname, wallet, token, chain or CA', '搜索昵称、钱包、币名、链或 CA');
+    $('mute-filter').setAttribute('aria-label', t('Filter by chain', '按链筛选'));
+    for (const id of ['extra', 'members', 'mute-search']) $(id).setAttribute('aria-label', $(id).placeholder);
+    master();
+  }
+
+  function save(event) {
+    event.preventDefault();
+    try {
+      const value = readRule();
+      if (groupView) {
+        const group = db.groups[selected];
+        const title = name($('name').value);
+        const { members, badLine } = memberData();
+        check(!badLine, 'Invalid address on line ' + badLine, '地址无效，行号：' + badLine);
+        const groups = db.groups.slice();
+        const i = group ? selected : groups.length;
+        if (group?.rule && !value && !confirm(t('Remove the rule but keep this group?', '清除规则，但保留分组和成员？'))) return;
+        groups[i] = { name: title, members, native: !!group?.native, rule: value };
+        commit({ ...db, groups }, () => select(true, i));
+      } else {
+        const addr = wallet($('address').value);
+        check(selected === addr || !addresses.has(addr), 'Open the existing wallet first.', '请先打开已收录的钱包。');
+        const labels = { ...db.labels, [addr]: name($('label').value, true) };
+        const personal = { ...db.personal };
+        if (value) personal[addr] = value;
+        else {
+          if (personal[addr] && !confirm(t('Clear the personal rule and return to inheritance?', '清除个人规则并恢复继承？'))) return;
+          delete personal[addr];
+        }
+        commit({ ...db, labels, personal }, () => select(false, addr));
+      }
+    } catch (error) {
+      status(error.message, true);
+    }
+  }
+
+  function requireSaved() {
+    if (dirty) status(t('Save or discard the current draft first.', '请先保存或撤销当前修改。'), true);
+    return !dirty && !stale && !pending;
+  }
+
+  function move(by) {
+    const i = selected + by;
+    if (!requireSaved() || !db.groups[i]) return;
+    const groups = db.groups.slice();
+    [groups[i], groups[selected]] = [groups[selected], groups[i]];
+    commit({ ...db, groups }, () => select(true, i));
+  }
+
+  function removeGroup() {
+    const group = db.groups[selected];
+    if (!requireSaved() || !group) return;
+    if (!confirm(t('Delete this group and its rule? Personal rules stay.', '删除此分组及其规则？个人规则不受影响。') + '\n' + group.name)) return;
+    const groups = db.groups.filter((_, i) => i !== selected);
+    commit({ ...db, groups }, () => select(true, Math.min(selected, groups.length - 1)));
+  }
+
+  // Only replace GMGN membership. A local group with the same name is a separate group.
+  function snapshot(rows) {
+    check(Array.isArray(rows) && rows.length, 'Expected a non-empty GMGN export array.', '请导入非空的 GMGN 导出数组。');
+    const labels = { ...db.labels };
+    const native = new Map();
+    const imported = new Set();
+    let changedLabels = 0;
+    for (const [i, row] of rows.entries()) {
+      const addr = address(row?.address);
+      const memberships = row?.groups === undefined ? [] : row.groups;
+      check(addr && typeof row.name === 'string' && Array.isArray(memberships),
+        'Invalid GMGN row: ' + (i + 1), 'GMGN 数据无效，行号：' + (i + 1));
+      const label = name(row.name, true);
+      if (label && labels[addr] && labels[addr] !== label) changedLabels++;
+      labels[addr] = label || labels[addr] || '';
+      imported.add(addr);
+      for (const group of memberships) {
+        const title = name(group);
+        if (!native.has(title)) native.set(title, new Set());
+        native.get(title).add(addr);
+      }
+    }
+    const groups = [];
+    let removed = 0, removedRules = 0;
+    for (const group of db.groups) {
+      if (!group.native) groups.push(group);
+      else if (native.has(group.name)) {
+        groups.push({ ...group, members: [...native.get(group.name)] });
+        native.delete(group.name);
+      } else {
+        removed++;
+        if (group.rule) removedRules++;
+      }
+    }
+    for (const [title, members] of native) groups.push({ name: title, native: true, members: [...members], rule: null });
+    const summary = t(
+      'Replace the GMGN snapshot? ' + imported.size + ' wallets; ' + changedLabels + ' labels overwritten. Remove ' + removed + ' absent GMGN groups (' + removedRules + ' rules).',
+      '替换 GMGN 快照？导入 ' + imported.size + ' 个钱包，覆盖 ' + changedLabels + ' 个备注，删除快照中已不存在的 ' + removed + ' 个 GMGN 分组（含 ' + removedRules + ' 条规则）。');
+    return { next: { ...db, groups, labels }, summary };
+  }
+
+  function backup() {
+    if (dirty && !confirm(t('Back up saved rules only? Unsaved changes are excluded.', '只备份已保存的规则，不包含当前草稿，继续？'))) return;
+    const link = document.createElement('a');
+    const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
+    link.href = URL.createObjectURL(blob);
+    link.download = 'wallet-rules-r' + db.rev + '-' + new Date().toISOString().slice(0, 10) + '.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }
+
+  function transfer(restore) {
+    if (!requireSaved()) return;
+    const title = restore ? t('Restore JSON backup', '恢复 JSON 备份') : t('Import GMGN snapshot', '导入 GMGN 快照');
+    $('transfer-title').textContent = title;
+    $('transfer-help').textContent = restore
+      ? t('Replaces all wallet rules, labels, groups and the master switch. Back up first.', '将覆盖钱包规则、备注、分组和总开关，建议先备份。')
+      : t('Updates labels and replaces GMGN groups. Same-name GMGN rules, local groups and personal rules stay.', '更新备注并替换 GMGN 分组。保留同名 GMGN 规则、本地组及个人规则。');
+    $('file').value = '';
+    $('file').setAttribute('aria-label', title);
+    $('json').value = '';
+    $('json').placeholder = restore ? t('Paste backup JSON here', '在此粘贴备份 JSON') : '[{"address":"…","name":"…","groups":["…"]}]';
+    $('json').setAttribute('aria-label', t('Paste JSON', '粘贴 JSON'));
+    $('preview').textContent = t('Choose a local file or paste JSON.', '选择本地文件，或粘贴 JSON。');
+    $('apply').disabled = false;
+    $('apply').textContent = t('Review →', '核对 →');
+    $('apply').onclick = () => {
+      try {
+        const parsed = JSON.parse($('json').value.trim());
+        let next, summary;
+        if (restore) {
+          next = config(parsed);
+          const count = Object.keys(next.personal).length;
+          summary = t('Overwrite all wallet rules with this backup? ' + next.groups.length + ' groups, ' + count + ' personal rules.',
+            '用备份覆盖全部钱包规则？含 ' + next.groups.length + ' 个分组、' + count + ' 条个人规则。');
+        } else {
+          ({ next, summary } = snapshot(parsed));
+        }
+        $('preview').textContent = summary;
+        if (!confirm(summary + '\n' + $('transfer-help').textContent)) return;
+        $('transfer').close();
+        commit(next, () => {
+          $('search').value = '';
+          $('only').checked = false;
+          select(true, db.groups.length ? 0 : -1);
+        });
+      } catch (error) {
+        $('preview').textContent = error instanceof SyntaxError ? t('Invalid JSON.', 'JSON 格式错误。') : error.message;
+      }
+    };
+    $('transfer').showModal();
+  }
+
+  $('file').addEventListener('change', async () => {
+    const file = $('file').files[0];
+    if (!file) return;
+    $('apply').disabled = true;
+    $('json').value = '';
+    try {
+      check(file.size <= 20 * 1024 * 1024, 'File exceeds 20 MB.', '文件超过 20 MB。');
+      const text = await file.text();
+      if ($('file').files[0] === file) {
+        $('json').value = text;
+        $('preview').textContent = file.name;
+      }
+    } catch (err) {
+      if ($('file').files[0] === file) $('preview').textContent = err.message;
+    } finally {
+      if ($('file').files[0] === file) $('apply').disabled = false;
+    }
+  });
+  $('json').addEventListener('input', () => {
+    $('file').value = '';
+    $('apply').disabled = false;
+    $('preview').textContent = '';
+  });
+  $('cancel').onclick = () => $('transfer').close();
+  $('import').onclick = () => transfer(false);
+  $('restore').onclick = () => transfer(true);
+  $('export').onclick = backup;
+  $('reload').onclick = () => {
+    if (!canLeave()) return;
+    dirty = false;
+    location.reload();
+  };
+  $('lang').onclick = async () => {
+    $('lang').disabled = true;
+    try {
+      await storage.set({ [LANG]: zh ? 'en' : 'zh' });
+      zh = !zh;
+      language();
+      directory();
+      heading();
+      if (stale) conflict();
+      status(dirty ? t('Unsaved changes', '有未保存的修改') : 'r' + db.rev);
+    } catch (err) {
+      status(err.message, true);
+    } finally {
+      $('lang').disabled = false;
+    }
+  };
+  $('enabled').onchange = () => commit({ ...db, enabled: $('enabled').checked });
+  $('up').onclick = () => move(-1);
+  $('down').onclick = () => move(1);
+  $('delete').onclick = removeGroup;
+  $('wallets').onclick = () => { if (groupView) navigate(false, addresses.values().next().value || ''); };
+  $('groups').onclick = () => { if (!groupView) navigate(true, db.groups.length ? 0 : -1); };
+  $('search').oninput = directory;
+  $('only').onchange = directory;
+  $('new').onclick = () => {
+    const query = $('search').value.trim();
+    if (!canLeave()) return;
+    $('search').value = '';
+    $('only').checked = false;
+    select(groupView, groupView ? -1 : address(query));
+    if (groupView) {
+      $('name').value = query;
+      $('name').focus();
+      if (query) edit();
+    } else if (!selected) {
+      $('address').focus();
+    }
+  };
+  $('search').addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    const first = $('list').querySelector('button');
+    if (!groupView && address($('search').value)) $('new').click();
+    else if (first) first.click();
+    else $('new').click();
+  });
+  $('existing').onclick = () => navigate(false, address($('address').value));
+  $('form').addEventListener('submit', save);
+  $('form').addEventListener('input', event => {
+    const input = event.target;
+    if (input === $('preset')) return;
+    if (input === $('members')) memberList();
+    if (input === $('address') && !explicit) fillRule();
+    if (input === $('picker')) $('color').value = input.value;
+    if (input === $('color') && /^#[a-f0-9]{6}$/i.test(input.value)) $('picker').value = input.value;
+    if (input === $('extra')) chainState();
+    edit(!!input.closest('section'));
+  });
+  $('reset').onclick = () => { if (canLeave()) select(groupView, selected); };
+  $('preset').onchange = () => {
+    const presets = {
+      pass: {}, early: { mask: 1, age: 30 }, large: { mask: 3, min: 1000 },
+      exit: { mask: 12, min: 5000, pin: true }, block: { mask: 0 }
+    };
+    const preset = presets[$('preset').value];
+    $('preset').value = '';
+    if (!preset || !confirm(t('Replace all filters and alerts in this draft? Save to apply.',
+      '替换草稿中的所有过滤条件和提醒设置？点击保存后才生效。'))) return;
+    fillRule({ ...blank, ...preset });
+    edit(true);
+  };
+  $('mode').onclick = () => {
+    explicit = !explicit;
+    if (!explicit) fillRule();
+    edit();
+  };
+  for (const node of $('actions').children) node.onclick = () => {
+    paintMask(mask ^ Number(node.dataset.bit));
+    edit(true);
+  };
+  for (const node of $('presets').children) node.onclick = () => {
+    paintMask(Number(node.dataset.mask));
+    edit(true);
+  };
+  for (const chain of networks) {
+    const node = button(chain.toUpperCase(), () => {
+      node.setAttribute('aria-pressed', String(!pressed(node)));
+      chainState();
+      edit(true);
+    });
+    node.dataset.chain = chain;
+    $('chains').append(node);
+  }
+  $('all').onclick = () => {
+    for (const node of $('chains').children) node.setAttribute('aria-pressed', 'false');
+    $('extra').value = '';
+    chainState();
+    edit(true);
+  };
+  $('unset').onclick = () => {
+    $('color').value = '';
+    $('picker').value = '#61cf91';
+    edit(true);
+  };
+  window.addEventListener('beforeunload', event => {
+    if (dirty || pending) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+  });
+
+  shell.inert = true;
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes[MUTES]) loadMutes(changes[MUTES].newValue);
+  });
+  try {
+    const stored = await storage.get([KEY, LANG, MUTES]);
+    if (!mutedPairs) loadMutes(stored[MUTES]); // A change during the initial read wins.
+    zh = stored[LANG] === 'zh';
+    db = stored[KEY] === undefined ? empty : config(stored[KEY]);
+    language();
+    indexWallets();
+    const direct = address(params.get('wallet'));
+    select(false, params.has('wallet') ? direct : addresses.values().next().value || '');
+    if (!direct && params.has('wallet')) status(t('Invalid wallet link.', '钱包链接中的地址无效。'), true);
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes[KEY]) return;
+      try {
+        const updated = config(changes[KEY].newValue);
+        if (same(updated, db) || same(updated, pending)) return;
+      } catch { /* Invalidated or removed: never overwrite it. */ }
+      conflict();
+    });
+  } catch (error) {
+    conflict();
+    $('conflict-text').textContent = t('Cannot load rules. No data changed. ', '无法载入规则，未更改任何数据。') + error.message;
+    $('export').disabled = true;
+    $('lang').disabled = true;
+    document.querySelector('.wr-workspace').inert = true;
+  } finally {
+    shell.inert = false;
+  }
+}

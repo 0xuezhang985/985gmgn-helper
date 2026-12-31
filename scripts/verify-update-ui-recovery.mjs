@@ -35,11 +35,13 @@ try {
     }},storage:{local:{get:(defaults,cb)=>cb(typeof defaults==='object'?defaults:{}),set:(_s,cb)=>{writes++;cb?.();}},onChanged:{addListener:()=>{}}},tabs:{create:({url})=>{window.lastOpened=url;opened++;}}};
   ` });
   await page.addScriptTag({ content: read('buy-strategies.js') });
-  await page.addScriptTag({ content: read('popup.js') });
+  // Only the test page needs to re-run the scoped popup initialization.
+  await page.addScriptTag({ content: read('popup.js').replace('initializeUpdateState();',
+    'initializeUpdateState(); window.updaterFixture = { initializeUpdateState, renderUpdateState, get loading(){return historyLoading;}, get status(){return currentUpdateState.status;} };') });
   await page.waitForFunction(() => document.querySelector('#update-status').textContent.includes('超时'));
   assert.equal(await page.locator('#check-update').innerText(), '重新检查');
   assert.equal(await page.locator('#check-update').isEnabled(), true);
-  assert.equal(await page.evaluate(() => currentUpdateState.status), 'error');
+  assert.equal(await page.evaluate(() => updaterFixture.status), 'error');
   assert.equal(await page.evaluate(() => opened + writes + reloads), 0);
   pass('初始化检查超时后恢复按钮，不误报未安装、不自动打开网页或修改设置');
 
@@ -56,7 +58,7 @@ try {
   pass('后台消息通道中断显示可重试错误，不引导用户误重装');
 
   for (const cacheMode of ['error', 'hang']) {
-    await page.evaluate(async value => { window.cacheMode = value; mode = 'ok'; await initializeUpdateState(); }, cacheMode);
+    await page.evaluate(async value => { window.cacheMode = value; mode = 'ok'; await updaterFixture.initializeUpdateState(); }, cacheMode);
     assert.match(await page.locator('#update-status').innerText(), /已是最新版/);
     assert.equal(await page.locator('#check-update').isEnabled(), true);
   }
@@ -77,10 +79,10 @@ try {
   }
   pass('无效响应不是成功，明确缺少更新器才显示安装入口');
 
-  await page.evaluate(() => { mode = 'ok'; renderUpdateState(latest); mode = 'hang'; });
+  await page.evaluate(() => { mode = 'ok'; updaterFixture.renderUpdateState(latest); mode = 'hang'; });
   await page.locator('#update-history summary').click();
   await page.waitForFunction(() => document.querySelector('#history-status').textContent.includes('超时'));
-  assert.equal(await page.evaluate(() => historyLoading), false);
+  assert.equal(await page.evaluate(() => updaterFixture.loading), false);
   assert.match(await page.locator('#history-status').innerText(), /重新展开可重试/);
   assert.deepEqual(errors, []);
   assert.equal(await page.evaluate(() => writes + reloads), 0);

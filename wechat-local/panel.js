@@ -7,10 +7,17 @@ const strings={
  title:['Local WeChat','本机微信'],close:['Close','关闭'],install:['Setup · SKILL.md ↗','安装 · SKILL.md ↗'],
  column:['985 column','985 显示列'],where:['Show in','显示位置'],sources:['Match any source','消息来源 · 满足任一项'],
  groups:['Groups','群聊'],whole:['Whole group','整群'],speakers:['Recent speakers','近期发言人'],
- pickerHint:['Click a group name to pick members. Counts and lists include only identifiable recent speakers.','点击群名展开选人。人数和列表仅含最近发过言且可识别的成员。'],
+ pickerHint:['Search a name to follow across groups, or open a group to select members there.','直接搜名字可跨群跟人，点群名可只选该群成员。'],
+ remember:['Keep a local speaker directory for 30 days','本机记住近期发言人 30 天'],
+ forget:['Turning this off and saving removes the local alias directory. No message text is saved.','关闭并保存会清除本机姓名与群名索引，不保存聊天正文。'],
  globalPeople:['Follow across groups','跨群跟人'],membersOnly:['Selected only','只看指定成员'],
  global:['Global · all groups','全局 · 所有群'],none:['Deselect all','取消所有'],picked:['Selected speakers','已选发言人'],
- find:['Search groups','搜索近期活跃群'],findPerson:['Search by name or ID','搜索发言人或 ID'],remove:['Remove','取消'],
+ find:['Search names, aliases or groups','搜索名字、曾用名或群名'],
+ hitScope:['Select to follow across groups','勾选即跨群跟人'],
+ mode:['Alert mode','提醒方式'],all:['All messages','全部消息'],focus:['All · Priority','全部 · 重点'],quiet:['All · Quiet','全部 · 静默'],hot:['CA · Priority','CA · 强提醒'],ca:['CA only','仅 CA'],first:['New CA only','仅首见 CA'],
+ priority:['Priority','重点'],newCA:['New CA','首见'],
+ ruleHelp:['Priority adds a visual alert. New CA means unseen in the local group index while monitoring.','重点和强提醒会弹出提示；首见按本机监听到的所有群去重。'],
+ firstWarning:['New CA rules paused. Requires local reader 1.3.0.','首见规则暂不可用，请将本机读取器升级至 1.3.0。'],findPerson:['Search by name or ID','搜索发言人或 ID'],remove:['Remove','取消'],
  globalHint:['Global speakers: all groups, no private chats. No need to select a group.','全局发言人覆盖所有群，不含私聊，无需勾选整群。'],
  roomHint:['Picks apply to this group only. Global rules still apply.','在此勾选的成员仅限本群，全局规则仍生效。'],
  coveredHint:['Whole group selected. Picking a member turns it off and keeps existing speaker rules.','已选整群。勾选成员会取消整群，保留已有选人规则。'],
@@ -38,11 +45,18 @@ const strings={
  context:['Context','上下文'],collapse:['Collapse','收起'],noEarlier:['No earlier messages from this group in memory.','内存中没有此群更早的消息。'],
  copyCard:['Copy text','复制正文'],now:['Just now','刚刚'],
  copy:['Copy','复制'],copied:['Copied','已复制'],manual:['Select to copy','请手动复制'],
+ trade:['↗ Trade','↗ 交易'],tradeHint:['Open token page · no order is placed','跳转交易页，不会自动下单'],
+ marketCap:['MC','市值'],capNote:['Last known market cap, not a live quote','最近获取的市值，非实时行情'],
+ chooseChain:['Choose chain','请选择链'],chooseWallet:['View wallet on','查看钱包 · 请选择链'],
+ tradeError:['Could not open. Try again.','跳转失败，请重试'],
 };
 let lang='',state='',dirty=false,saving=false,initialized=false,feedback='',colSig='';
 let items=[],lastSize=-1,timeTimer,feedObserver;
 const avatars=new Map(),expanded=new Set();
 let rooms=new Map(),members=[],peopleReady=false,selected=new Set(),people=new Map();
+let directory=[],firstReady=false,searchIndex=[],matchingIds=null;
+const fold=s=>String(s).normalize('NFKC').toLowerCase().replace(/[\s\u200b-\u200d\ufe0f]+/g,'');
+const modes=['all','focus','quiet','hot','ca','first'];
 let scope=''; // Closed, a room digest, or '*' for the explicit cross-group picker.
 const memberNames=new Map(),roomCounts=new Map(),duplicateNames=new Set();
 const t=key=>strings[key]?.[lang==='zh'?1:0]||'';
@@ -91,7 +105,7 @@ function unselectWhole(room){
  const input=$('whole-'+room);
  input.checked=false;input.disabled=!rooms.has(room);
 }
-function personChoice(id,room,name) {
+function personChoice(id,room,name,groupHint='') {
  const key=keyOf(id,room),covered=room!=='*' && people.has(keyOf(id,'*'))?t('byGlobal'):'';
  const label=document.createElement('label'),input=document.createElement('input'),text=document.createElement('span');
  input.type='checkbox';input.value=id;input.checked=people.has(key);
@@ -103,11 +117,19 @@ function personChoice(id,room,name) {
    }else people.delete(key);
    input.disabled=!!covered && !input.checked;
    changed();summary();
+   for(const other of document.querySelectorAll('#matches input,#people input')){
+     if(other!==input && other.value===id && other.dataset.scope===room)other.checked=input.checked;
+   }
+   if(room==='*' && scope && scope!=='*')renderPeople();
+   if(!groupHint && matchingIds)renderMatches();
  };
+ input.dataset.scope=room;
  text.className='name';text.textContent=name;text.dir='auto';
  const suffix=covered?covered+' · '+tail(id):tail(id);
- label.title=name+' · '+suffix;
- label.append(input,text,el('span','tail',suffix));
+ label.title=[name,groupHint,suffix].filter(Boolean).join(' · ');
+ label.append(input,text);
+ if(groupHint)label.append(el('span','groupHint',groupHint));
+ label.append(el('span','tail',suffix));
  if(covered)label.className='covered';
  return label;
 }
@@ -140,14 +162,54 @@ function toggleScope(room,event){
  else if(scope)$('memberPicker').scrollIntoView({block:'nearest'});
  if(scope && event.detail===0)$('personSearch').focus({preventScroll:true});
 }
+// Index by account, not nickname. Preserve distinct people with identical display names.
+function indexSpeakers(){
+ const index=new Map();
+ const retained=[...people.values()].filter(p=>p.name && p.room==='*');
+ for(const m of [...retained,...directory,...members]){
+   if(!index.has(m.id))index.set(m.id,{id:m.id,names:new Set(),groups:new Set()});
+   const row=index.get(m.id);
+   row.names.add(m.name);
+   const g=rooms.get(m.room)||m.group;
+   if(g)row.groups.add(g);
+ }
+ searchIndex=[...index.values()].map(({id,names,groups})=>({
+   id,names:[...names].reverse().map(name=>({name,term:fold(name)})),group:[...groups].reverse().join(' / ')
+ }));
+}
+function renderMatches(){
+ const q=fold($('search').value),out=document.createDocumentFragment();
+ let count=0;
+ matchingIds=null;
+ if(q && peopleReady){
+   const hits=[];
+   for(const row of searchIndex){
+     const alias=row.names.find(a=>a.term.includes(q));
+     if(!alias && !row.id.includes(q))continue;
+     const term=alias?.term||'';
+     hits.push({row,alias,rank:term===q?0:term.startsWith(q)?1:2});
+   }
+   hits.sort((a,b)=>a.rank-b.rank);
+   count=hits.length;
+   if(count)matchingIds=new Set(hits.map(h=>h.row.id));
+   for(const {row,alias} of hits.slice(0,100)){
+     const names=[...new Set([alias?.name,row.names[0].name].filter(Boolean))];
+     out.append(personChoice(row.id,'*',names.join(' / '),row.group));
+   }
+ }
+ $('hitCount').textContent=(lang==='zh'?'发言人 ':'Speakers ')+count+(count>100?' · '+(lang==='zh'?'前 100':'Top 100'):'');
+ $('matches').replaceChildren(out);
+ $('hits').hidden=!count;
+}
 function renderRooms(){
  // A snapshot can move newly selected groups to the top while a picker is open.
  const list=$('roomList'),picker=$('memberPicker'),y=picker.offsetTop-list.scrollTop;
  const inView=scope && y<list.clientHeight && y+picker.offsetHeight>0;
- const q=$('search').value.trim().toLowerCase(),fragment=document.createDocumentFragment();
+ renderMatches();
+ const q=fold($('search').value),fragment=document.createDocumentFragment();
  for(const id of new Set([...selected,...rooms.keys(),...roomCounts.keys()])){
    const name=roomName(id);
-   if(q && !name.toLowerCase().includes(q) && !id.toLowerCase().includes(q))continue;
+   if(q && !fold(name).includes(q) && !id.toLowerCase().includes(q))continue;
    const input=el('input','whole'),label=el('label','',t('whole'));
    input.type='checkbox';input.id='whole-'+id;input.value=id;
    input.checked=selected.has(id);input.disabled=!input.checked && !rooms.has(id);
@@ -170,7 +232,8 @@ function renderRooms(){
    button.onclick=e=>toggleScope(id,e);
    fragment.append(input,label,button);
  }
- showList('rooms',fragment,q?'notFound':'noRooms');
+ if(!fragment.childNodes.length && !$('hits').hidden)$('rooms').replaceChildren();
+ else showList('rooms',fragment,q?'notFound':'noRooms');
  showScope(peopleReady && scope && scopeButton(scope)?scope:'');
  if(inView && scope)list.scrollTop=picker.offsetTop-y;
 }
@@ -182,13 +245,22 @@ function coverage(id,room) {
 }
 function renderPeople(){
  if(!scope){$('people').replaceChildren();return;}
- const room=scope,q=$('personSearch').value.trim().toLowerCase();
+ const room=scope,q=fold($('personSearch').value);
  const visible=new Map(),affiliations=new Map(),fragment=document.createDocumentFragment();
  for(const [key,p] of people){
    if(p.room===room && memberNames.has(key))visible.set(p.id,memberNames.get(key));
  }
+ if(room==='*' && q){
+   for(const row of searchIndex){
+     const hit=row.names.find(a=>a.term.includes(q));
+     if(!hit && !row.id.includes(q))continue;
+     visible.set(row.id,hit?.name||row.names[0].name);
+     if(row.group)affiliations.set(row.id,new Set([row.group]));
+   }
+ }
  for(const m of members){
    if(room!=='*' && room!==m.room)continue;
+   if(room==='*' && q)continue;
    if(room==='*' && rooms.has(m.room)){
      if(!affiliations.has(m.id))affiliations.set(m.id,new Set());
      affiliations.get(m.id).add(roomName(m.room));
@@ -197,7 +269,7 @@ function renderPeople(){
    if(!visible.has(m.id) || (q && m.name.toLowerCase().includes(q)))visible.set(m.id,m.name);
  }
  for(const [id,name] of visible){
-   if(q && !name.toLowerCase().includes(q) && !id.toLowerCase().includes(q))continue;
+   if(q && !fold(name).includes(q) && !id.toLowerCase().includes(q))continue;
    const groupNames=[...(affiliations.get(id)||[])];
    const display=groupNames.length?name+' · '+groupNames.join(' / '):name;
    fragment.append(personChoice(id,room,display));
@@ -211,27 +283,48 @@ function summary(){
  $('scopeHint').textContent=t(scope==='*'?'globalHint':whole?'coveredHint':'roomHint');
  $('scopeHint').classList.toggle('covered',whole);
  $('membersOnly').hidden=!whole;
+ $('firstWarning').hidden=firstReady || ![...people.values()].some(p=>p.mode==='first');
+ $('ruleHelp').hidden=!people.size;
+ $('ruleHelp').textContent=t('ruleHelp');
+ const board=$('picked'),y=board.scrollTop;
+ const shown=matchingIds?[...people].filter(([,p])=>matchingIds.has(p.id)):people;
  const fragment=document.createDocumentFragment();
- for(const [key,{id,room}] of people){
+ if(board.contains(document.activeElement) && document.activeElement.tagName==='SELECT' && board.children.length===people.size && [...board.children].every(el=>people.has(el.dataset.key)))return;
+ for(const [key,rule] of shown){
+   const {id,room}=rule;
    const button=document.createElement('button'),text=document.createElement('span');
    const covered=coverage(id,room);
-   const name=memberNames.get(key)||t('inactivePerson');
-   text.className='name';text.textContent=name+' '+tail(id)+' · '+roomName(room);
+   const name=memberNames.get(key)||rule.name||t('inactivePerson');
+   text.className='name';text.textContent=name+' '+tail(id)+(room==='*'?'':' · '+roomName(room));
    if(covered){text.textContent+=' · '+covered;button.className='covered';}
    button.title=t('remove')+': '+text.textContent;
    button.setAttribute('aria-label',button.title);
    button.append(text);
-   button.onclick=()=>{people.delete(key);changed();renderPeople();summary();};
-   fragment.append(button);
+   button.onclick=()=>{people.delete(key);changed();renderPeople();renderMatches();summary();};
+   const line=el('div','rule'),select=el('select','mode');
+   line.dataset.key=key;
+   select.setAttribute('aria-label',name+' · '+t('mode'));
+   for(const mode of modes)select.add(new Option(t(mode),mode));
+   select.value=rule.mode||'all';select.dataset.mode=select.value;
+   select.onchange=()=>{
+     people.get(key).mode=select.value;select.dataset.mode=select.value;
+     $('firstWarning').hidden=firstReady || ![...people.values()].some(p=>p.mode==='first');
+     changed();
+   };
+   line.append(button,select);
+   fragment.append(line);
  }
- $('picked').replaceChildren(fragment);
- $('picked').hidden=!people.size;
+ board.replaceChildren(fragment);board.scrollTop=y;
+ $('picked').hidden=!board.children.length;
 }
 function sources(m){
  rooms=new Map((m.rooms||[]).map(r=>[r.id,r.name]));
  const names=new Set();
  duplicateNames.clear();
  for(const name of rooms.values()){if(names.has(name))duplicateNames.add(name);names.add(name);}
+ if(Array.isArray(m.catalog))directory=m.catalog;
+ if(m.options.remember===false && !dirty)for(const rule of people.values())delete rule.name;
+ firstReady=m.firstReady===true;
  members=m.members||[];
  peopleReady=m.peopleReady===true;
  memberNames.clear();roomCounts.clear();
@@ -240,6 +333,11 @@ function sources(m){
    memberNames.set(keyOf(id,room),name);
    if(!memberNames.has(keyOf(id,'*')))memberNames.set(keyOf(id,'*'),name);
  }
+ for(let i=directory.length-1;i>=0;i--){
+   const m=directory[i],global=keyOf(m.id,'*');
+   if(!memberNames.has(global))memberNames.set(global,m.name);
+ }
+ indexSpeakers();
  $('globalPeople').disabled=!peopleReady;
  $('pickerHint').hidden=!peopleReady;
  $('upgrade').hidden=peopleReady;
@@ -251,8 +349,8 @@ function settingsView(m){
  const rebuild=!initialized || (!dirty && !saving);
  if(rebuild){
    selected=new Set(prefs.ids);
-   people=new Map((prefs.people||[]).map(({id,room})=>[keyOf(id,room),{id,room}]));
-   for(const k of ['monitor','gmgn','paused','caOnly'])$(k).checked=!!prefs[k];
+   people=new Map((prefs.people||[]).map(({id,room,mode,name})=>[keyOf(id,room),{id,room,mode:mode||'all',name}]));
+   for(const k of ['monitor','gmgn','paused','caOnly','remember'])$(k).checked=!!prefs[k];
    $('addresses').value=(prefs.addresses||[]).join('\n');
    countAddresses();
  }
@@ -343,8 +441,92 @@ function cardHeader(item,group){
  const menu=el('details','more'),more=el('summary','','…');
  menu.name='card-actions';more.setAttribute('aria-label',t('more'));
  menu.append(more,copyButton('copy-card',group.map(row=>row.text).join('\n'),'copyCard'));
- by.append(slot,who,timestamp(item.ts),menu);
+ by.append(slot,who);
+ if(item.mode==='focus'||item.mode==='hot')by.append(el('strong','priority',t('priority')));
+ if(item.mode==='first')by.append(el('strong','fresh',t('newCA')));
+ by.append(timestamp(item.ts),menu);
  return by;
+}
+const trades=new Map(),coins=new Map(),visibleRows=new Set();
+const coinKey=ca=>/^0x/i.test(ca)?ca.toLowerCase():ca;
+const compactUSD=new Intl.NumberFormat('en-US',{notation:'compact',maximumSignificantDigits:3});
+let watched='';
+function syncVisible(){
+ const cas=[...new Set(Array.from(visibleRows,row=>coinKey(row.dataset.ca)))].sort();
+ const key=cas.join(',');
+ if(watched===key)return;
+ watched=key;
+ for(const ca of coins.keys())if(!cas.includes(ca))coins.delete(ca);
+ port.postMessage({type:'visible-coins',cas});
+}
+const coinObserver=role==='feed'?new IntersectionObserver(entries=>{
+ for(const {target,isIntersecting} of entries){
+   if(isIntersecting && target.isConnected)visibleRows.add(target);else visibleRows.delete(target);
+ }
+ syncVisible();
+},{root:$('feed'),rootMargin:'100px'}):null;
+function drawCoins(row){
+ const box=row.querySelector('.ca-coins'),list=coins.get(coinKey(row.dataset.ca))||[];
+ box.replaceChildren();
+ box.hidden=!list.length;
+ for(const item of list){
+   const symbol=item.symbol.replace(/^\$+/,''),name=item.name||symbol;
+   const line=el('div','ca-coin'),logo=el('span','coin-logo',Array.from(symbol||name)[0]||'·');
+   if(item.logo){
+     const img=el('img');img.alt='';img.referrerPolicy='no-referrer';img.loading='lazy';
+     img.onerror=()=>img.remove();img.src=item.logo;logo.append(img);
+   }
+   const ticker=el('b','',symbol?'$'+symbol:name);
+   const cap=el('strong','',t('marketCap')+' '+(item.mc?'$'+compactUSD.format(item.mc):'—'));
+   cap.title=t('capNote');
+   const label=el('span','coin-name',name);
+   ticker.title=ticker.textContent;label.title=name;
+   line.append(logo,ticker,el('small','',item.chain==='robinhood'?'RH':item.chain.toUpperCase()),label,cap);
+   box.append(line);
+ }
+}
+function paintTrade(row){
+ const ca=row.dataset.ca,state=trades.get(ca);
+ const button=row.querySelector('.ca-trade'),options=row.querySelector('.ca-options');
+ button.disabled=!!state?.busy;
+ button.textContent=state?.busy?'…':t('trade');
+ options.replaceChildren();
+ if(state?.failed)options.textContent=t('tradeError');
+ if(state?.chains){
+   options.append(el('span','',t(state.wallet?'chooseWallet':'chooseChain')));
+   for(const chain of state.chains){
+     const choice=el('button','',chain.toUpperCase());
+     choice.onclick=e=>requestTrade(e,ca,chain);
+     options.append(choice);
+   }
+ }
+ options.hidden=!options.childNodes.length;
+}
+function setTrade(ca,state){
+ if(state)trades.set(ca,state);else trades.delete(ca);
+ for(const row of $('stream').querySelectorAll('.ca-row'))if(row.dataset.ca===ca)paintTrade(row);
+ size();
+}
+function requestTrade(e,ca,chain){
+ if(!e.isTrusted || role!=='feed' || trades.get(ca)?.busy)return;
+ if(!chain && trades.get(ca)?.chains)return setTrade(ca,null);
+ setTrade(ca,{busy:true});
+ try{port.postMessage({type:'trade',ca,chain});}
+ catch{setTrade(ca,{failed:true});}
+}
+function appendCAs(parent,item){
+ for(const ca of item.cas||[]){
+   const row=el('div','ca-row'),trade=el('button','ca-trade'),options=el('div','ca-options');
+   row.dataset.ca=ca;
+   trade.title=t('tradeHint');
+   trade.onclick=e=>requestTrade(e,ca);
+   options.setAttribute('aria-live','polite');
+   row.append(el('div','ca-coins'),copyButton('ca',ca,'copy'),trade,options);
+   drawCoins(row);
+   paintTrade(row);
+   parent.append(row);
+   coinObserver.observe(row);
+ }
 }
 function contextRow(article,first,latest,timeline){
  const row=el('div','origin'),room=el('span','',latest.name),toggle=el('button','context');
@@ -356,6 +538,7 @@ function contextRow(article,first,latest,timeline){
    toggle.textContent=t(open?'collapse':'context');
    toggle.setAttribute('aria-expanded',String(open));
    earlier.hidden=!open;
+   for(const ca of earlier.querySelectorAll('.ca-row')){coinObserver.unobserve(ca);visibleRows.delete(ca);}
    earlier.replaceChildren();
    if(!open){expanded.delete(key);return;}
    expanded.add(key);
@@ -367,11 +550,13 @@ function contextRow(article,first,latest,timeline){
      meta.append(el('b','',item.sender||t('member')),timestamp(item.ts));
      const text=el('div','',item.text);text.dir='auto';
      earlier.append(meta,text);
+     appendCAs(earlier,item);
    }
    if(!earlier.childElementCount)earlier.textContent=t('noEarlier');
  }
  toggle.onclick=()=>{
    show(earlier.hidden);
+   if(earlier.hidden)syncVisible();
    earlier.scrollTop=earlier.scrollHeight;
    size();
  };
@@ -379,12 +564,13 @@ function contextRow(article,first,latest,timeline){
 }
 function feedView(){
  const feed=$('feed'),stream=$('stream'),top=feed.scrollTop,h=stream.scrollHeight;
+ coinObserver.disconnect();coinObserver.takeRecords();visibleRows.clear();
  const fragment=document.createDocumentFragment(),groups=[];
  // History arrives newest first. Keep arrival order for messages with identical timestamps.
  const timeline=items.slice().reverse().sort((a,b)=>a.ts-b.ts);
  let last,group;
  for(const item of timeline){
-   if(!last || item.room!==last.room || last.person!==item.person ||
+   if(!last || last.mode!==item.mode || item.room!==last.room || last.person!==item.person ||
       (!item.person && (!item.sender || item.sender!==last.sender)) ||
       item.ts-last.ts>600000 || group.length>=10){
      group=[];groups.push(group);
@@ -393,16 +579,18 @@ function feedView(){
  }
  for(const group of groups.reverse()){
    const latest=group.at(-1),article=el('article','card');
+   article.dataset.mode=latest.mode||'all';
    article.append(cardHeader(latest,group));
    contextRow(article,group[0],latest,timeline);
    for(const item of group){
      const body=el('div','body',item.text);body.dir='auto';
      article.append(body);
-     for(const ca of item.cas||[])article.append(copyButton('ca',ca,'copy'));
+     appendCAs(article,item);
    }
    fragment.append(article);
  }
  stream.replaceChildren(fragment);
+ if(!stream.querySelector('.ca-row'))syncVisible();
  feed.hidden=!groups.length;
  for(const box of stream.querySelectorAll('.earlier:not([hidden])'))box.scrollTop=box.scrollHeight;
  feed.scrollTop=top>5?top+stream.scrollHeight-h:0;
@@ -410,6 +598,16 @@ function feedView(){
 }
 function feedMessage(m){
  if(m.kind && m.kind!=='monitor')return;
+ if(m.type==='coin-meta'){
+   if(!items.some(item=>item.cas?.some(ca=>coinKey(ca)===m.ca)))return;
+   if(m.coins.length)coins.set(m.ca,m.coins);else coins.delete(m.ca);
+   for(const row of $('stream').querySelectorAll('.ca-row'))if(coinKey(row.dataset.ca)===m.ca)drawCoins(row);
+   size();return;
+ }
+ if(m.type==='trade'){
+   if(trades.get(m.ca)?.busy)setTrade(m.ca,m.failed||m.chains?m:null);
+   return;
+ }
  if(m.type==='avatar'){
    setAvatar(m.person,m.data);
    for(const slot of $('stream').querySelectorAll('.avatar')){
@@ -429,6 +627,7 @@ function feedMessage(m){
    items=[m.item,...items].slice(0,60);
  }else if(!languageChanged)return;
  const active=new Set(items.map(item=>item.key||item.id||item));
+ for(const ca of trades.keys())if(!items.some(item=>item.cas?.includes(ca)))trades.delete(ca);
  for(const key of expanded)if(!active.has(key))expanded.delete(key);
  const visiblePeople=new Set(items.map(item=>item.person));
  for(const person of avatars.keys())if(!visiblePeople.has(person))avatars.delete(person);
@@ -460,12 +659,13 @@ port.onMessage.addListener(m=>{
 port.onDisconnect.addListener(()=>{
  void chrome.runtime.lastError;
  clearInterval(timeTimer);feedObserver?.disconnect();avatars.clear();expanded.clear();
+ trades.clear();coins.clear();coinObserver?.disconnect();visibleRows.clear();
  window.removeEventListener('resize',size);
- items=[];members=[];rooms.clear();memberNames.clear();roomCounts.clear();duplicateNames.clear();people.clear();selected.clear();
+ items=[];members=[];directory=[];searchIndex=[];rooms.clear();memberNames.clear();roomCounts.clear();duplicateNames.clear();people.clear();selected.clear();
  document.body.replaceChildren();
 });
 if(settings){
- for(const id of ['monitor','gmgn','column','paused','caOnly'])$(id).onchange=()=>{
+ for(const id of ['monitor','gmgn','column','paused','caOnly','remember'])$(id).onchange=()=>{
    changed();$('column').disabled=!$('monitor').checked;
  };
  $('addresses').oninput=()=>{countAddresses();changed();};
@@ -482,12 +682,12 @@ if(settings){
    // Only edits made after this request should remain pending on acknowledgement.
    saving=true;dirty=false;$('save').disabled=true;reply('saving');
    port.postMessage({type:'save',ids:[...selected],people:[...people.values()],
-      caOnly:$('caOnly').checked,addresses:list,monitor:$('monitor').checked,gmgn:$('gmgn').checked,
+      remember:$('remember').checked,caOnly:$('caOnly').checked,addresses:list,monitor:$('monitor').checked,gmgn:$('gmgn').checked,
       column:$('column').value,paused:$('paused').checked});
  };
  $('search').oninput=()=>{
-   if(scope==='*')showScope('');
-   $('roomList').scrollTop=0;renderRooms();
+   if(scope)showScope('');
+   $('roomList').scrollTop=0;$('picked').scrollTop=0;renderRooms();
  };
  $('personSearch').oninput=()=>{$('people').scrollTop=0;renderPeople();};
  $('globalPeople').onclick=e=>toggleScope('*',e);

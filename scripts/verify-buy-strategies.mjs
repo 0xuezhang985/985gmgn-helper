@@ -85,7 +85,7 @@ try {
   await p.evaluate(({site,mode})=>{const root=document.querySelector('#root');root.setAttribute(site==='gmgn.ai'?'data-sentry-component':'data-edge-dock-panel',site==='gmgn.ai'?'WalletTrack':'track');root.dataset.mode=mode;}, {site,mode});
   // Use the real host scanner, not a direct api.scanBuys call.
   const declarations=`const settings={enableSpecialWallet:false,priorityBuyStrategies:window.cfg};const priorityPush=window.api;const specialWalletMap=new Map();let specialPinStrip=null;`;
-  const scanner=site==='gmgn.ai'?declarations+`const trackerCards=()=>[testRow];`+take('content.js','scanPinnedPush')
+  const scanner=site==='gmgn.ai'?declarations+`const trackerCards=()=>[testRow], mutedTrackerCard=()=>false, trackerTokenBlocked=()=>false;`+take('content.js','scanPinnedPush')
    :declarations+`const sidebarTrackLayout=()=>({list:document.querySelector('#root')});const sidebarTrackRows=()=>[testRow];const isTrackShellPage=()=>true;`+take('debot-content.js','scanSidebarFeatures');
   await p.addScriptTag({content:scanner});
   await p.evaluate(()=>{window.originalScan=api.scanBuys;api.scanBuys=()=>{};});
@@ -105,8 +105,15 @@ try {
   await p.waitForFunction(()=>!document.querySelector('.gdh-priority-push article'));await add(p,site,'live-fixture');await p.waitForTimeout(80);
   assert.equal(await p.locator('.gdh-priority-push article').count(),0);
   failWrite=true;await add(p,site,'retry-fixture');await p.waitForFunction(()=>document.querySelector('.gdh-priority-push header')?.textContent.includes('保存失败'));failWrite=false;
-  await p.evaluate(()=>api.scanBuys([testRow]));await p.waitForSelector('.gdh-priority-push article');
+  await p.evaluate(()=>{for(let i=0;i<20;i++)api.scanBuys([testRow]);});
+  await p.waitForTimeout(150);
+  assert.equal(await p.locator('.gdh-priority-push article').count(),0);
+  await p.locator('.gdh-priority-retry').click();await p.waitForSelector('.gdh-priority-push article');
+  failWrite=true;await add(p,site,'disabled-while-failed');await p.waitForSelector('.gdh-priority-retry');failWrite=false;
   await p.evaluate(()=>api.setContext(document.querySelector('#root'),40,new Map(),{}));assert.equal(await p.locator('.gdh-priority-push').count(),0);
+  await p.evaluate(()=>api.setContext(document.querySelector('#root'),40,new Map(),cfg));
+  assert.equal(await p.locator('.gdh-priority-retry').count(),0);
+  assert.equal(await p.locator('.gdh-priority-push article').count(),1);
   pass(`${site} 无特别关注也能策略置顶、SPA 点击不消失、刷新恢复、关闭同步与不复活、写失败重试`);
  }
  const p=await fixture('gmgn.ai');

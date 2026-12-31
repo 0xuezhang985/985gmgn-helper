@@ -192,7 +192,7 @@
       if (!['priority-push-list', 'priority-push-add', 'priority-push-dismiss', 'priority-push-clear'].includes(message?.type)) return;
       const site = sender.id === chrome.runtime.id && siteOf(sender.url);
       if (!site) { respond({ ok: false, error: '无效的提醒来源' }); return; }
-      queue = queue.then(async () => {
+      const operation = queue.then(async () => {
         const prefix = `${PREFIX}${site}:`;
         if (message.type === 'priority-push-clear') {
           // Same serialized queue as add/dismiss. Keep tombstones, never delete settings
@@ -246,7 +246,12 @@
         if (match) record.strategyMatch = match;
         await chrome.storage.local.set({ [key]: record });
         return { ok: true, record };
-      }).then(respond, (error) => respond({ ok: false, error: String(error?.message || error) }));
+      });
+      // A tab can disappear after its write. Its response channel must never
+      // reject the next tab's operation or prevent it from running.
+      queue = operation.catch(() => {});
+      operation.then(respond, (error) => respond({ ok: false, error: String(error?.message || error) }))
+        .catch(() => {}); // Receiver already disconnected.
       return true;
     });
     return;
@@ -359,44 +364,82 @@
       const sent = new Set();
       const pending = new Set();
       const failedCaptures = new Map();
+      const failedDismissals = new Map();
+      let failedClear = null;
+      const runtimeId = chrome.runtime?.id;
+      let stale = false;
+      const disconnected = cause => /receiving end does not exist|could not establish connection|message (?:port|channel) closed|port (?:is )?disconnected|后台未响应/i.test(cause?.message || '');
       const failure = (action, cause) => {
         const message = String(cause?.message || '');
         if (/NO_SPACE|disk full|no space left|磁盘空间/i.test(message)) return action + '：请释放系统盘空间后重试';
         if (/quota|QUOTA_BYTES|配额/i.test(message)) return action + '：扩展存储配额不足';
-        if (/context invalidated|receiving end|message port|connection|扩展连接失效/i.test(message)) return action + '：请重新加载扩展并刷新页面';
+        if (disconnected(cause)) return action + '：后台暂未连接';
         return action + '，请重试';
       };
-      let root = null, box = null, wallets = new Map(), dirty = true, page = 0, walletKey = '', error = '', offsetTop = '0px';
+      let root = null, box = null, wallets = new Map(), dirty = true, page = 0, walletKey = '', strategyError = '', offsetTop = '0px';
       const strategies = globalThis.GdhBuyStrategies?.create();
       const strategyPending = new Map();
       let strategyActive = false;
       let globalActive = false;
       let strategyGroups = new Set();
-      let clearing = false, view = {}, viewKey = '', minute = 0, language = 'en';
-      chrome.storage.local.get({ priorityStrategyLanguageV1: 'en' }).then(saved => {
+      let clearing = null, view = {}, viewKey = '', minute = 0, language = 'en';
+      function expired(cause) {
+        if (!stale && (/context invalidated/i.test(cause?.message || '') || (runtimeId && !chrome.runtime?.id))) {
+          stale = true; dirty = true;
+          strategyPending.clear();
+        }
+        return stale;
+      }
+      Promise.resolve().then(() => chrome.storage.local.get({ priorityStrategyLanguageV1: 'en' })).then(saved => {
         language = saved.priorityStrategyLanguageV1 === 'zh' ? 'zh' : 'en'; dirty = true; render();
       }).catch(() => {});
       const request = async (type, extra = {}) => {
-        const result = await chrome.runtime.sendMessage({ type, ...extra });
-        if (!result?.ok) throw new Error(result?.error || '扩展连接失效');
-        return result;
+        // Adds are idempotent by event ID; never replay a clear across newer trades.
+        const delays = type === 'priority-push-clear' ? [] : [250, 800];
+        for (let attempt = 0; ; attempt++) {
+          if (expired()) throw Error('Extension context invalidated');
+          if (type === 'priority-push-add' && sent.has(extra.id)) return { ok: true };
+          if (type === 'priority-push-add' && (clearing?.has(extra.id) || failedClear?.queued?.has(extra.id))) throw Error('清除中');
+          let result;
+          try {
+            result = await chrome.runtime.sendMessage({ type, ...extra });
+            if (typeof result?.ok !== 'boolean') throw Error('后台未响应');
+          } catch (cause) {
+            if (type === 'priority-push-add' && sent.has(extra.id)) return { ok: true };
+            if (expired(cause) || !disconnected(cause) || attempt >= delays.length) throw cause;
+            await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+            continue;
+          }
+          if (!result.ok) throw Error(result.error || '本地操作失败');
+          return result;
+        }
       };
+      function cancelQueued(ids) {
+        // These captures predate the user's clear. Never cancel newer arrivals.
+        for (const id of ids) { sent.add(id); failedCaptures.delete(id); }
+      }
       const remember = (record) => {
         if (!record?.id) return;
         failedCaptures.delete(record.id);
         sent.add(record.id);
-        if (record.dismissed) records.delete(record.id);
-        else records.set(record.id, record);
+        if (record.dismissed) {
+          records.delete(record.id);
+          failedDismissals.delete(record.id);
+          if (failedClear?.ids.delete(record.id) && !failedClear.ids.size) {
+            if (failedClear.queued) cancelQueued(failedClear.queued);
+            failedClear = null;
+          }
+        } else records.set(record.id, record);
         dirty = true;
       };
-      let readFailed = false, retrying = false;
+      let readFailed = '', retrying = false;
       async function loadRecords() {
         try {
           const { records: list } = await request('priority-push-list');
           for (const record of list || []) if (!sent.has(record.id)) remember(record);
-          readFailed = false; error = '';
+          readFailed = '';
         } catch (cause) {
-          readFailed = true; error = failure('读取本地提醒失败', cause);
+          readFailed = failure('读取本地提醒失败', cause);
         } finally { dirty = true; render(); }
       }
       let ready = loadRecords();
@@ -406,7 +449,8 @@
         if (!dirty && (!box || box.isConnected)) return;
         const active = [...records.values()].filter((record) => record.strategy ? (record.strategyGlobal ? globalActive : strategyGroups.has(record.strategyGroup || 'legacy')) : wallets.get(record.wallet)?.persistentPin === true)
           .sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
-        if (!active.length && ((!error && !failedCaptures.size && !readFailed) || (!walletKey && !strategyActive))) { box?.remove(); box = null; dirty = false; return; }
+        const error = failedClear?.reason || failedDismissals.values().next().value || strategyError;
+        if (!active.length && ((!stale && !error && !failedCaptures.size && !readFailed) || (!walletKey && !strategyActive))) { box?.remove(); box = null; dirty = false; return; }
         if (!box?.isConnected) {
           box = document.createElement('section');
           box.className = 'gdh-priority-push';
@@ -426,10 +470,19 @@
         page = Math.min(page, lastPage);
         const header = document.createElement('header');
         const title = document.createElement('strong');
-        title.textContent = error || (readFailed ? '读取本地提醒失败' : failedCaptures.size
-          ? `有 ${failedCaptures.size} 条重点提醒未保存` : `重点提醒 · ${active.length} 条`);
+        title.textContent = stale ? '本页重点提醒已暂停' : error || readFailed ||
+          failedCaptures.values().next().value?.reason || `重点提醒 · ${active.length} 条`;
         header.appendChild(title);
-        if (readFailed || failedCaptures.size) {
+        if (stale) {
+          const refresh = document.createElement('button');
+          refresh.type = 'button'; refresh.textContent = '刷新本页';
+          refresh.title = '扩展已重载，请先确认没有待处理交易或需要保留的输入';
+          refresh.addEventListener('click', event => {
+            event.preventDefault(); event.stopPropagation();
+            if (event.isTrusted && window.confirm('扩展已重载，本页重点提醒已暂停。刷新会丢失未保存的输入和未写入的提醒。请确认没有待处理交易，刷新本页？')) location.reload();
+          });
+          header.appendChild(refresh);
+        } else if (readFailed || failedCaptures.size) {
           const retry = document.createElement('button');
           retry.type = 'button'; retry.className = 'gdh-priority-retry'; retry.textContent = '重试';
           retry.disabled = retrying || clearing;
@@ -439,9 +492,9 @@
             retrying = true; retry.disabled = true;
             try {
               if (readFailed) await (ready = loadRecords());
-              for (const [id, record] of [...failedCaptures]) {
+              for (const [id, { record, alert }] of [...failedCaptures]) {
                 if (!failedCaptures.has(id)) continue;
-                if (!await api.capture(id, record)) break; // Do not flood a failing storage backend.
+                if (!await api.capture(id, record, alert)) break; // Do not flood a failing storage backend.
               }
             } finally { retrying = false; dirty = true; render(); }
           });
@@ -449,23 +502,31 @@
         }
         const hint = document.createElement('small');
         hint.textContent = '点 × 关闭';
-        header.appendChild(hint);
+        if (!stale && active.length && !failedCaptures.size && !readFailed && !error) header.appendChild(hint);
         const clear = document.createElement('button'); clear.type = 'button';
         clear.className = 'gdh-priority-clear'; clear.textContent = clearing ? '清除中…' : '全部清除';
-        clear.title = '清除本站全部已保存的重点提醒（含其他页和隐藏提醒），不删除人物或策略；新提醒仍会出现';
+        clear.title = '清除本站已保存的重点提醒和本页待重试提醒，不删除人物或策略；新提醒仍会出现';
         clear.disabled = clearing || retrying || !records.size;
         clear.addEventListener('click', async (event) => {
           event.preventDefault(); event.stopPropagation(); if (clearing || retrying) return;
-          clearing = true; dirty = true; render();
+          clearing = new Set([...pending, ...failedCaptures.keys()]); dirty = true; render();
+          const prior = new Set(records.keys());
           try {
             await ready;
             const result = await request('priority-push-clear');
             for (const id of result.ids || []) remember({ id, dismissed: true });
-            error = ''; page = 0;
-          } catch (cause) { error = failure('全部清除未保存', cause); }
-          finally { clearing = false; dirty = true; render(); }
+            cancelQueued(clearing);
+            failedClear = null; page = 0;
+          } catch (cause) {
+            // onChanged may arrive on either side of a dropped reply. Track only
+            // the original IDs; another clear would also dismiss new alerts.
+            for (const id of prior) if (!records.has(id)) prior.delete(id);
+            if (prior.size) failedClear = { ids: prior, queued: disconnected(cause) ? clearing : null, reason: failure('全部清除未保存', cause) };
+            else if (disconnected(cause)) cancelQueued(clearing);
+          }
+          finally { clearing = null; dirty = true; render(); }
         });
-        header.appendChild(clear);
+        if (!stale && records.size) header.appendChild(clear);
         if (lastPage) {
           for (const [label, step] of [['上一页', -1], ['下一页', 1]]) {
             const button = document.createElement('button');
@@ -488,13 +549,16 @@
             event.preventDefault(); event.stopPropagation(); navigate(record.href);
           });
           const close = document.createElement('button'); close.type = 'button'; close.textContent = '×';
+          close.disabled = stale;
           close.title = '关闭这条重点提醒'; close.setAttribute('aria-label', `关闭 ${record.name || '钱包'} 的重点提醒`);
           close.addEventListener('click', async (event) => {
             event.preventDefault(); event.stopPropagation(); close.disabled = true;
             try {
               await request('priority-push-dismiss', { id: record.id });
-              remember({ id: record.id, dismissed: true }); error = '';
-            } catch (cause) { error = failure('关闭未保存', cause); }
+              remember({ id: record.id, dismissed: true });
+            } catch (cause) {
+              if (records.has(record.id)) failedDismissals.set(record.id, failure('关闭未保存', cause));
+            }
             dirty = true; render();
           });
           row.append(link, close); list.appendChild(row);
@@ -523,6 +587,7 @@
 
       const api = {
         setContext(panel, top, map, strategyConfig) {
+          expired();
           const nextView = options.view?.() || {}, nextViewKey = JSON.stringify(nextView);
           const nextMinute = Math.floor(Date.now() / 60000);
           if (nextViewKey !== viewKey || nextMinute !== minute) dirty = true;
@@ -531,6 +596,7 @@
           globalActive = globalThis.GdhBuyStrategies?.normalizeGlobal(strategyConfig?.global).enabled === true;
           if (strategies?.configure(strategyConfig)) {
             for (const [key, alert] of strategyPending) if (!strategies.current(alert)) strategyPending.delete(key);
+            for (const [id, entry] of failedCaptures) if (entry.alert && !strategies.current(entry.alert)) failedCaptures.delete(id);
             dirty = true;
           }
           strategyGroups = new Set((globalThis.GdhBuyStrategies?.normalizeGroups(strategyConfig).groups || [])
@@ -544,7 +610,8 @@
           render();
           if (box && box.style.top !== offsetTop) box.style.top = offsetTop;
         },
-        async capture(id, record) {
+        async capture(id, record, alert) {
+          if (expired()) { render(); return false; }
           if (!id || pending.has(id)) return false;
           if (sent.has(id)) return true;
           pending.add(id);
@@ -554,16 +621,19 @@
             const result = await request('priority-push-add', { id, record });
             // A later onChanged dismissal may have arrived while the add reply was in flight.
             if (!sent.has(result.record?.id)) remember(result.record);
-            sent.add(id); failedCaptures.delete(id); error = ''; dirty = true; render(); return true;
+            sent.add(id); failedCaptures.delete(id); dirty = true; render(); return true;
           } catch (cause) {
-            // Virtual rows disappear after scrolling. Keep failed wallet alerts available for manual retry.
-            if (!record.strategy && !sent.has(id)) failedCaptures.set(id, record);
-            error = failure('本地保存失败', cause); dirty = true; render(); return false;
+            if (sent.has(id)) return true;
+            // Keep failures attached to the event. A late onChanged removes only that error.
+            if (!expired(cause) && (!alert || strategies.current(alert))) {
+              failedCaptures.set(id, { record, alert, reason: failure('本地保存失败', cause) });
+            }
+            dirty = true; render(); return false;
           }
           finally { pending.delete(id); }
         },
         scanBuys(rows) {
-          if (!strategyActive || !root?.isConnected || !strategies) return;
+          if (expired() || !strategyActive || !root?.isConnected || !strategies) return;
           const events = rows.map(row => {
             const event = globalThis.GdhBuyStrategies.fromRow(row, location.hostname);
             return event && { ...event, visual: describe(row) };
@@ -576,8 +646,10 @@
               const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(alert.key));
               if (!strategyActive || strategyPending.get(alert.key) !== alert) return;
               const id = 'buy-strategy:' + [...new Uint8Array(digest)].map(n=>n.toString(16).padStart(2,'0')).join('');
-              if (await api.capture(id, alert.record)) strategyPending.delete(alert.key);
-            })().catch(() => { error = '策略提醒保存失败，请重试'; dirty = true; render(); })
+              strategyError = '';
+              await api.capture(id, alert.record, alert);
+              if (strategyPending.get(alert.key) === alert) strategyPending.delete(alert.key);
+            })().catch(() => { strategyError = '策略提醒保存失败，请重试'; dirty = true; render(); })
               .finally(() => { alert.sending = false; });
           }
         },

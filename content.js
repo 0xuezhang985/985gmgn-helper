@@ -54,6 +54,9 @@
     }
     let tracked = [], aliases = new Map(), matcher, style, ranges, paintTimer, expireTimer, indexVersion = 0;
     const byAddress = new Map();
+    // Isolated world only. Never put WeChat addresses or messages in page events.
+    globalThis.__gdhWxTracked = ca => (byAddress.get(ca)||[]).map(({chain,name,symbol,logo,mc,mcAt})=>
+      ({chain,name,symbol,logo,mc:mcAt>Date.now()-retention*60000?mc:0}));
     const caKey = s => /^0x[0-9a-f]{40}$/i.test(s) ? s.toLowerCase() : s;
     const canon = s => s.replace(/^\$/,'').toLowerCase();
     const decorateKey = 'gdh-track-mention';
@@ -368,6 +371,7 @@
         pattern=source;
         matcher=terms.length ? new RegExp('(?<![a-zA-Z0-9_@#$])\\$?(?:'+pattern+')(?![a-zA-Z0-9_])','giu') : null;
       }
+      globalThis.__gdhWxIndexChanged?.();
       if (!tracked.length) for (const el of decorated.keys()) clearMention(el);
       for (const el of trackText) queuePaint(el);
     }
@@ -458,6 +462,7 @@
         textViewport.disconnect();
         for (const el of decorated.keys()) clearMention(el);
         trackText.clear(); repaint.clear(); aliases.clear(); byAddress.clear(); tracked=[]; matcher=null;
+        globalThis.__gdhWxIndexChanged?.();
         style?.remove(); style=null; CSS.highlights?.delete(decorateKey); ranges=null;
         return;
       }
@@ -1131,6 +1136,7 @@
     enableManifestoToast: true,
     enableManifestoTab: true,
     enableSpecialWallet: true,
+    mergeTrackingTrades: true,
     disableTrackerPersonNavigation: false,
     enableRemindAlert: true,
     graduateFour: false,
@@ -1185,6 +1191,9 @@
     syncGmgnTokenBlacklist: true,
     fomoFeedTypes: { buy: true, sell: true, swap: true, thesis: true, transferIn: true, refund: true },
     specialWallets: [],
+    walletRulesV1: null,
+    walletRulesLangV1: 'en',
+    walletTokenMutesV1: [],
     specialFomoAccounts: [],
     priorityBuyStrategies: {},
     highlightColor: '#f5b83d',
@@ -3348,7 +3357,263 @@ ${flapTooltipText(info)}
 
   function rebuildBlockedTokenIndex() {
     blockedTokenSet = new Set(getBlockedTokens().map((item) => `${item.chain || item.nativeChain || ''}|${trackingFeedNormalizedAddress(item.address)}`));
-    publishTrackerProjection('blocks', settings.enableSpecialWallet === false ? [] : [...blockedTokenSet]);
+    // Old star-tool blocks retain their original switch. Explicit all-wallet mutes are independent.
+    publishTrackerProjection('blocks', settings.enableSpecialWallet === false
+      ? getBlockedTokens().filter(item => item.allWallets).map(item => item.chain + '|' + trackingFeedNormalizedAddress(item.address))
+      : [...blockedTokenSet]);
+  }
+
+  // Independent of group rules and of GMGN's own contract blacklist.
+  let mutedWalletTokens = new Set();
+  let closeWalletTokenMenu = null;
+  function walletTokenKey(wallet, chain, token) {
+    return [trackingFeedNormalizedAddress(wallet), String(chain || '').toLowerCase(), trackingFeedNormalizedAddress(token)].join('|');
+  }
+
+  function syncWalletTokenMutes() {
+    const pairs = Array.isArray(settings.walletTokenMutesV1) ? settings.walletTokenMutesV1 : [];
+    mutedWalletTokens = new Set(pairs.filter(p => p?.wallet && p.chain && p.token)
+      .map(p => walletTokenKey(p.wallet, p.chain, p.token)));
+    document.dispatchEvent(new CustomEvent('gdh-wallet-pairs', { detail:mutedWalletTokens.size ? 'on' : 'off' }));
+  }
+  document.addEventListener('gdh-wallet-pair-query', event => {
+    if (typeof event.detail === 'string' && mutedWalletTokens.has(event.detail)) event.preventDefault();
+  });
+
+  function mutedTrackerCard(card) {
+    if (!mutedWalletTokens.size) return false;
+    const d = card.dataset;
+    return mutedWalletTokens.has(walletTokenKey(d.gdhTrackMaker, d.gdhTrackChain, d.gdhTrackAddr));
+  }
+
+  function trackerMuteTarget(card) {
+    const d = card.dataset;
+    const wallet = normalizeWalletAddress(d.gdhTrackMaker);
+    const token = normalizeWalletAddress(d.gdhTrackAddr);
+    const chain = String(d.gdhTrackChain || '').toLowerCase();
+    if (!wallet || !token || !chain || !card.isConnected || !card.closest('[data-sentry-component="TrackingBody"],[data-gdh-native-recycler]')) return null;
+    const href = card.getAttribute('href') || card.querySelector('a[href*="/token/"]')?.getAttribute('href');
+    if (href) {
+      let url;
+      try { url = new URL(href, location.href); } catch { return null; }
+      const route = url.pathname.match(/^\/([\w-]+)\/token\/([a-z0-9]+)\/?$/i);
+      if (url.origin !== location.origin || !route || route[1] !== chain || normalizeWalletAddress(route[2]) !== token) return null;
+    }
+    const linked = walletAddressFromHref(rowWalletLink(card)?.getAttribute('href'));
+    if (linked && linked !== wallet) return null;
+    if (card.dispatchEvent(new CustomEvent('gdh-verify-wallet-pair', {
+      bubbles:true, cancelable:true, detail:walletTokenKey(wallet, chain, token)
+    }))) return null;
+    const label = (settings.walletRulesV1?.labels?.[wallet] || extractRowWalletLabel(card) || '').trim().slice(0,48);
+    const symbol = String(d.gdhTrackSymbol || '').trim().slice(0,32);
+    return { wallet, chain, token, label, symbol };
+  }
+
+  function appendTradeBreakdown(menu, raw, zh) {
+    let burst;
+    try { burst = JSON.parse(raw); } catch { return; }
+    if (!Array.isArray(burst?.items) || burst.items.length < 2) return;
+    const actions = zh ? {open:'建仓',add:'加仓',reduce:'减仓',close:'清仓',buy:'买入',sell:'卖出'}
+      : {open:'Open',add:'Add',reduce:'Reduce',close:'Exit',buy:'Buy',sell:'Sell'};
+    const time = new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+    const money = new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
+    const rows = document.createElement('section');
+    rows.className = 'gdh-menu-burst';
+    const head = document.createElement('b');
+    head.textContent = burst.items.length + (zh ? ' 笔合计 ' : ' fills · ') + money.format(burst.usd);
+    rows.append(head);
+    for (const fill of burst.items) {
+      if (!fill || !Number.isFinite(fill.ts) || Math.abs(fill.ts)>8.64e15 || !Number.isFinite(fill.usd)) return;
+      const line = document.createElement('div'), amount = document.createElement('span');
+      amount.textContent = fill.usd < 0.01 ? '<$0.01' : money.format(fill.usd);
+      line.append(time.format(fill.ts) + ' ' + (actions[fill.action] || ''),amount);
+      rows.append(line);
+    }
+    menu.insertBefore(rows,menu.querySelector('button'));
+  }
+
+  // Both the native and the XXYY renderer run in the extension's isolated world.
+  function showWalletTokenMenu(card, anchor, overlay = null) {
+    closeWalletTokenMenu?.();
+    const target = trackerMuteTarget(card);
+    const zh = settings.walletRulesLangV1 === 'zh';
+    const warn = () => showTrackToast(zh ? '记录或设置已变化，请重新选择。' : 'Trade or settings changed. Select again.');
+    const current = () => anchor.isConnected && (overlay ? overlay.isCurrent() : card.contains(anchor));
+    if (!target || !current()) return warn();
+    const {wallet,chain,token,symbol,label} = target;
+    const matches = () => {
+      const now = current() && trackerMuteTarget(card);
+      return now && now.wallet === wallet && now.chain === chain && now.token === token;
+    };
+    const short = s => s.slice(0,6) + '…' + s.slice(-5);
+    const menu = document.createElement('div');
+    menu.className = 'gdh-pair-menu';
+    menu.setAttribute('role','dialog');
+    const name = document.createElement('strong');
+    name.textContent = (label || short(wallet)) + '  ×  ' + (symbol || short(token));
+    const ids = document.createElement('small');
+    ids.textContent = chain.toUpperCase() + ' · ' + short(wallet) + ' / ' + short(token);
+    ids.title = wallet + '\n' + token;
+    const mute = document.createElement('button');
+    mute.type = 'button';
+    mute.textContent = zh ? '只屏蔽此人交易此币' : 'Mute this wallet for this token';
+    const hint = document.createElement('small');
+    hint.textContent = zh ? '单人屏蔽仅本机 · 全局屏蔽需确认' : 'Wallet mute is local · Global block requires confirmation';
+    const block = document.createElement('button');
+    block.type = 'button';
+    block.className = 'gdh-menu-block-all';
+    block.textContent = zh ? '全局屏蔽这个币' : 'Block token for all wallets';
+    const rules = document.createElement('button');
+    rules.type = 'button';
+    rules.className = 'gdh-menu-secondary';
+    rules.textContent = zh ? '此人规则' : 'Wallet rules';
+    rules.addEventListener('click', e => {
+      if (!e.isTrusted) return;
+      close();
+      if (!matches()) return warn();
+      openWalletRules(wallet,e);
+    });
+    block.addEventListener('click', e => {
+      if (!e.isTrusted) return;
+      if (!matches()) { close(); return warn(); }
+      if (isTokenBlocked(token,chain)) { close(); return showTrackToast(zh ? '该币已在屏蔽列表中' : 'Token already blocked'); }
+      const sync = settings.syncGmgnTokenBlacklist !== false;
+      name.textContent = chain.toUpperCase() + ' · ' + (symbol || short(token));
+      ids.textContent = token;
+      hint.textContent = zh
+        ? '屏蔽所有钱包对这个合约的追踪。' + (sync ? '将同步到 GMGN 账号的合约黑名单。' : '仅本机，不同步 GMGN 黑名单。')
+        : 'Hide trades for this contract across wallets. ' + (sync ? 'Also add to your GMGN blacklist.' : 'Local only. No GMGN sync.');
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'gdh-menu-secondary';
+      cancel.textContent = zh ? '取消' : 'Cancel';
+      cancel.onclick = close;
+      const confirm = document.createElement('button');
+      confirm.type = 'button';
+      confirm.className = 'gdh-menu-block-all';
+      confirm.textContent = zh ? (sync ? '确认屏蔽并同步 GMGN' : '确认全局屏蔽') : (sync ? 'Block and sync with GMGN' : 'Confirm global block');
+      confirm.addEventListener('click', ev => {
+        if (!ev.isTrusted || confirm.disabled) return;
+        confirm.disabled = true;
+        close();
+        if (!matches() || sync !== (settings.syncGmgnTokenBlacklist !== false)) return warn();
+        void toggleBlockedToken(token,symbol,chain,true);
+      });
+      menu.replaceChildren(name,ids,hint,cancel,confirm);
+      positionMenu();
+      cancel.focus({preventScroll:true});
+    });
+    menu.append(name,ids,mute,block,rules,hint);
+    const burst = card.dataset.gdhTrackBurst;
+    if (burst) appendTradeBreakdown(menu,burst,zh);
+    const controller = new AbortController();
+    const options = {capture:true,signal:controller.signal};
+    function close() {
+      controller.abort();
+      menu.remove();
+      anchor.setAttribute('aria-expanded','false');
+      if (closeWalletTokenMenu === close) closeWalletTokenMenu = null;
+    }
+    if (overlay) {
+      const details = document.createElement('button');
+      details.type = 'button';
+      details.className = 'gdh-menu-secondary';
+      details.textContent = zh ? '查看原卡详情' : 'View original card';
+      details.addEventListener('click', e => {
+        if (!e.isTrusted) return;
+        close();
+        if (!current()) return warn();
+        overlay.showDetails();
+      });
+      menu.insertBefore(details,hint);
+    }
+    closeWalletTokenMenu = close;
+    document.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) close(); },options);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') { close(); anchor.focus({preventScroll:true}); } },options);
+    window.addEventListener('resize',close,options);
+    document.addEventListener('scroll',e => { if (e.target?.contains?.(card)) close(); },options);
+    mute.addEventListener('click', async e => {
+      if (!e.isTrusted || mute.disabled) return;
+      if (!matches()) {
+        close(); warn(); return;
+      }
+      mute.disabled = true;
+      close();
+      try {
+        const res = await chrome.runtime.sendMessage({type:'gdh-wallet-token-mute',action:'add',item:target});
+        if (!res?.ok) throw new Error();
+        showTrackToast(zh ? '已屏蔽此人 × 此币 · 可在钱包规则恢复' : 'Pair muted · Manage in Wallet rules');
+      } catch { showTrackToast(zh ? '保存失败，请检查插件' : 'Mute failed. Check extension.'); }
+    });
+    document.body.append(menu);
+    anchor.setAttribute('aria-expanded','true');
+    function positionMenu() {
+      const box = anchor.getBoundingClientRect();
+      menu.style.left = Math.max(6,Math.min(innerWidth-menu.offsetWidth-6,box.right-menu.offsetWidth))+'px';
+      menu.style.top = Math.max(6,box.bottom+menu.offsetHeight+10 <= innerHeight ? box.bottom+5 : box.top-menu.offsetHeight-5)+'px';
+    }
+    positionMenu();
+    mute.focus({preventScroll:true});
+  }
+
+  globalThis.gdhShowWalletTokenMenu = showWalletTokenMenu;
+
+  function syncWalletTokenMenu(card) {
+    if (card.closest('.gdh-pin-strip,.gdh-priority-push,.gdh-fomofeed')) return;
+    const d = card.dataset;
+    let button = card.querySelector('.gdh-pair-trigger');
+    if (!d.gdhTrackMaker || !d.gdhTrackAddr || !d.gdhTrackChain) { button?.remove(); return; }
+    const host = card.querySelector('[data-testid="follow-tracking-row-top-right"]') || trackerCardTimeRow(card)
+      || card.querySelector(TRACKER_SYMBOL_CELL) || card.querySelector(TRACKER_MAKER_CELL);
+    if (!host) return;
+    if (!button) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'gdh-pair-trigger';
+      button.textContent = '⋯';
+      button.setAttribute('aria-haspopup','dialog');
+      button.setAttribute('aria-expanded','false');
+      button.addEventListener('pointerdown',e=>e.stopPropagation());
+      button.addEventListener('click',e=>{
+        e.preventDefault(); e.stopPropagation();
+        if (e.isTrusted) showWalletTokenMenu(card,button);
+      });
+    }
+    const title = settings.walletRulesLangV1 === 'zh' ? '交易明细 · 屏蔽 · 此人规则' : 'Trade details · Mute · Wallet rules';
+    if (button.title !== title) {
+      button.title = title;
+      button.setAttribute('aria-label',title);
+    }
+    if (button.parentElement !== host) host.append(button);
+  }
+
+  let activeWalletRules = new Map();
+  let walletRulesSince = 0;
+  function syncWalletRules() {
+    activeWalletRules = globalThis.GdhMonitorFeedFilters?.walletRules?.(settings.walletRulesV1) || new Map();
+    walletRulesSince = Date.now();
+    document.dispatchEvent(new CustomEvent('gdh-tracker-rules', { detail: activeWalletRules.size ? 'on' : 'off' }));
+  }
+
+  // Keep the directory, group membership, labels and notification preferences in
+  // the isolated world. Only project the numeric predicate for a single maker.
+  document.addEventListener('gdh-rule-request', event => {
+    if (typeof event.detail !== 'string' || event.detail.length > 44) return;
+    const r = activeWalletRules.get(event.detail);
+    if (!r) return;
+    const { mask, chains, min, max, mcMin, mcMax, age, cool } = r;
+    document.dispatchEvent(new CustomEvent('gdh-rule-response', {
+      detail: JSON.stringify({ mask, chains, min, max, mcMin, mcMax, age, cool })
+    }));
+  });
+
+  function openWalletRules(value, event) {
+    const address = normalizeWalletAddress(value);
+    if (!address || !event.isTrusted) return;
+    event.preventDefault();
+    event.stopPropagation();
+    try { chrome.runtime.sendMessage({ type:'gdh-open-wallet-rules', address }).catch(() => {}); }
+    catch { /* The extension may have been reloaded. */ }
   }
 
   function publishTrackerProjection(kind, data) {
@@ -3384,13 +3649,15 @@ ${flapTooltipText(info)}
     });
   }
 
-  async function toggleBlockedToken(address, symbol, chain = '') {
+  async function toggleBlockedToken(address, symbol, chain = '', addOnly = false) {
     if (!address) return;
     const key = trackingFeedNormalizedAddress(address);
     const list = getBlockedTokens();
     const matches = (item) => trackingFeedNormalizedAddress(item.address) === key
       && (!(item.chain || item.nativeChain) || (item.chain || item.nativeChain) === chain);
     const existing = list.find(matches);
+    if (existing && addOnly) return;
+    if (!existing && list.length >= 300) return void showTrackToast('本机屏蔽列表已满，未移除旧记录');
     const removing = Boolean(existing);
     const targetChain = existing?.nativeChain || chain;
     const syncNative = removing ? existing?.nativeSynced : settings.syncGmgnTokenBlacklist !== false;
@@ -3416,8 +3683,9 @@ ${flapTooltipText(info)}
     }
     persistBlockedTokens(
       [{ address: key, chain, symbol: String(symbol || '').slice(0, 24), at: Date.now(),
+        ...(addOnly ? { allWallets: true } : {}),
         ...(syncNative ? { nativeSynced: true, nativeChain: targetChain } : {}) },
-      ...latest.filter((item) => !matches(item))].slice(0, 300),
+      ...latest.filter((item) => !matches(item))],
       syncNative ? `已加入 GMGN 合约黑名单：${symbol || '该币'}` : `已屏蔽 ${symbol || '该币'}，可在 🚫 列表里恢复`,
     );
   }
@@ -3554,7 +3822,7 @@ ${flapTooltipText(info)}
   const TRACKER_DATA_SELECTOR = '[data-gdh-track-addr][data-gdh-track-ts]';
   const TRACKER_SYMBOL_CELL = '[data-testid="follow-tracking-row-symbol"]';
   const TRACKER_MAKER_CELL = '[data-testid="follow-tracking-row-maker"]';
-  const TRACKER_PERSON_CONTROL_SELECTOR = '.gdh-star-button, .gdh-color-button, .gdh-tokenblock, .gdh-wallet-follow-settings';
+  const TRACKER_PERSON_CONTROL_SELECTOR = '.gdh-star-button, .gdh-color-button, .gdh-tokenblock, .gdh-wallet-follow-settings, .gdh-pair-trigger';
   let trackerCardsScanCache = null;
   let trackerCardsScanCacheActive = false;
   // 追踪流有卡片/表格两种布局，GMGN 自己带了切换按钮的 testid，用表头是否存在判断当前模式。
@@ -3883,6 +4151,7 @@ ${flapTooltipText(info)}
   let similarTokenActiveRequests = 0;
   let similarTokenPanelEl = null;
   let similarTokenPanelKey = '';
+  let similarTokenPress = null;
   let similarTokenTrackerAnchor = null;
   let similarTokenScanRaf = 0;
   let similarTokenPositionRaf = 0;
@@ -4243,6 +4512,7 @@ ${flapTooltipText(info)}
   }
 
   function clearSimilarTokenPanel() {
+    similarTokenPress?.cancel();
     similarTokenDrag = null;
     if (similarTokenPositionRaf) cancelAnimationFrame(similarTokenPositionRaf);
     similarTokenPositionRaf = 0;
@@ -4409,8 +4679,11 @@ ${flapTooltipText(info)}
         list.appendChild(row);
       }
       const previousList = similarTokenPanelEl.querySelector('.gdh-similar-token__list');
-      if (previousList) previousList.replaceWith(list);
-      else similarTokenPanelEl.appendChild(list);
+      if (previousList) {
+        const scrollTop = previousList.scrollTop;
+        previousList.replaceWith(list);
+        list.scrollTop = scrollTop;
+      } else similarTokenPanelEl.appendChild(list);
     }
     positionSimilarTokenPanel(trackerPanel);
   }
@@ -4427,6 +4700,14 @@ ${flapTooltipText(info)}
     const routeKey = route ? similarTokenMetaKey(route.chain, route.address) : '';
     if (routeKey && routeKey === similarTokenDismissedRoute) return void clearSimilarTokenPanel();
     if (routeKey) similarTokenDismissedRoute = '';
+    // 行情变动会重排并替换按钮。按下到 click 之间保留原目标，松手再合并补扫。
+    if (similarTokenPress) {
+      if (similarTokenPress.path === location.pathname && similarTokenPress.row.isConnected) {
+        similarTokenPress.rescan = true;
+        return;
+      }
+      similarTokenPress.cancel();
+    }
     const trackerPanel = similarTokenTrackerPanel();
     if (!route || !trackerPanel) return void clearSimilarTokenPanel();
     similarTokenTrackerAnchor = trackerPanel;
@@ -4485,25 +4766,40 @@ ${flapTooltipText(info)}
   }
 
   function bindSimilarTokenRowActions(row, item) {
-    let timer = 0;
-    let firedAt = 0;
-    const cancel = () => { window.clearTimeout(timer); timer = 0; row.classList.remove('is-holding'); };
+    let suppressClick = false;
     row.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0) return;
-      cancel();
+      if (event.button !== 0 || event.isPrimary === false) return;
+      similarTokenPress?.cancel();
+      suppressClick = false;
+      const path = location.pathname;
+      const controller = new AbortController();
+      const options = { signal: controller.signal };
+      const finish = (end) => {
+        if (end?.pointerId != null && end.pointerId !== event.pointerId) return;
+        if (end?.type !== 'pointerup' || location.pathname !== path) suppressClick = true;
+        window.clearTimeout(timer);
+        controller.abort();
+        row.classList.remove('is-holding');
+        const { rescan } = similarTokenPress;
+        similarTokenPress = null;
+        if (rescan) scheduleSimilarTokenScan();
+      };
+      similarTokenPress = { row, path, cancel: finish, rescan: false };
+      window.addEventListener('blur', finish, options);
+      document.addEventListener('visibilitychange', finish, options);
+      for (const type of ['pointerup', 'pointerleave', 'pointercancel']) row.addEventListener(type, finish, options);
       row.classList.add('is-holding');
-      timer = window.setTimeout(() => {
-        cancel();
-        if (!row.isConnected) return;
-        firedAt = Date.now();
+      const timer = window.setTimeout(() => {
+        if (!row.isConnected || location.pathname !== path) return finish();
+        suppressClick = true;
+        row.classList.remove('is-holding');
         void toggleBlockedToken(item.address, item.symbol, item.chain);
       }, 1000);
     });
-    ['pointerup', 'pointerleave', 'pointercancel'].forEach((type) => row.addEventListener(type, cancel));
     row.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (Date.now() - firedAt < 500) return;
+      if (suppressClick && event.detail !== 0) return;
       gdhSpaNavigate(`/${item.chain}/token/${item.address}`, true);
     });
   }
@@ -4771,6 +5067,10 @@ ${flapTooltipText(info)}
     const close = document.createElement('button'); close.type = 'button'; close.textContent = '×'; label(close, 'Close', '关闭', 'aria-label'); close.addEventListener('click', closeColorPalette);
     header.append(title, lang, close); panel.append(header);
     const identity = document.createElement('code'); identity.className = 'gdh-wallet-settings-address'; identity.textContent = address; panel.append(identity);
+    const filters = label(document.createElement('button'), 'Wallet filters ↗', '个人过滤规则 ↗');
+    filters.type = 'button'; filters.className = 'gdh-wallet-settings-rules';
+    filters.addEventListener('click', event => openWalletRules(address, event));
+    panel.append(filters);
     const fields = {};
     const check = (key, en, zh, value) => {
       const row = document.createElement('label'); row.className = 'gdh-color-palette__pin';
@@ -4957,6 +5257,7 @@ ${flapTooltipText(info)}
       button = document.createElement('button');
       button.type = 'button';
       button.className = 'gdh-star-button';
+      button.addEventListener('contextmenu', event => openWalletRules(button.dataset.gdhStarAddr, event));
       button.addEventListener('pointerdown', (event) => event.stopPropagation());
       button.addEventListener('click', (event) => {
         event.preventDefault();
@@ -4985,7 +5286,8 @@ ${flapTooltipText(info)}
     button.classList.toggle('is-starred', starred);
     button.classList.toggle('gdh-rainbow-text', starColor === 'rainbow');
     button.style.color = starred && starColor !== 'rainbow' ? starColor : '';
-    const title = starred ? '取消特别关注' : '特别关注';
+    const title = (starred ? '取消特别关注' : '特别关注')
+      + (normalizeWalletAddress(address) ? ' · 右键过滤 / Right-click for filters' : '');
     if (button.title !== title) button.title = title;
     if (button.getAttribute('aria-pressed') !== String(starred)) button.setAttribute('aria-pressed', String(starred));
     const accessible = label ? title + ' · ' + label : title;
@@ -5026,9 +5328,9 @@ ${flapTooltipText(info)}
     }
   }
 
-  function applySpecialState(host, address) {
-    if (isSpecialWallet(address)) {
-      const color = specialWalletColor(address);
+  function applySpecialState(host, address, ruleColor) {
+    if (ruleColor || isSpecialWallet(address)) {
+      const color = ruleColor || specialWalletColor(address);
       if (host.dataset.gdhSpecial !== '1') host.dataset.gdhSpecial = '1';
       if (color === 'rainbow') {
         if (host.dataset.gdhSpRainbow !== '1') host.dataset.gdhSpRainbow = '1';
@@ -5069,7 +5371,8 @@ ${flapTooltipText(info)}
       return;
     }
     if (card.dataset.gdhStarHost !== '1') card.dataset.gdhStarHost = '1';
-    applySpecialState(card, address);
+    const color = card.classList.contains('gdh-fomofeed') ? null : activeWalletRules.get(address)?.color;
+    applySpecialState(card, address, color);
     const link = card.classList.contains('gdh-fomofeed') ? card.querySelector('.gdh-fomofeed__name') : rowWalletLink(card);
     const anchor = link || card.querySelector(TRACKER_MAKER_CELL) || findCardActionContainer(card);
     const after = !!link || anchor?.matches('a,button');
@@ -5084,14 +5387,32 @@ ${flapTooltipText(info)}
     syncTrackerStar(card, settings.enableSpecialWallet === false ? '' : identity, card.dataset.gdhStrategyNick || handle);
   }
 
+  function trackerTokenBlocked(card) {
+    const d = card.dataset;
+    if (!isTokenBlocked(d.gdhTrackAddr,d.gdhTrackChain)) return false;
+    return settings.enableSpecialWallet !== false || getBlockedTokens().some(item => item.allWallets
+      && item.chain === d.gdhTrackChain && item.address === trackingFeedNormalizedAddress(d.gdhTrackAddr));
+  }
+
   function scanSpecialWallets() {
     scanWalletFollowSettings();
+    trackerCards().forEach(card => {
+      syncWalletTokenMenu(card);
+      if (!card.closest('[data-gdh-native-recycler="1"]')) {
+        const blocked = trackerTokenBlocked(card);
+        markBlockedHosts(card, blocked || mutedTrackerCard(card));
+      }
+    });
     if (settings.enableSpecialWallet === false) {
       scanPinnedPush();
       closeColorPalette();
-      specialManageOpen = false;
+      if (getBlockedTokens().some(item => item.allWallets)) ensureSpecialManageUI();
+      else {
+        specialManageOpen = false;
+        document.querySelectorAll('.gdh-sp-manage-button, .gdh-sp-manage-modal').forEach(node => node.remove());
+      }
       document
-        .querySelectorAll('.gdh-star-button, .gdh-color-button, .gdh-sp-manage-button, .gdh-sp-manage-modal, .gdh-pin-strip, .gdh-addw-row')
+        .querySelectorAll('.gdh-star-button, .gdh-color-button, .gdh-pin-strip, .gdh-addw-row')
         .forEach((node) => node.remove());
       document.querySelectorAll('[data-gdh-special="1"]').forEach((node) => {
         delete node.dataset.gdhSpecial;
@@ -5113,7 +5434,7 @@ ${flapTooltipText(info)}
       const tokenAddr = card.dataset.gdhTrackAddr || '';
       if (tokenAddr) {
         ensureTokenBlockButton(card, tokenAddr, card.dataset.gdhTrackSymbol || '');
-        markBlockedHosts(card, !card.closest('[data-gdh-native-recycler="1"]') && isTokenBlocked(tokenAddr, (card.getAttribute('href') || '').match(/^\/(\w+)\/token\//)?.[1] || card.dataset.gdhTrackChain || ''));
+        if (card.dataset.gdhTokenBlocked && card.closest('[data-gdh-native-recycler="1"]')) markBlockedHosts(card, false);
       }
     });
 
@@ -5441,7 +5762,9 @@ ${flapTooltipText(info)}
       });
       header.appendChild(button);
     }
-    const text = `★${specialWalletMap.size}`;
+    const onlyBlocks = settings.enableSpecialWallet === false;
+    const text = onlyBlocks ? '🚫' : `★${specialWalletMap.size}`;
+    button.title = onlyBlocks ? '追踪里屏蔽的币' : '特别关注 / 策略追踪';
     if (button.textContent !== text) button.textContent = text;
     button.classList.toggle('is-active', specialManageOpen);
     ensureSpecialManageModal(panel);
@@ -5454,9 +5777,12 @@ ${flapTooltipText(info)}
       return;
     }
     panel.classList.add('gdh-callout-panel-host');
+    const onlyBlocks = settings.enableSpecialWallet === false;
+    if (modal && modal.classList.contains('gdh-blocks-only') !== onlyBlocks) { modal.remove(); modal = null; }
     if (!modal) {
       modal = document.createElement('section');
       modal.className = 'gdh-sp-manage-modal';
+      modal.classList.toggle('gdh-blocks-only',onlyBlocks);
       modal.addEventListener('pointerdown', (event) => event.stopPropagation());
 
       const head = document.createElement('div');
@@ -5507,7 +5833,8 @@ ${flapTooltipText(info)}
       list.className = 'gdh-sp-manage__list';
       const blocked = document.createElement('div');
       blocked.className = 'gdh-sp-manage__blocked';
-      modal.append(head, addRow, list, blocked);
+      if (onlyBlocks) { title.textContent = '追踪里屏蔽的币'; modal.append(head,blocked); }
+      else modal.append(head, addRow, list, blocked);
       panel.appendChild(modal);
     }
 
@@ -5521,6 +5848,7 @@ ${flapTooltipText(info)}
     } catch {
       modal.style.top = '34px';
     }
+    if (onlyBlocks) return renderBlockedTokenList(modal);
     globalThis.GdhBuyStrategies?.mountManager(modal, settings.priorityBuyStrategies, settings.specialWallets);
     renderSpecialManageList(modal);
     renderBlockedTokenList(modal);
@@ -5546,7 +5874,7 @@ ${flapTooltipText(info)}
     if (!list.length) {
       const empty = document.createElement('div');
       empty.className = 'gdh-sp-manage__empty';
-      empty.textContent = '还没有屏蔽任何币。长按追踪卡的 🚫 或相似币浮窗中的代币一秒即可。';
+      empty.textContent = '还没有屏蔽任何币。可用追踪卡「⋯ → 全局屏蔽这个币」或长按 🚫。';
       box.appendChild(empty);
       return;
     }
@@ -5722,7 +6050,7 @@ ${flapTooltipText(info)}
     item.className = 'gdh-pin-item';
     const clone = card.cloneNode(true);
     clone.removeAttribute('id');
-    clone.querySelectorAll('.gdh-star-button, .gdh-color-button').forEach((n) => n.remove());
+    clone.querySelectorAll('.gdh-star-button, .gdh-color-button, .gdh-pair-trigger').forEach((n) => n.remove());
     const badge = document.createElement('span');
     badge.className = 'gdh-pin-item__badge';
     badge.textContent = '📌';
@@ -5761,7 +6089,8 @@ ${flapTooltipText(info)}
     if (panel && ([...pinWallets.values()].some((meta) => meta.persistentPin) || globalThis.GdhBuyStrategies?.enabled(settings.priorityBuyStrategies))) panel.classList.add('gdh-callout-panel-host');
     priorityPush?.setContext(panel, panel ? (body || panel).getBoundingClientRect().top - panel.getBoundingClientRect().top : 0, pinWallets, settings.priorityBuyStrategies);
     if (!(panel instanceof HTMLElement)) return;
-    const cards = trackerCards().filter((card) => panel.contains(card) && !card.closest('.gdh-pin-strip, .gdh-priority-push'));
+    const cards = trackerCards().filter((card) => panel.contains(card) && !card.closest('.gdh-pin-strip, .gdh-priority-push')
+      && !mutedTrackerCard(card) && !trackerTokenBlocked(card));
     if (globalThis.GdhBuyStrategies?.enabled(settings.priorityBuyStrategies)) priorityPush?.scanBuys?.([...cards, ...panel.querySelectorAll('.gdh-fomofeed')]);
     if (settings.enableSpecialWallet === false) return;
     if (!cards.length) return;
@@ -5785,6 +6114,10 @@ ${flapTooltipText(info)}
       if (specialPinSeen.has(sig)) return;
       rememberPinSeen(sig);
       const meta = specialWalletMap.get(address);
+      const at = Number(card.dataset.gdhTrackTs);
+      const rule = at >= walletRulesSince && Math.abs(Date.now() - at) < 30000
+        ? activeWalletRules.get(address) : null;
+      if (rule?.sound) playFeedSound(rule.sound);
       if (meta?.persistentPin === true) {
         // 卡片显示的币名和去重签名都取自 data-gdh-track-*（bridge 从这笔成交记录读出的
         // 同一份快照），而 href 以前取自 DOM 上的链接。追踪流的行会被虚拟列表回收复用，
@@ -5797,7 +6130,7 @@ ${flapTooltipText(info)}
         const chain = trackChain || domHref.split('/')[1] || '';
         priorityPush?.capture(`${chain}|${sig}`, { wallet: address, href,
           name: meta.label || extractRowWalletLabel(card), detail: globalThis.GdhPriorityPush.snapshot(card), visual: globalThis.GdhPriorityPush.describe(card) });
-      } else if (pinnedActive && meta?.pin === true) {
+      } else if ((pinnedActive && meta?.pin === true) || rule?.pin) {
         pinTrackerCard(card, panel);
       }
     });
@@ -8615,6 +8948,7 @@ ${flapTooltipText(info)}
     if (settings.enablePumpFeed !== false) {
       for (const ev of pumpFeedEvents) {
         if (!ev?.key || !ev.ts || !pumpFeedEventAllowed(ev)) continue;
+        if (ev.pumpWallet && mutedWalletTokens.has(walletTokenKey(ev.pumpWallet,ev.chain,ev.addr))) continue;
         if (!GdhMonitorFeedFilters.typeShown(ev, 'pump', monitor985ChannelPrefs, monitorPumpCfg)) continue;
         // Pump 这一路以前漏了链过滤（DeBot 那份一直有），开着「只看当前链」
         // 仍会冒出别的链的成交。
@@ -9234,7 +9568,7 @@ ${flapTooltipText(info)}
       hits.set(chain,{chain,name:String(row.name||row.symbol||'').slice(0,80),symbol:String(row.symbol||'').slice(0,38),
         logo:wxLogo(row.logo),mc:Number.isFinite(mc)&&mc>0?mc:0});
     }
-    return hits.size>1?{ambiguous:true}:hits.values().next().value;
+    return hits.size>1?{ambiguous:true,chains:[...hits.keys()],matches:[...hits.values()]}:hits.values().next().value;
   }
   function wxIcon(el, src, text) {
     el.textContent=Array.from(text||'?')[0];
@@ -9244,23 +9578,71 @@ ${flapTooltipText(info)}
     img.onerror=()=>img.remove();
     img.src=src;el.append(img);
   }
-  function wxDraw(el,meta) {
+  function wxTokenPath(chain,ca) {
+    if(!chain)return '';
+    const path=poolTokenHref(chain,ca);
+    return similarTokenRoute(path)?path:'';
+  }
+  function wxFollow(event) {
+    event.stopPropagation();
+    if(!event.isTrusted){event.preventDefault();return;}
+    // Modified clicks keep normal browser behaviour, including opening a new tab.
+    if(event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
+    event.preventDefault();
+    gdhSpaNavigate(event.currentTarget.pathname,false);
+  }
+  function wxDraw(el,meta,finished=false) {
     const card=wxCards.get(el);
     if(!card)return;
-    const {ev,asset,label,mc,chain,zh}=card;
+    const {ev,asset,label,mc,chain,zh,link,choices}=card;
     const name=meta?.symbol||meta?.name||'CA';
     const full=meta?.name && meta.name.toLowerCase()!==name.toLowerCase()?' · '+meta.name:'';
-    label.textContent=meta?.ambiguous?(zh?'多链同址':'Multi-chain'):name+full;
+    label.textContent=meta?.ambiguous?(zh?'选择链':'Select chain'):name+full;
     label.title=[meta?.symbol,meta?.name].filter(Boolean).join(' · ');
-    chain.textContent=meta?.chain?.toUpperCase()||(/^0x/i.test(ev.ca)?'EVM':'SOL');
-    mc.textContent=meta?.mc?'MC $'+wxUSD.format(meta.mc):'MC —';
+    const network=meta?.chain||(!/^0x/i.test(ev.ca)?'sol':'');
+    chain.textContent=network?.toUpperCase()||'EVM';
+    mc.textContent=(zh?'市值:':'MC ')+(meta?.mc?'$'+wxUSD.format(meta.mc):'—');
     wxIcon(asset,meta?.logo,name);
+    const path=wxTokenPath(network,ev.ca);
+    choices.replaceChildren();
+    link.hidden=!path;
+    if(path){
+      link.href=path;
+      link.setAttribute('aria-label',(zh?'打开币页':'Open token')+' · '+name+' · '+chain.textContent);
+    }else{
+      link.removeAttribute('href');
+      for(const network of meta?.chains||[]){
+        const url=wxTokenPath(network,ev.ca);
+        if(!url)continue;
+        const a=document.createElement('a');
+        a.textContent=network.toUpperCase();a.href=url;
+        a.addEventListener('click',wxFollow);
+        choices.append(a);
+      }
+      if(!choices.childElementCount){
+        label.textContent=finished||meta?(zh?'链未确认':'Chain unknown'):(zh?'查币中…':'Looking up…');
+      }
+    }
   }
+  // Visible 985 messages and native GMGN rows share one bounded, paced queue.
+  function wxResolve(ca,target){
+    const cached=wxTokenCache.get(ca);
+    if(cached?.until>Date.now()){target.draw(cached.meta,true);return;}
+    const local=Date.now()-trackRowsAt<90000 && wxExact(trackRows,ca);
+    if(local){
+      target.draw(local,false);
+      if(local.ambiguous || (local.name && local.symbol && local.logo && local.mc))return;
+    }
+    if(!wxTokenPending.has(ca))wxTokenPending.set(ca,new Set());
+    wxTokenPending.get(ca).add(target);
+    wxNextLookup();
+  }
+  globalThis.__gdhWxLookup=wxResolve;
   function wxNextLookup(){
     if(wxLookupTimer || !wxTokenPending.size)return;
     wxLookupTimer=setTimeout(async()=>{
       const [ca,targets]=wxTokenPending.entries().next().value;
-      const live=()=>[...targets].some(el=>el.isConnected);
+      const live=()=>[...targets].some(t=>t.live());
       try {
         if(!live())return;
         wxNextAt=Date.now()+600;
@@ -9276,67 +9658,143 @@ ${flapTooltipText(info)}
         const meta=wxExact(json.data.coins,ca);
         if(wxTokenCache.size>=128)wxTokenCache.delete(wxTokenCache.keys().next().value);
         wxTokenCache.set(ca,{meta,until:Date.now()+(meta?60000:15000)});
-        if(meta)for(const el of targets)wxDraw(el,meta);
+        if(meta)for(const t of targets)if(t.live())t.draw(meta,true);
       } catch { wxNextAt=Date.now()+3000; }
-      finally { wxTokenPending.delete(ca);wxLookupTimer=0;wxNextLookup(); }
+      finally {
+        for(const t of targets)if(t.live())t.done?.();
+        wxTokenPending.delete(ca);wxLookupTimer=0;wxNextLookup();
+      }
     },Math.max(0,wxNextAt-Date.now()));
   }
   const wxVisible = new IntersectionObserver(entries=>{
     for(const {target:el,isIntersecting} of entries){
       if(!isIntersecting || !el.isConnected)continue;
       wxVisible.unobserve(el);
-      const ca=wxAddr(wxCards.get(el).ev.ca), cached=wxTokenCache.get(ca);
-      if(cached?.until>Date.now()){if(cached.meta)wxDraw(el,cached.meta);continue;}
-      const local=Date.now()-trackRowsAt<90000 && wxExact(trackRows,ca);
-      if(local){
-        wxDraw(el,local);
-        if(local.name && local.logo && local.mc)return;
-      }
-      if(!wxTokenPending.has(ca))wxTokenPending.set(ca,new Set());
-      wxTokenPending.get(ca).add(el);
+      const card=wxCards.get(el);
+      wxResolve(wxAddr(card.ev.ca),{
+        live:()=>el.isConnected,
+        draw:(meta,finished)=>wxDraw(el,meta,finished),
+        done:()=>{if(card.link.hidden && !card.choices.childElementCount)wxDraw(el,null,true);}
+      });
     }
-    wxNextLookup();
   });
   function localWeChatCard(ev,cache){
-    if(cache.has(ev.key))return cache.get(ev.key);
+    const existing=cache.get(ev.key);
+    if(existing){
+      const {time}=wxCards.get(existing),next=fomoFeedRelTime(ev.ts);
+      if(time.textContent!==next)time.textContent=next;
+      return existing;
+    }
     const el=document.createElement('div');
     el.className='gdh-wx-ca';
     const root=el.attachShadow({mode:'closed'});
-    const zh=/^zh/i.test(document.documentElement.lang);
-    function node(tag,parent,text=''){
-      const x=document.createElement(tag);x.textContent=text;parent.append(x);return x;
+    // Some Chinese GMGN pages keep html[lang=en]. Check terms in the tracking panel.
+    const tracking=document.querySelector('[data-sentry-component="WalletTrack"]');
+    const zh=/^zh/i.test(document.documentElement.lang)||/市值|钱包追踪|买入|卖出|建仓|清仓/.test(tracking?.textContent||'');
+    function node(tag,parent,text='',cls=''){
+      const x=document.createElement(tag);x.textContent=text;if(cls)x.className=cls;parent.append(x);return x;
     }
-    node('style',root, cssWx);
+    node('style',root,cssWx);
     const stack=node('section',root);
-    const by=node('div',stack),author=node('i',by);
+    const link=node('a',stack,'','open');link.hidden=true;
+    link.addEventListener('click',wxFollow);
+    stack.addEventListener('pointerdown',e=>e.stopPropagation());
+    stack.addEventListener('auxclick',e=>e.stopPropagation());
+    const dt=new Date(ev.ts),pad=n=>String(n).padStart(2,'0');
+    const stamp=dt.getFullYear()+'-'+pad(dt.getMonth()+1)+'-'+pad(dt.getDate())+' '+dt.toTimeString().slice(0,8);
+    node('div',stack,stamp,'stamp');
+    const time=node('time',stack,fomoFeedRelTime(ev.ts));time.title=stamp;
+    const by=node('div',stack,'','by'),author=node('i',by);
     wxIcon(author,ev.avatar,ev.sender);
     node('b',by,ev.sender||(zh?'群友':'Member')).title=ev.sender;
-    node('strong',by,zh?'微信 CA':'WeChat CA');
-    node('time',by,new Date(ev.ts).toTimeString().slice(0,8));
-    const token=node('div',stack),asset=node('i',token);
-    const label=node('b',token),mc=node('span',token);
-    const address=node('div',stack),chain=node('small',address);
-    const display=ev.ca.slice(0,8)+'…'+ev.ca.slice(-6)+'  ⧉';
-    const copy=node('button',address,display);
+    if(ev.mode==='focus'||ev.mode==='hot'){
+      const star=node('span',by,'★','hot');
+      star.setAttribute('role','img');
+      star.setAttribute('aria-label',zh?'重点提醒':'Priority');
+    }
+    const token=node('div',stack,'','token');
+    node('span',token,zh?'提及':'Mention','action');
+    const chain=node('small',token),asset=node('i',token),label=node('b',token);
+    const choices=node('span',token,'','choices');
+    const mc=node('span',stack,'','mc');
+    const copy=node('button',stack);
+    const display=ev.ca.slice(0,6)+'…'+ev.ca.slice(-5);
+    const address=node('span',copy,display);
+    const source=node('span',stack,'','wx-source');
+    source.setAttribute('role','img');
+    source.setAttribute('aria-label',zh?'微信':'WeChat');
     copy.type='button';copy.title=(zh?'复制地址':'Copy address')+'\n'+ev.ca;
+    copy.setAttribute('aria-label',zh?'复制合约地址':'Copy token address');
     let restore;
     copy.addEventListener('click',async e=>{
       e.preventDefault();e.stopPropagation();
       if(!e.isTrusted)return;
-      try{await navigator.clipboard.writeText(ev.ca);copy.textContent=zh?'已复制':'Copied';}
-      catch{copy.textContent=ev.ca;copy.style.userSelect='all';}
+      try{await navigator.clipboard.writeText(ev.ca);address.textContent=zh?'已复制':'Copied';}
+      catch{address.textContent=ev.ca;copy.style.userSelect='all';}
       clearTimeout(restore);
-      restore=setTimeout(()=>{copy.textContent=display;},2200);
+      restore=setTimeout(()=>{address.textContent=display;copy.style.userSelect='';},2200);
     });
-    wxCards.set(el,{ev,zh,author,asset,label,mc,chain});
+    wxCards.set(el,{ev,zh,author,asset,label,mc,chain,link,choices,time});
     wxDraw(el);
     cache.set(ev.key,el);
-    el.gdhReleaseLocal=()=>wxVisible.unobserve(el);
+    el.gdhReleaseLocal=()=>{wxVisible.unobserve(el);clearTimeout(restore);};
     wxVisible.observe(el);
     return el;
   }
-  const cssWx='section{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;font:12px/16px system-ui;color:inherit}div{display:flex;align-items:center;gap:6px;min-width:0;height:17px}i{flex:none;position:relative;width:16px;height:16px;border-radius:50%;overflow:hidden;background:#29423c;text-align:center;font:10px/16px system-ui;color:#72f0c4}img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}b,button{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}strong,time,small,span{flex:none;font-size:11px;font-weight:500}strong{color:#19be88}time,span{margin-left:auto;font-variant-numeric:tabular-nums}time,small{opacity:.7}button{cursor:pointer;border:0;padding:0;color:inherit;background:none;font:11px monospace}button:hover{text-decoration:underline}'+
-    '@container (max-height:53px){section{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;row-gap:1px}section>div:nth-child(2){grid-column:1 / -1;grid-row:2}section>div:nth-child(3){grid-column:2;grid-row:1}time{display:none}strong,button{font-size:10px}button{max-width:92px}}';
+  const cssWx=`
+    section{display:grid;grid-template-columns:minmax(0,1fr) auto;flex:1;min-width:0;align-items:center;gap:4px 6px;line-height:18px;font-size:13px;text-align:left}
+    div{display:flex;align-items:center;gap:5px;min-width:0;height:18px}
+    .open{position:absolute;inset:0;cursor:pointer}
+    a:focus-visible,button:focus-visible{outline:1px solid #54dbaa;outline-offset:-2px}
+    .by,.token{grid-column:1/-1}
+    .stamp,.mc,time,small,.action,button{color:#8b93a1;white-space:nowrap}
+    .stamp,.mc,time{font-variant-numeric:tabular-nums}
+    time,button{justify-self:end}
+    .stamp{overflow:hidden;grid-area:1/1/2/3;padding-right:40px}
+    time{grid-area:1/2}
+    i{display:grid;place-items:center;flex:none;position:relative;width:16px;height:16px;border-radius:50%;overflow:hidden;background:#2a3334;color:#78d9bc;font:10px/16px system-ui}
+    img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+    b,button span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
+    b{font-weight:600}
+    small{font:inherit;flex:none}
+    .hot{flex:none;color:#edb93e;font-size:12px}
+    .action::before{content:'';display:inline-block;border-radius:50%;width:9px;height:9px;margin-right:4px;background:#45c797}
+    small::before{content:'('}small::after{content:')'}
+    .choices{display:flex;gap:7px;overflow:auto;font-size:12px}
+    .choices:empty{display:none}
+    .choices a{color:#59dab1;position:relative;text-decoration:underline}
+    .token:has(.choices a) :is(.action,small,i){display:none}
+    .token:has(.choices a) b{flex:none}
+    .choices:not(:empty){min-width:0;scrollbar-width:thin}
+    .mc{font-size:12px}
+    .wx-source{position:absolute;right:7px;bottom:12px;width:16px;height:16px;pointer-events:none;
+      background:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%228%22%20fill%3D%22%2307c160%22/%3E%3Cpath%20fill%3D%22white%22%20d%3D%22M7%2019C4.6%2017.4%203%2015.3%203%2012.6%203%208.1%207.4%204.5%2013%204.5s10%203.6%2010%208.1-4.4%208.2-10%208.2c-1.2%200-2.5-.2-3.6-.5l-3.6%202z%22/%3E%3Cpath%20fill%3D%22white%22%20stroke%3D%22%2307c160%22%20stroke-width%3D%221.5%22%20stroke-linejoin%3D%22round%22%20d%3D%22M26.8%2024.7l.9%203.5-3.6-1.9a11%2011%200%200%201-3.3.5c-5%200-9-3.3-9-7.4s4-7.4%209-7.4%209%203.3%209%207.4c0%202.1-1.2%204-3%205.3z%22/%3E%3Cg%20fill%3D%22%2307c160%22%3E%3Ccircle%20cx%3D%229.5%22%20cy%3D%2210.5%22%20r%3D%221.35%22/%3E%3Ccircle%20cx%3D%2216.5%22%20cy%3D%2210.5%22%20r%3D%221.35%22/%3E%3Ccircle%20cx%3D%2218%22%20cy%3D%2218%22%20r%3D%221.2%22/%3E%3Ccircle%20cx%3D%2223.8%22%20cy%3D%2218%22%20r%3D%221.2%22/%3E%3C/g%3E%3C/svg%3E") center / contain no-repeat}
+    button{position:relative;display:flex;align-items:center;gap:6px;margin-right:18px;cursor:pointer;border:none;padding:0 2px;background:none;font:inherit;font-size:12px;max-width:130px}
+    button::after{content:'';display:block;width:7px;height:8px;flex:none;border:1px solid currentColor;border-radius:2px;box-shadow:-2px -2px 0 -1px currentColor;margin-left:2px}
+    button:hover,.open:hover~.token b{color:#54dbaa}
+    .open:hover~.token b{text-decoration:underline}
+    .open~div,.open~time,.open~.mc{pointer-events:none}
+    .choices,.choices a{pointer-events:auto}
+    @container (max-height:85px){
+      section{row-gap:2px}
+      .stamp{display:none}
+      .by{grid-area:1/1/2/3;padding-right:40px}
+      .token{grid-row:2}
+      .mc{grid-area:3/1}button{grid-area:3/2}
+      .wx-source{bottom:5px}
+    }
+    @container (max-height:58px){
+      section{font-size:12px;row-gap:2px}
+      .by{grid-area:1/1;padding-right:0}
+      time{display:none}
+      button{grid-area:1/2;max-width:94px;margin-right:0}
+      .wx-source{bottom:4px;width:14px;height:14px}
+      .token{grid-area:2/1;gap:4px}
+      .action{display:none}
+      .mc{grid-area:2/2;justify-self:end;margin-right:16px}
+      .mc,button,small{font-size:11px}
+    }
+  `;
   globalThis.__gdhWxAvatar=(keys,data)=>{
     for(const cache of [fomoFeedCards,...nativeTrackerFeedCards.values()])for(const key of keys){
       const card=wxCards.get(cache.get(key));
@@ -10391,6 +10849,9 @@ ${flapTooltipText(info)}
 
   chrome.storage.local.get(DEFAULTS, (stored) => {
     settings = { ...DEFAULTS, ...stored };
+    publishTrackerProjection('merge',settings.mergeTrackingTrades !== false);
+    syncWalletTokenMutes();
+    syncWalletRules();
     syncTrackedWindow();
     configureGraduations();
     configureHoldingSource();
@@ -10497,6 +10958,9 @@ ${flapTooltipText(info)}
       if (!(key in DEFAULTS)) continue;
       settings[key] = change.newValue;
       if (key === 'trackedCaMinutes') syncTrackedWindow();
+      if (key === 'walletRulesV1') syncWalletRules();
+      if (key === 'walletTokenMutesV1') syncWalletTokenMutes();
+      if (key === 'mergeTrackingTrades') publishTrackerProjection('merge',settings.mergeTrackingTrades !== false);
       if (key === 'enableMonitorAggregate' || key === 'enableChartTrackedHoldings') monitorAggregateChanged = true;
     }
     rebuildWatchedMap();

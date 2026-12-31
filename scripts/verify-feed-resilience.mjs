@@ -21,11 +21,11 @@ for (const site of ['gmgn', 'debot']) {
   const content = fs.readFileSync(new URL(site === 'gmgn' ? '../content.js' : '../debot-content.js', import.meta.url), 'utf8');
   const c = vm.createContext({ settings: { enableFomoFeed: true, enablePumpFeed: true },
     GdhMonitorFeedFilters: { typeShown: () => true }, monitor985ChannelPrefs: {}, monitorFomoCfg: {}, monitorPumpCfg: {}, monitorFomo: {}, monitorPump: {},
-    fomoFeedEvents: [], pumpFeedEvents: [], fomoEvents: [], pumpEvents: [],
+    fomoFeedEvents: [], pumpFeedEvents: [], fomoEvents: [], pumpEvents: [], mutedWalletTokens: new Set(),
     fomoFeedEventAllowed: () => true, pumpFeedEventAllowed: () => true, fomoAllowed: () => true, pumpAllowed: () => true,
     blockedTokenSet: () => new Set(), TRACKING_FEED_BURST_MS: 20000, FOMO_FEED_RENDER_CAP: 40, FEED_RENDER_CAP: 40 });
   const names = site === 'gmgn'
-    ? ['trackingFeedNormalizedAddress', 'trackingFeedNormalizedTx', 'trackingFeedEventIdentity', 'trackingFeedBurstDuplicate', 'trackingFeedIsNativeDuplicate', 'visibleTrackingFeedEvents']
+    ? ['trackingFeedNormalizedAddress', 'walletTokenKey', 'trackingFeedNormalizedTx', 'trackingFeedEventIdentity', 'trackingFeedBurstDuplicate', 'trackingFeedIsNativeDuplicate', 'visibleTrackingFeedEvents']
     : ['safeText', 'normalizeAddress', 'eventIdentity', 'isNativeDuplicate', 'visibleFeedEvents'];
   for (const name of names) vm.runInContext(extract(content, name), c);
   const visible = site === 'gmgn' ? c.visibleTrackingFeedEvents : c.visibleFeedEvents;
@@ -37,6 +37,11 @@ for (const site of ['gmgn', 'debot']) {
     const kept = visible([native]);
     assert.equal(kept.length, 1, `${site}: native match hides only its own trade leg`);
     assert.equal(kept[0].key, 'other-leg');
+    if (site === 'gmgn') {
+      c.mutedWalletTokens.add(c.walletTokenKey(a.pumpWallet, a.chain, a.addr));
+      assert.deepEqual([...visible()].map(e => e.key), patch.type ? [] : ['other-leg'], 'wallet mute applies to both sides of just the selected wallet, chain and token');
+      c.mutedWalletTokens.clear();
+    }
   }
   c.pumpFeedEvents = c.pumpEvents = [a, { ...a, key: 'replay' }];
   assert.equal(visible().length, 1, `${site}: replay with a new key remains deduplicated`);

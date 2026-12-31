@@ -213,8 +213,8 @@ try{
   const pumpWallet='0x'+'b'.repeat(40);
   await worker.evaluate(wallet=>{
     const trade={key:'user',chain:'bsc',type:'buy',addr:'0x'+'1'.repeat(40),symbol:'ABC',ts:Date.now(),usd:524};
-    globalThis.fetchPumpFeed=async()=>({ok:true,events:[{...trade,source:'pump',name:'P Buyer',pumpWallet:wallet}]});
-    globalThis.fetchFomoFeed=async()=>({ok:true,events:[{...trade,source:'fomo',name:'F Buyer',handle:'fomobuyer'}]});
+    globalThis.fetchPumpFeed=async()=>({ok:true,events:[{...trade,source:'pump',type:'sell',name:'P Seller',pumpWallet:wallet}]});
+    globalThis.fetchFomoFeed=async()=>({ok:true,events:[{...trade,source:'fomo',addr:'0x'+'2'.repeat(40),name:'F Buyer',handle:'fomobuyer'}]});
   },pumpWallet);
   const changeSlot=source=>page.evaluate(value=>{
     const holder=document.querySelector('[data-gdh-native-feed-key]');
@@ -256,10 +256,33 @@ try{
     assert.equal(await page.evaluate(()=>window.feedNav),0);assert.equal(page.url(),url);
     assert.equal(ctx.pages().length,pageCount);
   };
-  await checkFeedStar('P Buyer','Pump');
+  // The XXYY projection lets clicks through to the real feed, not an <a>.
+  // Exercise screen coordinates so a missing route or a hit-test regression fails.
+  await page.evaluate(()=>{
+    window.__reactRouterVersion='8';
+    window.paths=[];
+    const root=document.createElement('div');root.id='root';document.body.append(root);
+    const link=document.createElement('a');link.href='/bsc/token/0x'+'9'.repeat(40);root.append(link);
+    const router={state:{location:{pathname:location.pathname}},createHref:path=>path,subscribe(){},
+      navigate(path){window.paths.push(path);return Promise.resolve();}};
+    link.__reactFiber$test={memoizedProps:{value:{router,static:false,basename:'/'}}};
+  });
+  const checkTokenClicks=async digit=>{
+    for(const sel of ['.btn-token em','.pic','.cap','.amount','time','[data-gdh-xxw-origin]']){
+      const b=await feed.locator(sel).boundingBox();
+      await page.mouse.click(b.x+b.width/2,b.y+b.height/2);
+      assert.deepEqual(await page.evaluate(()=>window.paths.splice(0)),['/bsc/token/0x'+digit.repeat(40)],sel);
+    }
+    assert.equal(await page.evaluate(()=>window.feedNav),6);
+    await page.evaluate(()=>{window.feedNav=0;});
+  };
+  await checkFeedStar('P Seller','Pump');
+  await checkTokenClicks('1');
   output('Pump star saves the expected wallet without token/profile navigation');
   await changeSlot('fomo');
   await checkFeedStar('F Buyer','FOMO');
+  await checkTokenClicks('2');
+  output('XXYY Pump sell / FOMO buy: six real click targets navigate once to the current token after slot reuse');
   await set({enableFomoFeed:false,monitorFomoConfig:null,monitorPumpConfig:null});
   output('Pump/FOMO source, token icons, actual star saves and click hit tests without token/profile navigation');
   await page.locator('[data-gdh-xx-tab=monitors]').click();

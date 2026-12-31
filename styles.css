@@ -1656,6 +1656,44 @@ html[data-gdh-hide-holdings] body > :is([data-sentry-component="CustomRndView"],
   pointer-events: none !important;
 }
 
+.gdh-pair-trigger {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 18px; width: 18px; height: 17px; padding: 0; border: none;
+  color: var(--text-300, #a2acb9); background: transparent; cursor: pointer;
+  border-radius: 4px; font: bold 15px/1 system-ui;
+}
+.gdh-pair-trigger:is(:hover,:focus-visible,[aria-expanded="true"]) {
+  color: #f5b83d; background: rgba(238,181,61,.14);
+}
+.gdh-pair-menu {
+  position: fixed; z-index: 2147483646; width: min(232px, calc(100vw - 12px));
+  display: grid; gap: 6px; padding: 11px; box-sizing: border-box;
+  color: #ecf2fa; font: 13px/1.45 system-ui,sans-serif;
+  background: #161a20; border: 1px solid #373f48; border-radius: 9px;
+  box-shadow: 0 8px 26px #0006;
+}
+.gdh-pair-menu { max-height:calc(100vh - 12px); overflow:auto; }
+.gdh-pair-menu > strong { overflow-wrap: anywhere; }
+.gdh-pair-menu > small { font: 11px/1.45 system-ui; color: #aab4c4; overflow-wrap: anywhere; }
+.gdh-pair-menu > button {
+  margin: 2px 0; padding: 7px; border-radius: 6px; cursor: pointer;
+  background: #352b1b; border: 1px solid #624927; color: #ffd389; font: 600 12px/1.4 system-ui;
+}
+.gdh-pair-menu > button:hover { background: #493922; }
+.gdh-pair-menu > button:focus-visible { outline: 1px solid #f5b83d; }
+.gdh-pair-menu > .gdh-menu-block-all { color:#ffa2a7; background:#341f26; border-color:#64363d; }
+.gdh-pair-menu > .gdh-menu-block-all:hover { background:#50252d; }
+.gdh-pair-menu > .gdh-menu-secondary { color:#d2dae8; background:#242a34; border-color:#384353; }
+.gdh-pair-menu > .gdh-menu-secondary:hover { background:#323d4c; }
+.gdh-menu-burst { max-height:132px; overflow:auto; overscroll-behavior:contain; font-size:12px; font-variant-numeric:tabular-nums; }
+.gdh-menu-burst > div { display:flex; justify-content:space-between; gap:6px; color:#adbbd1; }
+.gdh-menu-burst span { color:#fff; }
+.gdh-sp-manage-modal.gdh-blocks-only .gdh-sp-manage__blocked { max-height:none; overflow:auto; }
+[data-gdh-burst-label] [data-testid="follow-tracking-row-amount"] { font-size:0!important; --gdh-trade-total:inherit; }
+[data-gdh-burst-label] [data-testid="follow-tracking-row-amount"] > * { display:none!important; }
+[data-gdh-burst-label] [data-testid="follow-tracking-row-amount"]::after { content:var(--gdh-trade-total); font:600 12px/18px system-ui; white-space:nowrap; margin-right:4px; }
+[data-gdh-burst-label] { --gdh-trade-total:attr(data-gdh-burst-label); }
+
 .gdh-track-toast {
   position: absolute;
   right: 12px;
@@ -2304,10 +2342,11 @@ html[data-theme="light"] .gdh-robinhood-rwa-popover__close:focus-visible { backg
    右下角用图标区分来源；动作词按方向着色（对齐原生 建仓绿/清仓红 的用法） */
 .gdh-wx-ca {
   container-type:size; display:flex; align-items:center; box-sizing:border-box; min-width:0;
-  height:65px; padding:3px 10px; overflow:hidden; position:relative;
-  border-left:2px solid #19be88; background:rgba(25,190,136,.055);
+  height:64.5px; padding:0 12px; overflow:hidden; position:relative;
+  background:transparent; color:inherit; font:inherit;
   border-bottom:1px solid color-mix(in srgb,currentColor 8%,transparent);
 }
+.gdh-wx-ca:hover { background:color-mix(in srgb,currentColor 4%,transparent); }
 .gdh-wx-ca.is-native { height:100%; min-height:0; }
 .gdh-wx-ca.is-abs { position:absolute;left:0;width:100%;margin:0;z-index:2; }
 
@@ -2600,6 +2639,8 @@ html[data-theme="light"] .gdh-fomofeed-details { background: #fff; color: #242b3
 .gdh-wallet-settings-header strong { margin-right: auto; }
 .gdh-wallet-settings button, .gdh-wallet-settings select, .gdh-wallet-settings input[type=text] { font: inherit; color: inherit; background: transparent; border: 1px solid rgba(139,147,161,.4); border-radius: 4px; padding: 4px 6px; }
 .gdh-wallet-settings-address { overflow-wrap: anywhere; font-size: 10px; opacity: .7; }
+.gdh-wallet-settings .gdh-wallet-settings-rules { color: #f5b83d; cursor: pointer; }
+.gdh-wallet-settings .gdh-wallet-settings-rules:hover { background: rgba(245,184,61,.1); }
 .gdh-wallet-settings-field { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .gdh-wallet-settings-field input[type=text] { width: 68%; min-width: 0; }
 .gdh-wallet-settings-field input[type=color] { width: 38px; height: 24px; padding: 0; }

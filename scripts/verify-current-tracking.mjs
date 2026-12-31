@@ -41,7 +41,7 @@ try {
  await page.addScriptTag({content:read('buy-strategies.js')});
  await page.addScriptTag({content:`
  const SPECIAL_COLOR_PALETTE=['#ffb43a'],TRACKER_MAKER_CELL='[data-testid="follow-tracking-row-maker"]';
- const specialWalletMap=new Map(), calls=[], settings={};
+ const specialWalletMap=new Map(), activeWalletRules=new Map(), calls=[], settings={};
  const GdhMonitorFeedFilters={cardChanged:()=>false};
  const applyFomoFeedTableLayout=()=>{},applyTrackerTokenRelation=()=>{},applyTrackerSideColor=()=>{},trackerRowSide=()=>'',fomoFeedRelTime=()=>'1m';
  ${content.match(/const EVM_ADDR_RE = [^;]+;/)[0]}

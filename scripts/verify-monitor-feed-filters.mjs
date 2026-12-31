@@ -60,6 +60,7 @@ function fixture(source) {
     fomoFeedEvents: [fomo], pumpFeedEvents: [pump], fomoEvents: [fomo], pumpEvents: [pump],
     safeText: (value, limit = 999) => String(value || '').slice(0, limit),
     normalizeAddress: value => String(value || ''), isTokenBlocked: () => false,
+    mutedWalletTokens: new Set(), walletTokenKey: (...args) => args.join('|'),
     currentChainSlug: () => '', currentTrackChain: () => '',
     trackingFeedEventIdentity: ev => ev.key, eventIdentity: ev => ev.key,
     trackingFeedBurstDuplicate: () => false, trackingFeedIsNativeDuplicate: () => false, isNativeDuplicate: () => false,

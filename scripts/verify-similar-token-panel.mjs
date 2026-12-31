@@ -143,10 +143,10 @@ try {
   assert.equal(await page.evaluate(()=>nativeRequests.length),2,'recycled card must cancel held action');
   await page.evaluate(()=>{settings.enableSimilarTokenPanel=true;scanSimilarTokenPanel();});
   const beforeHold = page.url();
-  await page.locator('.gdh-similar-token__row').first().dispatchEvent('pointerdown',{button:0});
+  await page.locator('.gdh-similar-token__row').first().hover();
+  await page.mouse.down();
   await page.waitForFunction(()=>nativeRequests.length===3);
-  await page.locator('.gdh-similar-token__row').first().dispatchEvent('pointerup',{button:0});
-  await page.locator('.gdh-similar-token__row').first().click({force:true});
+  await page.mouse.up();
   assert.equal(page.url(), beforeHold);
   assert.deepEqual(await page.evaluate(()=>[nativeRequests[2].action,nativeRequests[2].chain]),['add','base']);
   await page.evaluate(()=>{
@@ -168,5 +168,87 @@ try {
   await page.evaluate(async({current})=>{settings.syncGmgnTokenBlacklist=false;await toggleBlockedToken(current,'FLYBOOK','bsc');},{current});
   assert.equal(await page.evaluate(()=>nativeRequests.length),beforeLocalOnly,'disabled sync must remain local only');
   assert.equal(await page.evaluate(()=>settings.blockedTokens[0].nativeSynced),undefined);
+  await page.evaluate(async()=>{
+    const saved=settings.blockedTokens;
+    settings.blockedTokens=Array.from({length:300},(_,i)=>({address:'0x'+String(i).padStart(40,'0'),chain:'base'}));
+    await toggleBlockedToken('0x'+'c'.repeat(40),'EXTRA','bsc',true);
+    if(settings.blockedTokens.length!==300||settings.blockedTokens[0].chain!=='base')throw Error('full list lost entries');
+    await toggleBlockedToken(settings.blockedTokens[0].address,'EXISTING','base',true);
+    if(settings.blockedTokens.length!==300)throw Error('add-only unexpectedly removed a block');
+    settings.blockedTokens=saved;
+  });
   console.log('PASS blacklist browser checks: short click/long hold/native chain/tail click/restore/card recycling/float hold/async manager/failure/local-only (mock native store only)');
+
+  // Same-chain, pinned panel with GMGN's React router. Change rank between real down/up.
+  await page.evaluate(({ current, peer }) => {
+    clearSimilarTokenPanel();
+    similarTokenRetained.clear();
+    settings.blockedTokens = [];
+    rebuildBlockedTokenIndex();
+    settings.similarTokenPanelPin = { x: 40, y: 70 };
+    history.replaceState({}, '', '/bsc/token/' + current);
+    document.querySelector('#tracking-body').innerHTML = '<a class="row" href="/bsc/token/' + peer + '">气泡狗</a>';
+    put('bsc', current, '气泡狗', '气泡狗', 16000, 'BNB');
+    put('bsc', peer, '气泡狗', '气泡狗', 5900, 'BNB');
+    window.actions = [];
+    window.toggleBlockedToken = (address, symbol, chain) => actions.push('block:' + chain + ':' + address);
+    window.next = undefined;
+    const root = document.createElement('div');
+    root.id = 'root';
+    const node = document.createElement('div');
+    root.append(node);
+    document.body.append(root);
+    const router = { state: { location }, subscribe() {}, createHref() {},
+      navigate(url) { actions.push(url); history.pushState({}, '', url); } };
+    node.__reactFiber$fixture = { memoizedProps: { value: { basename: '/', router } } };
+    scanSimilarTokenPanel();
+  }, { current, peer });
+  const other = page.locator('.gdh-similar-token__row:not(.is-current)');
+  const quote = async value => page.evaluate(({peer, value}) => {
+    similarTokenMetaCache.get(similarTokenMetaKey('bsc', peer)).data.marketCap = value;
+    scanSimilarTokenPanel();
+  }, {peer, value});
+  await other.locator('strong').first().hover();
+  await page.mouse.down();
+  await quote(18500);
+  await page.mouse.up();
+  await page.waitForURL('**/bsc/token/' + peer, {timeout: 2000});
+  await page.waitForFunction(() => document.querySelector('.gdh-similar-token__row')?.matches('.is-current')
+    && document.querySelector('.gdh-similar-token__row').textContent.includes('$18.5K'), null, {timeout: 2000});
+  assert.deepEqual(await page.evaluate(() => actions), ['/bsc/token/' + peer]);
+  assert.equal(await page.evaluate(() => performance.timeOrigin), state.timeOrigin);
+  await page.evaluate(() => { actions.length = 0; });
+  await other.hover();
+  await page.mouse.down();
+  await quote(18550);
+  await page.waitForFunction(() => actions.length === 1, null, {timeout: 2500});
+  await page.waitForTimeout(550);
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => actions), ['block:bsc:' + current]);
+  await other.hover();
+  await page.mouse.down();
+  await page.waitForFunction(() => actions.length === 2, null, {timeout: 2500});
+  await page.mouse.up();
+  await other.click();
+  assert.deepEqual(await page.evaluate(() => actions), ['block:bsc:' + current, 'block:bsc:' + current, '/bsc/token/' + current]);
+  await page.evaluate(() => { actions.length = 0; scanSimilarTokenPanel(); });
+  for (const cancel of ['leave', 'blur', 'route-delay', 'route']) {
+    await other.hover();
+    await page.mouse.down();
+    assert.ok(await page.evaluate(() => !!similarTokenPress));
+    if (cancel === 'leave') await page.mouse.move(1, 1);
+    if (cancel === 'blur') await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    if (cancel.startsWith('route')) {
+      await page.evaluate(scan => {
+        history.replaceState({}, '', '/bsc/token/0x' + '3'.repeat(40));
+        if (scan) scanSimilarTokenPanel();
+      }, cancel === 'route');
+      if (cancel === 'route-delay') await page.waitForFunction(() => !similarTokenPress, null, {timeout: 2000});
+    }
+    assert.equal(await page.evaluate(() => !!similarTokenPress), false, cancel);
+    await page.mouse.up();
+    assert.deepEqual(await page.evaluate(() => actions), [], cancel);
+    if (cancel === 'route-delay') await page.evaluate(current => history.replaceState({}, '', '/bsc/token/' + current), current);
+  }
+  console.log('PASS BSC 同名币：按下时重排、松手补扫、长按屏蔽、快速再点、移出/失焦/切币取消');
 } finally { await browser.close(); }

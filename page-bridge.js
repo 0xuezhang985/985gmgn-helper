@@ -96,6 +96,7 @@
     if (!trackerRecycler || !document.documentElement) return;
     try {
       trackerRecycler.setConfig({
+        mergeTrades: document.documentElement.getAttribute('data-gdh-tracker-merge') === 'true',
         blocked: JSON.parse(document.documentElement.getAttribute('data-gdh-tracker-blocks') || '[]'),
         feeds: JSON.parse(document.documentElement.getAttribute('data-gdh-tracker-feeds') || '[]'),
       });
@@ -107,6 +108,14 @@
     } catch { /* 未知原生布局或无效配置不接管，保留旧版兼容路径。 */ }
   }
   document.addEventListener('gdh-tracker-projection', syncTrackerRecycler);
+  document.addEventListener('gdh-wallet-pairs', event => {
+    trackerRecycler?.setPairMutes?.(event.detail === 'on');
+    syncTrackerRecycler();
+  });
+  document.addEventListener('gdh-tracker-rules', event => {
+    trackerRecycler?.setRules?.(event.detail === 'on');
+    syncTrackerRecycler();
+  });
 
   // 插件的持仓价格计算复用 GMGN 页面原生 token_stat 行情流。MAIN world 才能读取
   // GMGN 自己的 localStorage 登录态，所以 App 通知开关也在这里请求；桥接层只透出
@@ -1011,7 +1020,7 @@
    * base_address / base_symbol 是被交易的那个币，quote_* 是计价币（WBNB 之类），
    * 另有 token_address 与 chain。不靠 href 也不靠猜。
    */
-  function readTrackerRecord(element, mounted) {
+  function readTrackerRecord(element, mounted, committedOnly = false) {
     if (element.closest?.('[data-gdh-native-feed-key], .gdh-native-tracker-empty')) return null;
     const fiberKey = Object.keys(element).find((key) => key.startsWith('__reactFiber$'));
     if (!fiberKey) return null;
@@ -1044,15 +1053,16 @@
     let fiber = element[fiberKey];
     let root = fiber;
     for (let depth = 0; root?.return && depth < 80; depth += 1) root = root.return;
-    if (root?.stateNode?.current && root.stateNode.current !== root) fiber = fiber.alternate || fiber;
+    if (root?.stateNode?.current && root.stateNode.current !== root) fiber = fiber.alternate || (committedOnly ? null : fiber);
     for (let level = 0; fiber && level < 16; level += 1) {
-      for (const node of [fiber, fiber.alternate]) {
+      for (const node of committedOnly ? [fiber] : [fiber, fiber.alternate]) {
         if (!node) continue;
-        for (const props of [node.memoizedProps, node.pendingProps]) {
+        for (const props of committedOnly ? [node.memoizedProps] : [node.memoizedProps, node.pendingProps]) {
           const hit = pick(props, 0);
           if (hit) {
             mounted?.push(hit);
             return {
+              burst: hit.__gdhBurst,
               address: String(hit.base_address || hit.base_token?.address || hit.token_address || '').slice(0, 64),
               ...(hit.base_name || hit.base_token?.name || hit.base_token_name
                 ? { name: String(hit.base_name || hit.base_token?.name || hit.base_token_name).slice(0, 64) } : {}),
@@ -1092,8 +1102,29 @@
     return null;
   }
 
+  // The virtual list may recycle a card before our next scheduled DOM scan.
+  // Only confirm a selection matching the currently committed trade, never a pending alternate.
+  document.addEventListener('gdh-verify-wallet-pair', event => {
+    if (!(event.target instanceof Element) || typeof event.detail !== 'string') return;
+    const row = readTrackerRecord(event.target, null, true);
+    if (!row?.maker || !row.chain || !row.address) return;
+    const addr = value => /^0x/i.test(value) ? value.toLowerCase() : value;
+    const key = [addr(row.maker), row.chain.toLowerCase(), addr(row.address)].join('|');
+    if (event.detail === key) event.preventDefault();
+  });
+
+  const burstUsd = new Intl.NumberFormat('en-US',{notation:'compact',maximumSignificantDigits:3});
   function scanTrackerCard(element, suppliedData = null, mounted) {
     const data = suppliedData || readTrackerRecord(element, mounted);
+    const burst = data?.burst;
+    // Keep the native trade amounts and hashes intact for wallet rules, indexing and alerts.
+    if (burst?.count > 1 && burst.usd > 0 && Number.isFinite(burst.usd) && Array.isArray(burst.items)) {
+      setAttribute(element,'data-gdh-track-burst',JSON.stringify(burst));
+      setAttribute(element,'data-gdh-burst-label',(burst.usd < .01 ? '<$0.01' : '$' + burstUsd.format(burst.usd)) + ' ×' + burst.count);
+    } else if (element.hasAttribute('data-gdh-track-burst')) {
+      element.removeAttribute('data-gdh-track-burst');
+      element.removeAttribute('data-gdh-burst-label');
+    }
     if (data && data.address) {
         setAttribute(element, 'data-gdh-track-addr', data.address);
       if (data.name) setAttribute(element, 'data-gdh-track-name', data.name);
@@ -1387,11 +1418,30 @@
   else document.addEventListener('DOMContentLoaded', startDomScanner, { once: true });
 
   // ---- 站内无刷新跳转（fomo 混排卡用）----
-  // content script 在隔离世界摸不到 Next 的路由；这里代为调用 window.next.router.push，
-  // 让点击 fomo 卡和点 GMGN 原生卡一样走客户端路由（不整页重载）。
+  // 使用 GMGN 当前的客户端路由，不模拟交易按钮，也不直接改地址栏。
   // URL 经 documentElement 的 attribute 传递（CustomEvent 的 detail 过不了世界边界），
   // 并用白名单限定只能跳代币页。
   const GDH_NAV_RE = /^\/(sol|bsc|eth|base|tron|blast|monad|megaeth|hyperevm|xlayer|robinhood|arc|stable|arbitrum)\/token\/[a-zA-Z0-9]{20,64}$/;
+  function gmgnTokenRouter() {
+    // GMGN 的 React Router 页面不再暴露 window.next。点击时沿当前应用根
+    // 查找路由 Provider，不缓存旧页面实例，也不要求列表中已有同币链接。
+    const root = document.getElementById('root');
+    if (!root) return null;
+    for (const node of [root.firstElementChild, root.querySelector('a[href*="/token/"]')]) {
+      if (!node) continue;
+      const key = Object.keys(node).find(name => name.startsWith('__reactFiber$'));
+      let fiber = key && node[key];
+      for (let i = 0; fiber && i < 224; i++, fiber = fiber.return) {
+        const context = fiber.memoizedProps?.value;
+        const router = context?.router;
+        if (context?.basename === '/' && !context.static && typeof router?.navigate === 'function'
+          && typeof router.subscribe === 'function' && typeof router.createHref === 'function'
+          && router.state?.location?.pathname === location.pathname) return router;
+      }
+    }
+    return null;
+  }
+
   let nativeBlacklistApi = null;
 
   function findNativeBlacklistStore() {
@@ -1493,6 +1543,7 @@
     document.documentElement.removeAttribute('data-gdh-nav');
     document.documentElement.removeAttribute('data-gdh-nav-spa-only');
     if (!GDH_NAV_RE.test(url)) return;
+    document.documentElement.removeAttribute('data-gdh-nav-error');
     const fallback = () => {
       if (!spaOnly) window.location.assign(url);
       else {
@@ -1501,14 +1552,13 @@
       }
     };
     try {
-      const router = window.next && window.next.router;
-      if (router && typeof router.push === 'function') {
-        Promise.resolve(router.push(url)).catch(fallback);
-        return;
-      }
+      const router = gmgnTokenRouter();
+      const legacy = window.next?.router;
+      if (!router && typeof legacy?.push !== 'function') return fallback();
+      const navigation = router ? router.navigate(url) : legacy.push(url);
+      Promise.resolve(navigation).then(result => { if (result === false) fallback(); }, fallback);
     } catch {
-      // 摸不到路由就整页跳
+      fallback();
     }
-    fallback();
   });
 })();
